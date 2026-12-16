@@ -30,7 +30,14 @@ try {
     }
     New-Item -ItemType Directory -Path $OutputRoot -Force | Out-Null
     New-Item -ItemType Directory -Path $destination -Force | Out-Null
-    Copy-Item -Path (Join-Path $stage '*') -Destination $destination -Force
+    # A tester can keep an identical portable build open while we package it.
+    # Build the archive exclusively from staging, never from live user files.
+    foreach ($item in Get-ChildItem -LiteralPath $stage -File) {
+        $existing = Join-Path $destination $item.Name
+        if ((Test-Path -LiteralPath $existing -PathType Leaf) -and
+            (Get-FileHash -LiteralPath $existing).Hash -eq (Get-FileHash -LiteralPath $item.FullName).Hash) { continue }
+        Copy-Item -LiteralPath $item.FullName -Destination $destination -Force
+    }
     $archive = "$destination.zip"
     Copy-Item -LiteralPath $stage -Destination $archiveStage -Recurse
     Compress-Archive -Path (Join-Path $archiveStage '*') -DestinationPath $archive -Force
