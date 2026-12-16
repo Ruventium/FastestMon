@@ -70,8 +70,24 @@ fn report() -> Result<PathBuf, ()> {
         "no_return" => "кадры PresentMon получены, ETW не вернулся",
         _ => "не проверено",
     };
+    let hw = &data["hardware"];
+    let display = |field: &str, unit: &str| {
+        hw[field]
+            .as_f64()
+            .map(|v| format!("{v:.1} {unit}"))
+            .unwrap_or_else(|| "—".into())
+    };
+    let driver = match hw["pawnio"].as_str().unwrap_or_default() {
+        "ok" => "работает",
+        "access_denied" => "нужны права администратора",
+        "missing" => "не установлен",
+        "unsupported" => "нет поддержки CPU",
+        "partial" => "не все данные",
+        "no_data" => "нет показаний",
+        _ => "не удалось проверить",
+    };
     let summary = format!(
-        "\u{feff}FastestMon {} • DirectX 11\r\nРезультат теста кадров — {}\r\nКонтрольный FPS — {}\r\nFPS монитора — {}\r\nСреднее время кадра — {} мс\r\nИсточники — {}\r\nМакс. обычная пауза — {} мс\r\nМакс. пауза при проверке резерва — {}\r\nETW → PresentMon → ETW — {}\r\n\r\nПропуск измерения не означает нулевое значение. Подробности в report.json.\r\n",
+        "\u{feff}FastestMon {} • DirectX 11\r\nРезультат теста кадров — {}\r\nКонтрольный FPS — {}\r\nFPS монитора — {}\r\nСреднее время кадра — {} мс\r\nИсточники — {}\r\nМакс. обычная пауза — {} мс\r\nМакс. пауза при проверке резерва — {}\r\nETW → PresentMon → ETW — {}\r\n\r\nPawnIO — {}\r\nCPU {} — {}\r\nМощность CPU Package — {}\r\n\r\nПропуск измерения не означает нулевое значение. Подробности в report.json.\r\n",
         env!("CARGO_PKG_VERSION"),
         match data["fps_status"]
             .as_str()
@@ -106,7 +122,15 @@ fn report() -> Result<PathBuf, ()> {
         } else {
             "проверка пропущена".into()
         },
-        switch
+        switch,
+        driver,
+        if hw["amd_tctl"] == true {
+            "Tctl"
+        } else {
+            "Package"
+        },
+        display("cpu_c", "°C"),
+        display("cpu_w", "Вт")
     );
     report_zip::save(
         &serde_json::to_string_pretty(&data).map_err(|_| ())?,

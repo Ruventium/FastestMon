@@ -59,6 +59,8 @@ try{
     if($raw -match '([A-Za-z]:\\|\.exe|"pid"|"(path|username)")'){throw 'Unexpected field'}
     $data=$raw | ConvertFrom-Json
     if(!$data.hardware.ram_bytes -or !$data.frames.presentations -or $data.version -ne (Get-Item $exe).VersionInfo.ProductVersion){throw "Incomplete report $($data.status)"}
+    if(!$data.hardware.pawnio){throw 'No PawnIO status'}
+    if($data.hardware.pawnio -eq 'access_denied' -and ($null -ne $data.hardware.cpu_c -or $null -ne $data.hardware.cpu_w)){throw 'Access failure must not yield fake readings'}
     if(Test-Path "$dir/profiles.json"){throw 'Unexpected profile write'}
     $data.frames
     $data.status

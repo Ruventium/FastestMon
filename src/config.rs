@@ -62,6 +62,7 @@ pub struct Layout {
 pub struct Extra {
     pub gpu: String,
     pub ram_speed: bool,
+    pub cpu_sensors: Option<bool>,
     pub driver: u8,
     pub clock: bool,
     pub battery: bool,

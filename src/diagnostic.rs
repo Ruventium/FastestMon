@@ -7,6 +7,7 @@ mod intel;
 mod memory;
 mod metrics;
 mod nvidia;
+mod pawn;
 #[path = "../examples/dxgi_probe.rs"]
 mod probe;
 mod report_zip;

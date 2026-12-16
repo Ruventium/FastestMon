@@ -277,7 +277,14 @@ impl Canvas {
             DeleteObject(brush);
         }
     }
-    pub fn settings(&self, c: &Config, advanced: bool, keys: &str, error: &str) -> (i32, i32) {
+    pub fn settings(
+        &self,
+        c: &Config,
+        advanced: bool,
+        package_status: &str,
+        keys: &str,
+        error: &str,
+    ) -> (i32, i32) {
         self.rect(0, 0, MENU.0, MENU.1, BG);
         self.text(20, 12, 340, "Настройки оверлея", INK, 2);
         for (x, label) in [
@@ -452,20 +459,48 @@ impl Canvas {
                 0,
             );
         }
-        self.text(
-            20,
-            554,
-            if advanced { 400 } else { 600 },
-            if advanced && error.is_empty() {
-                "Enter применяет профиль. Esc отменяет правки."
-            } else if error.is_empty() {
-                "Нажмите на время у FPS или графика, чтобы изменить интервал."
+        if advanced && error.is_empty() {
+            let active = p.extra.cpu_sensors.unwrap_or(c.current != 1);
+            let status = if !p.enabled[6] {
+                "блок CPU выключен"
+            } else if !active {
+                "выкл"
             } else {
-                error
-            },
-            if error.is_empty() { DIM } else { 0xffaf89 },
-            0,
-        );
+                match package_status {
+                    "ok" => "работает",
+                    "missing" => "не установлен",
+                    "disabled" => "отключено при запуске",
+                    "access_denied" => "нужны права администратора",
+                    "unsupported" => "нет поддержки CPU",
+                    "partial" => "не все данные",
+                    "no_data" => "нет данных",
+                    "" => "проверка после применения",
+                    _ => "ошибка драйвера",
+                }
+            };
+            self.pill(20, 548, 394, 32, 8, BOX);
+            self.text(
+                32,
+                553,
+                370,
+                &format!("CPU   ·   PawnIO   ·   {status}"),
+                if active && p.enabled[6] { ACCENT } else { DIM },
+                0,
+            );
+        } else {
+            self.text(
+                20,
+                554,
+                if advanced { 400 } else { 600 },
+                if error.is_empty() {
+                    "Нажмите на время у FPS или графика, чтобы изменить интервал."
+                } else {
+                    error
+                },
+                if error.is_empty() { DIM } else { 0xffaf89 },
+                0,
+            );
+        }
         for (i, label) in ["Выход", "Отмена", "Применить"].iter().enumerate() {
             let x = 20 + i as i32 * 204;
             self.pill(x, 590, 192, 36, 10, if i == 2 { ACCENT } else { BOX });
@@ -533,6 +568,23 @@ impl Canvas {
         let w = if wide { 400 } else { 296 };
         self.rect(0, 0, if c.current == 1 { 1024 } else { w }, 1400, BG);
         let mut y = 8;
+        if e[6]
+            && p.extra.cpu_sensors.unwrap_or(c.current != 1)
+            && (s.package.celsius.is_some() || s.package.watts.is_some())
+        {
+            let name = if s.package.amd { "CPU Tctl" } else { "CPU" };
+            let temp = s.package.celsius.map_or("—".into(), |t| format!("{t:.0}"));
+            let watts = s.package.watts.map_or("—".into(), |w| format!("{w:.1}"));
+            self.text(
+                12,
+                y,
+                w - 24,
+                &format!("{name}    {temp} °C    {watts} Вт"),
+                ACCENT,
+                0,
+            );
+            y += 22;
+        }
         if p.extra.ram_speed {
             let rates = s
                 .ram_rates
@@ -1166,6 +1218,15 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
             _ => Action::None,
         };
     }
+    if advanced && (548..580).contains(&y) && (20..414).contains(&x) {
+        let layout = &mut c.layouts[c.current];
+        let enable = !layout.enabled[6] || !layout.extra.cpu_sensors.unwrap_or(c.current != 1);
+        layout.extra.cpu_sensors = Some(enable);
+        if enable {
+            layout.enabled[6] = true;
+        }
+        return Action::None;
+    }
     if advanced && (548..580).contains(&y) && (426..620).contains(&x) {
         let e = &mut c.layouts[c.current].extra;
         e.ram_speed = !e.ram_speed;
@@ -1325,7 +1386,10 @@ fn monitor_scale_reuses_buffer_and_maps_device_pixels() {
         assert_ne!(unsafe { LPtoDP(panel.dc, &mut end, 1) }, 0);
         assert_eq!((end.x, end.y), size);
         assert!(panel.extent.0 >= size.0 && panel.extent.1 >= size.1);
-        assert_eq!(panel.settings(&Config::default(), false, "", ""), logical);
+        assert_eq!(
+            panel.settings(&Config::default(), false, "", "", ""),
+            logical
+        );
     }
 }
 
@@ -1334,6 +1398,7 @@ fn render_profiles() {
     let mut canvas = Canvas::new(null_mut()).unwrap();
     let mut c = Config::default();
     let data = Snapshot {
+        package: Default::default(),
         battery: Some("Батарея   72%".into()),
         core_mhz: (0..18).map(|i| (i, 4200)).collect(),
         cpu: Some(27.),
@@ -1398,7 +1463,7 @@ fn render_profiles() {
             physical
         } else if i == 3 {
             canvas.settings(
-                &c,false,
+                &c,false,"",
                 "Профиль Ctrl+Alt+F7    Вид Ctrl+Alt+F8    Меню Ctrl+Alt+F10    Выход Alt+F12    Запись CSV Alt+F11    Сброс статистики Alt+F5",
                 "",
             )
@@ -1478,6 +1543,17 @@ fn advanced_controls_are_local_to_current_profile() {
     let restored: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
     assert_eq!(restored, c);
     let canvas = Canvas::new(null_mut()).unwrap();
-    assert_eq!(canvas.settings(&restored, true, "", ""), MENU);
+    assert_eq!(canvas.settings(&restored, true, "ok", "", ""), MENU);
     assert!(matches!(menu_click(&mut c, 540, 605, true), Action::Apply));
+}
+
+#[test]
+fn package_sensor_control_is_profile_specific() {
+    let mut c = Config::default();
+    menu_click(&mut c, 80, 566, true);
+    assert_eq!(c.layouts[0].extra.cpu_sensors, Some(false));
+    c.current = 1;
+    menu_click(&mut c, 80, 566, true);
+    assert_eq!(c.layouts[1].extra.cpu_sensors, Some(true));
+    assert_eq!(c.layouts[2].extra.cpu_sensors, None);
 }

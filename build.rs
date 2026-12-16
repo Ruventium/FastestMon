@@ -52,17 +52,16 @@ END
         .unwrap()
         .to_string_lossy()
         .replace('\\', "/");
+    println!("cargo:rerun-if-changed=third_party/pawnio/source.zip");
+    let resources = format!(
+        "\n2 RCDATA \"{root}/LICENSE\"\n3 RCDATA \"{root}/THIRD-PARTY-NOTICES.txt\"\n4 RCDATA \"{root}/third_party/pawnio/source.zip\"\n"
+    );
+    fs::write(&rc, fs::read_to_string(&rc).unwrap() + &resources).unwrap();
     let metadata = fs::read_to_string(&rc)
         .unwrap()
         .replace("FastestMon.exe", "FastestMon-Diagnostics.exe")
         .replace("FastestMon performance monitor", "FastestMon Diagnostics");
-    fs::write(
-        &diag,
-        format!(
-            "{metadata}\n2 RCDATA \"{root}/LICENSE\"\n3 RCDATA \"{root}/THIRD-PARTY-NOTICES.txt\"\n"
-        ),
-    )
-    .unwrap();
+    fs::write(&diag, metadata).unwrap();
     let gnu = env::var("CARGO_CFG_TARGET_ENV").unwrap() == "gnu";
 
     let tool = env::var_os("RC").map(PathBuf::from).unwrap_or_else(|| {

@@ -9,6 +9,7 @@ mod intel;
 mod memory;
 mod metrics;
 mod nvidia;
+mod pawn;
 #[path = "../examples/dxgi_probe.rs"]
 mod probe;
 mod report_zip;
@@ -76,18 +77,19 @@ fn run() -> Result<(), String> {
     let mut advanced = false;
     let mut diagnostic: Option<std::process::Child> = None;
     let mut data = Snapshot::default();
-    let (tx, rx) = mpsc::sync_channel(1);
-    let (control, requests) = mpsc::channel::<Option<(bool, String, u8)>>();
-    let mut last_request = None;
     let allowed = !args.iter().any(|v| v == "--no-sensors");
+    let mut package_status = if allowed { "" } else { "disabled" };
+    let (tx, rx) = mpsc::sync_channel(1);
+    let (control, requests) = mpsc::channel::<Option<(bool, String, u8, bool)>>();
+    let mut last_request = None;
     let worker = thread::spawn(move || {
         let mut drivers = metrics::Drivers::default();
         let sampler = Sampler::new();
         // A hidden panel or a settings window does not need periodic PDH queries.
         // Wait for a new request instead of polling a flag in the background.
-        let mut request: Option<(bool, String, u8)> = None;
+        let mut request: Option<(bool, String, u8, bool)> = None;
         loop {
-            if let Some((sensors, ref gpu, driver)) = request {
+            if let Some((sensors, ref gpu, driver, package)) = request {
                 let mut result = sampler
                     .as_ref()
                     .map_err(Clone::clone)
@@ -95,7 +97,13 @@ fn run() -> Result<(), String> {
                 if sensors && let Ok(s) = &mut result {
                     s.read_sensors(&mut drivers, driver);
                 }
-                if tx.send(((sensors, gpu.clone(), driver), result)).is_err() {
+                if package && let Ok(s) = &mut result {
+                    s.package = drivers.package.sample();
+                }
+                if tx
+                    .send(((sensors, gpu.clone(), driver, package), result))
+                    .is_err()
+                {
                     break;
                 }
                 match requests.recv_timeout(Duration::from_secs(1)) {
@@ -388,8 +396,24 @@ fn run() -> Result<(), String> {
             {
                 match result {
                     Ok(s) => {
+                        if !s.package.status.is_empty() {
+                            package_status = s.package.status;
+                        }
                         data = s;
                         samples += 1;
+                        if smoke {
+                            use std::fmt::Write;
+                            let _ = writeln!(
+                                log,
+                                "cpu_sample_ms={} pawnio={} cpu_c={:?} cpu_w={:?} load={:?} code={:?}",
+                                start.elapsed().as_millis(),
+                                data.package.status,
+                                data.package.celsius,
+                                data.package.watts,
+                                data.cpu,
+                                data.package.error
+                            );
+                        }
                     }
                     Err(e) => {
                         data = Snapshot::default();
@@ -451,6 +475,10 @@ fn run() -> Result<(), String> {
                     allowed && (smoke || profile.sensors),
                     profile.extra.gpu.clone(),
                     profile.extra.driver,
+                    allowed
+                        && (smoke
+                            || (profile.enabled[6]
+                                && profile.extra.cpu_sensors.unwrap_or(cfg.current != 1))),
                 )
             });
             if last_request != request {
@@ -616,7 +644,12 @@ fn run() -> Result<(), String> {
                 samples,
                 (source.clone(), summary.clone()),
                 (view.mean, view.bars, view.waiting_ms),
-                (draft.clone(), advanced, diagnostic.is_some()),
+                (
+                    draft.clone(),
+                    advanced,
+                    diagnostic.is_some(),
+                    package_status,
+                ),
                 error.clone(),
                 viewport,
             );
@@ -631,6 +664,7 @@ fn run() -> Result<(), String> {
                         canvas.settings(
                             &draft,
                             advanced,
+                            package_status,
                             &keys,
                             if error.is_empty() && recording.is_some() {
                                 &summary

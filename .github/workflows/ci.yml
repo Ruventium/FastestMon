@@ -14,6 +14,11 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Verify pinned CPU sensor modules
+        shell: pwsh
+        run: |
+          if ((Get-FileHash third_party/pawnio/IntelMSR.bin).Hash -ne '30A5A302283DE1E080DFEE99E686ECA91D7E53E911095CB91A320FB961F1CE12') { throw 'IntelMSR mismatch' }
+          if ((Get-FileHash third_party/pawnio/AMDFamily17.bin).Hash -ne 'DAE74615761B78BDF064DFB3E136252DDCC6FC727D88F14738D0E5800D427A91') { throw 'AMDFamily17 mismatch' }
       - name: Verify official PresentMon console
         run: ./scripts/Prepare-PresentMon.ps1
       - name: Check formatting

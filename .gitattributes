@@ -5,3 +5,6 @@
 *.ps1 text eol=lf
 *.png binary
 *.ico binary
+*.bin binary
+*.zip binary
+third_party/pawnio/COPYING text eol=lf

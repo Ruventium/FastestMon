@@ -22,6 +22,7 @@ pub struct Row {
 }
 #[derive(Debug, Default, Clone)]
 pub struct Snapshot {
+    pub package: crate::pawn::Reading,
     pub gpu: String,
     pub intel_key: Option<String>,
     pub nvidia: bool,
@@ -174,6 +175,7 @@ fn choose(devices: &Devices, dedicated: &Data, shared: &Data, preferred: &str) -
 }
 #[derive(Default)]
 pub struct Drivers {
+    pub package: crate::pawn::Monitor,
     intel: Option<Option<crate::intel::Intel>>,
     nvidia: Option<Option<crate::nvidia::Nvml>>,
 }
