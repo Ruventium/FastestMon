@@ -295,9 +295,10 @@ impl Drop for Etw {
 struct External {
     name: Vec<u16>,
     child: Child,
+    _console: crate::console::Console,
 }
 
-fn presentmon_path() -> Option<OsString> {
+pub fn presentmon_path() -> Option<OsString> {
     if let Some(path) = std::env::var_os("FASTESTMON_PRESENTMON") {
         return PathBuf::from(&path).is_absolute().then_some(path);
     }
@@ -346,7 +347,9 @@ fn read_csv(reader: impl std::io::Read, tx: SyncSender<Interval>) {
 
 impl External {
     fn start(pid: u32) -> Option<(Self, Receiver<Interval>)> {
-        let mut child = Command::new(presentmon_path()?)
+        let console = crate::console::Console::prepare()?;
+        let mut child = Command::new(&console.path)
+            .current_dir(console.path.parent()?)
             .args([
                 "--process_id",
                 &pid.to_string(),
@@ -372,7 +375,14 @@ impl External {
             .encode_utf16()
             .chain([0])
             .collect();
-        Some((Self { child, name }, rx))
+        Some((
+            Self {
+                child,
+                name,
+                _console: console,
+            },
+            rx,
+        ))
     }
     fn flush(&self) {
         let mut props = Properties::new(&self.name);
@@ -419,6 +429,7 @@ fn push(history: &mut VecDeque<f64>, value: f64) {
 
 pub struct Capture {
     pub fresh: Vec<f64>,
+    pub latest_etw: Option<i64>,
     pub latest_qpc: Option<(u64, f64)>,
     pub discontinuity: bool,
     pid: u32,
@@ -451,6 +462,7 @@ impl Capture {
         Self {
             pid: 0,
             fresh: Vec::new(),
+            latest_etw: None,
             latest_qpc: None,
             discontinuity: false,
             etw: None,
@@ -501,6 +513,9 @@ impl Capture {
     fn prefer_sdk(&self, custom_console: bool) -> bool {
         (self.etw.is_none() || self.console_failed) && !self.service_attempted && !custom_console
     }
+    pub fn sdk_connected(&self) -> bool {
+        self.service_ready
+    }
     pub fn diagnostics(&self) -> String {
         let mut events = vec![];
         let mut losses = None;
@@ -540,6 +555,7 @@ impl Capture {
     pub fn poll(&mut self, pid: u32) -> (String, Vec<f64>) {
         let now = Instant::now();
         self.fresh.clear();
+        self.latest_etw = None;
         self.latest_qpc = None;
         self.discontinuity = self.pid != pid;
         if self.pid != pid {
@@ -664,6 +680,7 @@ impl Capture {
                         self.primary_chain = Some(event.chain);
                     }
                     push(&mut self.primary, delta);
+                    self.latest_etw = Some(event.timestamp);
                     self.fresh.push(delta);
                     self.last_primary = now;
                 }

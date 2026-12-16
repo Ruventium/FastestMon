@@ -125,3 +125,24 @@ fn luid_round_trip() {
     assert_eq!((id.HighPart, id.LowPart, physical), (-1, 291, 1));
     assert!(parse("luid_0x0_0x23").is_none());
 }
+
+// Resolve the Windows adapter to its PCI location. Never assume NVML device 0.
+pub fn pci_address(key: &str) -> Option<String> {
+    let (id, index) = parse(key)?;
+    if index != 0 {
+        return None;
+    }
+    let adapter = Adapter::open(id)?;
+    let mut a = D3DKMT_ADAPTERADDRESS::default();
+    if !unsafe { adapter.read(KMTQAITYPE_ADAPTERADDRESS, &mut a) }
+        || a.BusNumber > 255
+        || a.DeviceNumber > 31
+        || a.FunctionNumber > 7
+    {
+        return None;
+    }
+    Some(format!(
+        "0000:{:02X}:{:02X}.{}",
+        a.BusNumber, a.DeviceNumber, a.FunctionNumber
+    ))
+}

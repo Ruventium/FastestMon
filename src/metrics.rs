@@ -24,6 +24,7 @@ pub struct Row {
 pub struct Snapshot {
     pub gpu: String,
     pub intel_key: Option<String>,
+    pub nvidia: bool,
     pub adapter_key: Option<String>,
     pub telemetry: &'static str,
     pub sensors: crate::intel::Sensors,
@@ -171,15 +172,20 @@ fn choose(devices: &Devices, dedicated: &Data, shared: &Data, preferred: &str) -
             }
         })
 }
+#[derive(Default)]
+pub struct Drivers {
+    intel: Option<Option<crate::intel::Intel>>,
+    nvidia: Option<Option<crate::nvidia::Nvml>>,
+}
 impl Snapshot {
-    pub fn read_sensors(&mut self, intel: &mut Option<Option<crate::intel::Intel>>, driver: u8) {
+    pub fn read_sensors(&mut self, drivers: &mut Drivers, driver: u8) {
         let Some(adapter) = self.adapter_key.as_deref() else {
             return;
         };
-        if driver != 1
+        if matches!(driver, 0 | 2)
             && let Some(key) = &self.intel_key
             && adapter.ends_with("_phys_0")
-            && let Some(dev) = intel.get_or_insert_with(crate::intel::Intel::open)
+            && let Some(dev) = drivers.intel.get_or_insert_with(crate::intel::Intel::open)
         {
             let d = dev.sample(key);
             if d.core_c.is_some()
@@ -194,7 +200,16 @@ impl Snapshot {
                 return;
             }
         }
-        if driver != 2
+        if matches!(driver, 0 | 3)
+            && self.nvidia
+            && let Some(dev) = drivers.nvidia.get_or_insert_with(crate::nvidia::Nvml::open)
+            && let Some(sample) = dev.sample(adapter)
+        {
+            self.sensors = sample;
+            self.telemetry = "NVML";
+            return;
+        }
+        if matches!(driver, 0 | 1)
             && let Some(data) = crate::wddm::sample(adapter)
         {
             self.telemetry = "WDDM";
@@ -478,6 +493,7 @@ impl Sampler {
             s.adapter_key = Some(key.clone());
             let luid = key.split("_phys_").next().unwrap_or("");
             if let Some((name, cap, vendor)) = self.devices.get(luid) {
+                s.nvidia = *vendor == 0x10de;
                 if *vendor == 0x8086 {
                     s.intel_key = Some(luid.to_owned());
                 }

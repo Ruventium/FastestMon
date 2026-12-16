@@ -1,6 +1,6 @@
 [package]
 name = "fastestmon"
-version = "0.9.0"
+version = "0.9.1"
 edition = "2024"
 publish = false
 default-run = "FastestMon"
@@ -13,6 +13,9 @@ path = "src/main.rs"
 [[bin]]
 name = "FastestMon-Diagnostics"
 path = "src/diagnostic.rs"
+
+[features]
+bundle-presentmon = []
 
 [profile.release]
 strip = true

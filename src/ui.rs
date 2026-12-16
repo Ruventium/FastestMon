@@ -407,11 +407,11 @@ impl Canvas {
             self.text(196, 468, 404, gpu, INK, 0);
             self.text(600, 468, 18, "›", ACCENT, 1);
             self.text(20, 510, 160, "Источник GPU", BLUE, 0);
-            for (i, title) in ["Авто", "WDDM", "Intel IGCL"].iter().enumerate() {
-                let x = 184 + 148 * i as i32;
+            for (i, title) in ["Авто", "WDDM", "Intel IGCL", "NVML"].iter().enumerate() {
+                let x = 184 + 110 * i as i32;
                 let selected = p.extra.driver as usize == i;
-                self.pill(x, 505, 140, 32, 8, if selected { ACCENT } else { BOX });
-                self.text(x + 12, 510, 116, title, if selected { BG } else { INK }, 0);
+                self.pill(x, 505, 106, 32, 8, if selected { ACCENT } else { BOX });
+                self.text(x + 12, 510, 94, title, if selected { BG } else { INK }, 0);
             }
         }
         for (i, key) in keys
@@ -1183,8 +1183,8 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
         p.gpu = choices[i].clone();
         return Action::None;
     }
-    if advanced && (505..537).contains(&y) && (184..620).contains(&x) && (x - 184) % 148 < 140 {
-        c.layouts[c.current].extra.driver = ((x - 184) / 148) as u8;
+    if advanced && (505..537).contains(&y) && (184..620).contains(&x) && (x - 184) % 110 < 106 {
+        c.layouts[c.current].extra.driver = ((x - 184) / 110) as u8;
         return Action::None;
     }
     if advanced && (100..470).contains(&y) {
@@ -1349,6 +1349,7 @@ fn render_profiles() {
         gpu_rows: vec![],
         gpu: String::new(),
         intel_key: None,
+        nvidia: false,
         ram_rates: vec![6400],
         adapter_key: None,
         telemetry: "IGCL",
@@ -1456,7 +1457,7 @@ fn advanced_controls_are_local_to_current_profile() {
     let original = c.clone();
     menu_click(&mut c, 396, 521, true);
     assert_eq!(c.layouts[0].extra.driver, 1);
-    menu_click(&mut c, 542, 521, true);
+    menu_click(&mut c, 480, 521, true);
     assert_eq!(c.layouts[0].extra.driver, 2);
     menu_click(&mut c, 245, 521, true);
     assert!(matches!(

@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
 mod checks;
+mod console;
 mod diagnostic_ui;
 mod frames;
 mod intel;
 mod memory;
 mod metrics;
+mod nvidia;
 #[path = "../examples/dxgi_probe.rs"]
 mod probe;
 mod report_zip;

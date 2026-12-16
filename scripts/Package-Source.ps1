@@ -9,7 +9,7 @@ $inputs = @(
     '.github/workflows/ci.yml', '.gitignore', '.gitattributes', 'CONTRIBUTING.md', 'ROADMAP.md', 'Cargo.toml', 'build.rs', 'packaging/FastestMon.ico', 'packaging/icon.rs', 'packaging/FastestMon.png', 'Cargo.lock', 'LICENSE',
     'README.md', 'THIRD-PARTY-NOTICES.txt', 'packaging/New-WizardBanner.ps1',
     'packaging/FastestMon.iss', 'scripts/Build-Installer.ps1', 'scripts/Package-Portable.ps1',
-    'scripts/Package-Source.ps1', 'scripts/Test-Panel.ps1','scripts/Test-Diagnostics.ps1', 'scripts/fixture.rs','examples/dxgi_probe.rs','scripts/Test-Dxgi.ps1','scripts/Test-Game.ps1','scripts/Test-Release.ps1','scripts/Finalize-Release.ps1','CHANGELOG.md'
+    'scripts/Prepare-PresentMon.ps1', 'scripts/Package-Source.ps1', 'scripts/Test-Panel.ps1','scripts/Test-Diagnostics.ps1', 'scripts/fixture.rs','examples/dxgi_probe.rs','scripts/Test-Dxgi.ps1','scripts/Test-Game.ps1','scripts/Test-Release.ps1','scripts/Finalize-Release.ps1','CHANGELOG.md'
 )
 $inputs += Get-ChildItem (Join-Path $root 'src') -Filter '*.rs' -Recurse -File |
     ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\','/') }

@@ -69,13 +69,16 @@ impl Drop for Session {
         }
     }
 }
+pub fn loader_path() -> Option<PathBuf> {
+    let base = PathBuf::from(std::env::var_os("ProgramFiles")?).join("Intel/PresentMon");
+    ["SDK", "PresentMonApplication"]
+        .into_iter()
+        .map(|dir| base.join(dir).join("PresentMonAPI2Loader.dll"))
+        .find(|p| p.is_absolute() && p.is_file())
+}
 impl Session {
     fn open(pid: u32) -> Option<Self> {
-        let base = PathBuf::from(std::env::var_os("ProgramFiles")?).join("Intel/PresentMon");
-        let path = ["SDK", "PresentMonApplication"]
-            .into_iter()
-            .map(|dir| base.join(dir).join("PresentMonAPI2Loader.dll"))
-            .find(|p| p.is_absolute() && p.is_file())?;
+        let path = loader_path()?;
         let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         // Each symbol uses the x64 ABI from the installed PresentMonAPI.h.
         // Check the version and all returned blob offsets before decoding any samples.

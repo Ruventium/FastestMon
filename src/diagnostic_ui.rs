@@ -59,10 +59,25 @@ fn report() -> Result<PathBuf, ()> {
             .map(|n| format!("{n:.2}"))
             .unwrap_or_else(|| "—".to_string())
     };
+    let switch = match f["switch_status"].as_str().unwrap_or_default() {
+        "confirmed" => "подтверждено",
+        "no_provider" => "пропущено, компоненты PresentMon не найдены. ETW оставлен включённым",
+        "no_primary" => "пропущено, нет исходного потока ETW",
+        "no_backup_frames" if f["etw_resumed"] == true => {
+            "PresentMon не выдал кадры, ETW возобновился"
+        }
+        "no_backup_frames" => "PresentMon не выдал кадры, возврат ETW не подтверждён",
+        "no_return" => "кадры PresentMon получены, ETW не вернулся",
+        _ => "не проверено",
+    };
     let summary = format!(
-        "\u{feff}FastestMon {} • DirectX 11\r\nРезультат теста кадров — {}\r\nКонтрольный FPS — {}\r\nFPS монитора — {}\r\nСреднее время кадра — {} мс\r\nИсточники — {}\r\nETW → PresentMon → ETW — {}\r\n\r\nПропуск измерения не означает нулевое значение. Подробности в report.json.\r\n",
+        "\u{feff}FastestMon {} • DirectX 11\r\nРезультат теста кадров — {}\r\nКонтрольный FPS — {}\r\nFPS монитора — {}\r\nСреднее время кадра — {} мс\r\nИсточники — {}\r\nМакс. обычная пауза — {} мс\r\nМакс. пауза при проверке резерва — {}\r\nETW → PresentMon → ETW — {}\r\n\r\nПропуск измерения не означает нулевое значение. Подробности в report.json.\r\n",
         env!("CARGO_PKG_VERSION"),
-        match data["status"].as_str().unwrap_or_default() {
+        match data["fps_status"]
+            .as_str()
+            .or_else(|| data["status"].as_str())
+            .unwrap_or_default()
+        {
             "ok" => "FPS совпадает с контрольным в пределах 15 %",
             "no_frames" => "нет данных от источников FPS",
             "probe_failed" | "probe_start_failed" => "тест DirectX не завершён",
@@ -76,12 +91,22 @@ fn report() -> Result<PathBuf, ()> {
         number("probe_fps"),
         number("fps"),
         number("mean_frame_ms"),
-        f["sources"],
-        if f["return_observed"] == true {
-            "подтверждено"
+        f["sources"]
+            .as_array()
+            .map(|s| s
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" → "))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "нет данных".into()),
+        number("normal_gap_ms"),
+        if f["etw_pause_test"] == true {
+            format!("{} мс", number("transition_gap_ms"))
         } else {
-            "не подтверждено"
-        }
+            "проверка пропущена".into()
+        },
+        switch
     );
     report_zip::save(
         &serde_json::to_string_pretty(&data).map_err(|_| ())?,

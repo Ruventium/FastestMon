@@ -85,7 +85,7 @@ pub const LIMITS: [u16; 6] = [0, 8, 16, 33, 50, 100];
 pub const HEIGHTS: [u16; 4] = [0, 24, 64, 88];
 impl Extra {
     fn valid(&self) -> bool {
-        self.driver <= 2
+        self.driver <= 3
             && self.gpu.len() <= 512
             && self.ram_rows <= 10
             && self.gpu_rows <= 10

@@ -1,6 +1,6 @@
 use crate::{
     frames::Capture,
-    intel::Intel,
+    metrics::Drivers,
     metrics::{Sampler, wide},
 };
 use serde_json::{Value, json};
@@ -70,11 +70,11 @@ fn usage(seconds: f64) -> Value {
         json!({"cpu_percent_machine":cpu,"working_set_bytes":ok.then_some(m.WorkingSetSize),"peak_bytes":ok.then_some(m.PeakWorkingSetSize)})
     }
 }
-fn hardware(sampler: Option<&Sampler>, intel: &mut Option<Option<Intel>>) -> Value {
+fn hardware(sampler: Option<&Sampler>, drivers: &mut Drivers) -> Value {
     let Some(mut s) = sampler.and_then(|q| q.sample("").ok()) else {
         return Value::Null;
     };
-    s.read_sensors(intel, 0);
+    s.read_sensors(drivers, 0);
     let d = &s.sensors;
     // Only counts leave the sampler. Never serialize the process tables.
     json!({"gpu":s.gpu,"vram_bytes":s.capacity,"vram_used_bytes":s.video,"gpu_load":s.gpu_busy,
@@ -97,6 +97,104 @@ fn verdict(reference: Option<f64>, fps: Option<f64>, span: f64, gap: u128) -> &'
         _ => "ok",
     }
 }
+const PAUSE: std::ops::Range<u128> = 4000..8500;
+// Do not manufacture a multi-second gap on a machine without a backup.
+// Keep delivery gaps independent of intentional fault injection.
+#[derive(Default)]
+struct SwitchTest {
+    available: bool,
+    primary: bool,
+    attempted: bool,
+    fallback: bool,
+    resumed: bool,
+    normal_gap: u128,
+    transition_gap: u128,
+    last: Option<u128>,
+    phase_counts: [usize; 3],
+}
+impl SwitchTest {
+    fn pause(&mut self, ms: u128) -> bool {
+        let pause = self.primary && self.available && PAUSE.contains(&ms);
+        self.attempted |= pause;
+        pause
+    }
+    fn receive(&mut self, now: u128, source: &str, n: usize) {
+        let phase = if !self.attempted {
+            0
+        } else if now < PAUSE.end {
+            1
+        } else {
+            2
+        };
+        self.phase_counts[phase] += n;
+        if source.ends_with("ETW") {
+            self.primary |= now < PAUSE.start;
+            self.resumed |= phase == 2;
+        }
+        self.fallback |= self.attempted && !self.resumed && source.starts_with("PresentMon");
+        if let Some(previous) = self.last.replace(now) {
+            let gap = now.saturating_sub(previous);
+            if self.attempted && previous < PAUSE.end && now >= PAUSE.start {
+                self.transition_gap = self.transition_gap.max(gap);
+            } else {
+                self.normal_gap = self.normal_gap.max(gap);
+            }
+        }
+    }
+    fn status(&self) -> &'static str {
+        if !self.primary {
+            "no_primary"
+        } else if !self.available {
+            "no_provider"
+        } else if !self.attempted {
+            "not_attempted"
+        } else if !self.fallback {
+            "no_backup_frames"
+        } else if !self.resumed {
+            "no_return"
+        } else {
+            "confirmed"
+        }
+    }
+}
+#[test]
+fn absent_backup_does_not_interrupt_etw() {
+    let mut t = SwitchTest::default();
+    t.receive(3980, "DXGI ETW", 10);
+    assert!(!t.pause(4000));
+    t.receive(4010, "DXGI ETW", 5);
+    assert_eq!(t.status(), "no_provider");
+    assert_eq!(t.normal_gap, 30);
+}
+#[test]
+fn classify_missing_fallback_separately_from_unforced_gaps() {
+    let mut t = SwitchTest {
+        available: true,
+        ..Default::default()
+    };
+    t.receive(3980, "DXGI ETW", 10);
+    assert!(t.pause(4000));
+    t.receive(8544, "DXGI ETW", 10);
+    assert!(t.resumed);
+    assert_eq!(t.status(), "no_backup_frames");
+    assert_eq!((t.normal_gap, t.transition_gap), (0, 4564));
+    t.receive(9144, "DXGI ETW", 7);
+    assert_eq!(t.normal_gap, 600);
+}
+#[test]
+fn switch_requires_both_sources_and_return() {
+    let mut t = SwitchTest {
+        available: true,
+        ..Default::default()
+    };
+    t.receive(100, "DXGI ETW", 3);
+    assert!(t.pause(4020));
+    t.receive(4430, "PresentMon SDK", 5);
+    assert_eq!(t.status(), "no_return");
+    t.receive(8800, "DXGI ETW", 4);
+    assert_eq!(t.status(), "confirmed");
+    assert_eq!(t.phase_counts, [3, 5, 4]);
+}
 pub fn run() -> Value {
     let started = Instant::now();
     let mut report = json!({"system":system(),"status":"probe_start_failed"});
@@ -111,10 +209,10 @@ pub fn run() -> Value {
     let (stop, done) = std::sync::mpsc::channel::<()>();
     let sensors = std::thread::spawn(move || {
         let sampler = Sampler::new().ok();
-        let mut intel = None;
+        let mut drivers = Drivers::default();
         let mut latest = Value::Null;
         loop {
-            let snapshot = hardware(sampler.as_ref(), &mut intel);
+            let snapshot = hardware(sampler.as_ref(), &mut drivers);
             if !snapshot.is_null() {
                 latest = snapshot;
             }
@@ -145,13 +243,20 @@ pub fn run() -> Value {
     let mut last = 0;
     let mut gap = 0;
     let mut sources = vec![];
-    let mut primary = false;
-    let mut fallback = false;
-    let mut returned = false;
+    let console = crate::frames::presentmon_path().is_some();
+    let loader = crate::service::loader_path().is_some();
+    let mut test = SwitchTest {
+        available: crate::console::BUNDLED || console || loader,
+        ..Default::default()
+    };
+    let mut connected = false;
+    let mut launched = false;
     while start.elapsed().as_secs() < 18 {
         let elapsed = start.elapsed().as_millis();
-        capture.pause_primary = primary && (4000..8500).contains(&elapsed);
+        capture.pause_primary = test.pause(elapsed);
         let (source, _) = capture.poll(child.id());
+        connected |= capture.sdk_connected();
+        launched |= capture.console_start.is_some();
         if !capture.fresh.is_empty() {
             let now = start.elapsed().as_millis();
             if first.is_none() {
@@ -160,11 +265,25 @@ pub fn run() -> Value {
                 gap = gap.max(now - last);
             }
             last = now;
-            if source.ends_with("ETW") {
-                primary |= now < 4000;
-                returned |= fallback && now >= 8500;
+            test.receive(now, &source, capture.fresh.len());
+            // ProcessTrace converts QPC to FILETIME unless RAW_TIMESTAMP is requested.
+            if let Some(t) = capture.latest_etw
+                && t > 0
+                && source.ends_with("ETW")
+            {
+                let mut ft = FILETIME::default();
+                unsafe {
+                    windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime(
+                        &mut ft,
+                    )
+                };
+                let ticks = ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
+                if let Some(age) = ticks.checked_sub(t as u64)
+                    && age < 100_000_000
+                {
+                    ages.push(age as f64 / 10000.);
+                }
             }
-            fallback |= capture.pause_primary && source.starts_with("PresentMon");
             if sources.last() != Some(&source) {
                 sources.push(source);
             }
@@ -201,11 +320,20 @@ pub fn run() -> Value {
     ages.sort_by(f64::total_cmp);
     let pct = |p: usize| ages.get(ages.len() * p / 100).copied();
     report["frames"] = json!({"probe_fps":reference,"presentations":field(&text,"presentations="),"fps":fps,"intervals":count,
- "mean_frame_ms":fps.map(|v|1000./v),"sources":sources,"etw_pause_test":primary,"fallback_observed":fallback,"return_observed":returned,
+ "mean_frame_ms":fps.map(|v|1000./v),"sources":sources,"etw_pause_test":test.attempted,"fallback_observed":test.fallback,"return_observed":test.resumed&&test.fallback,
+ "switch_status":test.status(),"etw_resumed":test.resumed,"phase_intervals":test.phase_counts,
+ "normal_gap_ms":test.normal_gap,"transition_gap_ms":test.transition_gap,
+ "presentmon":{"bundled":crate::console::BUNDLED,"console_found":console,"loader_found":loader,"console_started":launched,"sdk_connected":connected},
  "first_batch_ms":first,"span_s":span,"max_batch_gap_ms":gap,"latest_event_age_p50_ms":pct(50),"latest_event_age_p95_ms":pct(95),"capture":capture.diagnostics()});
-    let result = verdict(reference, fps, span, gap);
+    let result = verdict(reference, fps, span, test.normal_gap);
+    report["fps_status"] = json!(if result == "ok" && span < 9. {
+        "partial_capture"
+    } else {
+        result
+    });
     report["status"] = json!(match result {
-        "ok" if primary && !returned => "switch_incomplete",
+        "ok" if test.attempted && test.status() != "confirmed" => "switch_incomplete",
+        "ok" if test.transition_gap > 500 => "transition_gap",
         "ok" if span < 9. => "partial_capture",
         _ => result,
     });

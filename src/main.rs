@@ -2,11 +2,13 @@
 mod benchmark;
 mod checks;
 mod config;
+mod console;
 mod diagnostic_ui;
 mod frames;
 mod intel;
 mod memory;
 mod metrics;
+mod nvidia;
 #[path = "../examples/dxgi_probe.rs"]
 mod probe;
 mod report_zip;
@@ -79,7 +81,7 @@ fn run() -> Result<(), String> {
     let mut last_request = None;
     let allowed = !args.iter().any(|v| v == "--no-sensors");
     let worker = thread::spawn(move || {
-        let mut intel = None;
+        let mut drivers = metrics::Drivers::default();
         let sampler = Sampler::new();
         // A hidden panel or a settings window does not need periodic PDH queries.
         // Wait for a new request instead of polling a flag in the background.
@@ -91,7 +93,7 @@ fn run() -> Result<(), String> {
                     .map_err(Clone::clone)
                     .and_then(|sampler| sampler.sample(gpu));
                 if sensors && let Ok(s) = &mut result {
-                    s.read_sensors(&mut intel, driver);
+                    s.read_sensors(&mut drivers, driver);
                 }
                 if tx.send(((sensors, gpu.clone(), driver), result)).is_err() {
                     break;
