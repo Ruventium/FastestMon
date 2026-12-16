@@ -1,0 +1,69 @@
+#requires -Version 7.0
+# Exercise an isolated copy. Never attach to an existing user session.
+param([switch]$Standalone)
+$ErrorActionPreference='Stop'
+$root=Split-Path -Parent $PSScriptRoot
+$dir=New-Item -ItemType Directory -Path "$root/target/Тест диагностики $([guid]::NewGuid())"
+$name=if($Standalone){'FastestMon-Diagnostics'}else{'FastestMon'}
+$exe=(Copy-Item "$root/target/release/$name.exe" -Destination $dir -PassThru).FullName
+New-Item -ItemType File "$dir/portable.flag" | Out-Null
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class DiagnosticTest {
+[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h,int msg,int w,int l);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect rect);
+public struct Rect{ public int left,top,right,bottom; }
+}
+"@
+function Wait-TestWindow($proc){
+    for($i=0;$i -lt 60;$i++){
+        $proc.Refresh()
+        if($proc.MainWindowHandle -ne [IntPtr]::Zero){return $proc.MainWindowHandle}
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'No window'
+}
+$panel=$null
+$check=$null
+try{
+    if($Standalone){$check=Start-Process $exe -PassThru}
+    else{
+        $panel=Start-Process $exe -ArgumentList '--settings' -PassThru
+        $h=Wait-TestWindow $panel
+        Start-Sleep -Milliseconds 350
+        $rect=New-Object DiagnosticTest+Rect
+        [void][DiagnosticTest]::GetWindowRect($h,[ref]$rect)
+        $x=[int](540*($rect.right-$rect.left)/640)
+        $y=[int](26*($rect.bottom-$rect.top)/646)
+        [void][DiagnosticTest]::PostMessageW($h,513,1,$x+65536*$y)
+        for($i=0;$i -lt 60;$i++){
+            $check=Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object {$_.Id -ne $panel.Id -and $_.Path -eq $exe} | Select-Object -First 1
+            if($check){break}
+            Start-Sleep -Milliseconds 100
+        }
+        if(!$check){throw 'Diagnostics did not open from the menu'}
+    }
+    $h=Wait-TestWindow $check
+    [void][DiagnosticTest]::PostMessageW($h,256,13,0)
+    for($i=0;$i -lt 36;$i++){
+        Start-Sleep -Seconds 1
+        $zip=Get-ChildItem $dir.FullName -Filter '*.zip'
+        if($zip){break}
+    }
+    if(!$zip){throw 'No ZIP'}
+    Expand-Archive -LiteralPath $zip.FullName -DestinationPath "$dir/out"
+    $files=(Get-ChildItem "$dir/out" -File -Recurse).Name | Sort-Object
+    if(($files -join ',') -ne 'report.json,summary.txt'){throw 'Unexpected files'}
+    $raw=Get-Content "$dir/out/report.json" -Raw
+    if($raw -match '([A-Za-z]:\\|\.exe|"pid"|"(path|username)")'){throw 'Unexpected field'}
+    $data=$raw | ConvertFrom-Json
+    if(!$data.hardware.ram_bytes -or !$data.frames.presentations -or $data.version -ne (Get-Item $exe).VersionInfo.ProductVersion){throw "Incomplete report $($data.status)"}
+    if(Test-Path "$dir/profiles.json"){throw 'Unexpected profile write'}
+    $data.frames
+    $data.status
+}finally{
+    foreach($p in $check,$panel){
+        if($p -and !$p.HasExited){[void]$p.CloseMainWindow();if(!$p.WaitForExit(3000)){$p.Kill()}}
+    }
+}

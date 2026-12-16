@@ -82,7 +82,7 @@ fn hardware(sampler: Option<&Sampler>, intel: &mut Option<Intel>) -> Value {
     json!({"gpu":s.gpu,"vram_bytes":s.capacity,"vram_used_bytes":s.video,"gpu_load":s.gpu_busy,
  "gpu_c":d.core_c,"vram_c":d.memory_c,"gpu_mhz":d.core_mhz,"vram_mhz":d.memory_mhz,"gpu_w":d.gpu_watts,"fans_rpm":d.fans,
  "ram_bytes":s.total,"ram_used_bytes":s.used,"cpu_load":s.cpu,"cpu_mhz":s.clocks,"effective_mhz":s.effective,
- "thread_count_sampled":s.loads.len(),"ram_top_named":crate::metrics::top(&s.ram_rows,0,10).iter().filter(|r|!r.name.is_empty()).count(),"commit_rows":s.ram_rows.iter().filter(|r|r.extra.is_some()).count(),"shared_rows":s.gpu_rows.iter().filter(|r|r.extra.is_some()).count(),"ram_rows":s.ram_rows.len(),"vram_rows":s.gpu_rows.len()})
+ "core_mhz":s.core_mhz,"battery":s.battery,"thread_count_sampled":s.loads.len(),"ram_top_named":crate::metrics::top(&s.ram_rows,0,10).iter().filter(|r|!r.name.is_empty()).count(),"commit_rows":s.ram_rows.iter().filter(|r|r.extra.is_some()).count(),"shared_rows":s.gpu_rows.iter().filter(|r|r.extra.is_some()).count(),"ram_rows":s.ram_rows.len(),"vram_rows":s.gpu_rows.len()})
 }
 fn field(text: &str, key: &str) -> Option<f64> {
     text.split_ascii_whitespace()

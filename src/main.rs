@@ -1,9 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod benchmark;
+mod checks;
 mod config;
+mod diagnostic_ui;
 mod frames;
 mod intel;
 mod metrics;
+#[path = "../examples/dxgi_probe.rs"]
+mod probe;
+mod report_zip;
 mod service;
 mod tray;
 mod ui;
@@ -23,6 +28,9 @@ use windows_sys::Win32::{
 };
 
 fn main() {
+    if diagnostic_ui::dispatch(false) {
+        return;
+    }
     if let Err(e) = run() {
         if std::env::args_os().any(|a| a == "--smoke") {
             eprintln!("{e}");
@@ -61,6 +69,8 @@ fn run() -> Result<(), String> {
     }
     .map_err(|e| format!("{} — {e}", path.display()))?;
     let mut draft = cfg.clone();
+    let mut advanced = false;
+    let mut diagnostic: Option<std::process::Child> = None;
     let mut data = Snapshot::default();
     let (tx, rx) = mpsc::sync_channel(1);
     let (control, requests) = mpsc::channel::<Option<bool>>();
@@ -326,7 +336,7 @@ fn run() -> Result<(), String> {
                     WM_LBUTTONDOWN if settings => {
                         let x = msg.lParam as i16 as i32 * ui::MENU.0 / size.0;
                         let y = (msg.lParam >> 16) as i16 as i32 * ui::MENU.1 / size.1;
-                        action = ui::click(&mut draft, x, y);
+                        action = ui::menu_click(&mut draft, x, y, advanced);
                     }
                     _ => {
                         TranslateMessage(&msg);
@@ -339,6 +349,25 @@ fn run() -> Result<(), String> {
             }
             match action {
                 Action::Exit => break,
+                Action::Page => advanced = !advanced,
+                Action::Diagnostic => {
+                    if !diagnostic
+                        .as_mut()
+                        .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+                    {
+                        match std::env::current_exe().and_then(|exe| {
+                            std::process::Command::new(exe).arg("--diagnostics").spawn()
+                        }) {
+                            Ok(child) => {
+                                diagnostic = Some(child);
+                                error.clear();
+                            }
+                            Err(e) => error = format!("Ошибка диагностики • {e}"),
+                        }
+                    } else {
+                        error = "Окно диагностики уже открыто".into();
+                    }
+                }
                 Action::Apply => match draft.save(&path) {
                     Ok(()) => {
                         cfg = draft.clone();
@@ -429,7 +458,9 @@ fn run() -> Result<(), String> {
                 || visible
                     && !display_off
                     && !settings
-                    && (profile.lows || profile.enabled[..3].iter().any(|v| *v));
+                    && (profile.lows
+                        || profile.extra.stutter_ms > 0
+                        || profile.enabled[..3].iter().any(|v| *v));
             let second = start
                 .elapsed()
                 .as_secs()
@@ -454,7 +485,8 @@ fn run() -> Result<(), String> {
                 &capture.fresh,
                 capture.discontinuity,
             );
-            if profile.lows {
+            stats.configure(profile.extra.stutter_ms);
+            if profile.lows || profile.extra.stutter_ms > 0 {
                 stats.update(&capture.fresh, capture.discontinuity || frames.is_empty());
             } else if !stats.label.is_empty() {
                 stats.update(&[], true);
@@ -467,11 +499,7 @@ fn run() -> Result<(), String> {
                 settings = true;
             }
             let mut summary = if profile.lows {
-                if stats.label.is_empty() {
-                    "AVG —    1% —    0,1% —".into()
-                } else {
-                    stats.label.clone()
-                }
+                stats.selected(&profile.extra)
             } else {
                 String::new()
             };
@@ -481,6 +509,12 @@ fn run() -> Result<(), String> {
                 } else {
                     format!("REC   {summary}")
                 };
+            }
+            if profile.extra.stutter_ms > 0 {
+                if !summary.is_empty() {
+                    summary.push('\n');
+                }
+                summary.push_str(&stats.slow_label());
             }
             if smoke {
                 if capture.console_start != previous_console {
@@ -559,7 +593,16 @@ fn run() -> Result<(), String> {
                 }
                 last_mode = Some((settings, visible, alpha));
             }
+            if !settings {
+                advanced = false;
+            }
             let viewport = viewport::Viewport::for_window(anchor);
+            if diagnostic
+                .as_mut()
+                .is_some_and(|child| !matches!(child.try_wait(), Ok(None)))
+            {
+                diagnostic = None;
+            }
             let state = (
                 settings,
                 visible,
@@ -568,7 +611,7 @@ fn run() -> Result<(), String> {
                 samples,
                 (source.clone(), summary.clone()),
                 (view.mean, view.bars, view.waiting_ms),
-                draft.clone(),
+                (draft.clone(), advanced, diagnostic.is_some()),
                 error.clone(),
                 viewport,
             );
@@ -582,6 +625,7 @@ fn run() -> Result<(), String> {
                     if settings {
                         canvas.settings(
                             &draft,
+                            advanced,
                             &keys,
                             if error.is_empty() && recording.is_some() {
                                 &summary
@@ -601,7 +645,11 @@ fn run() -> Result<(), String> {
                 }
                 SetWindowPos(
                     window,
-                    HWND_TOPMOST,
+                    if settings && diagnostic.is_some() {
+                        HWND_NOTOPMOST
+                    } else {
+                        HWND_TOPMOST
+                    },
                     x,
                     y,
                     size.0,

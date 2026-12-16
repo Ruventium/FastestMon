@@ -33,6 +33,8 @@ pub struct Snapshot {
     pub cpu: Option<f64>,
     pub clocks: Vec<(String, u32)>,
     pub loads: Vec<f64>,
+    pub core_mhz: Vec<(usize, u32)>,
+    pub battery: Option<String>,
     pub gpu_rows: Vec<Row>,
     pub ram_rows: Vec<Row>,
     pub effective: Option<f64>,
@@ -126,7 +128,9 @@ fn adapters() -> HashMap<String, (String, u64, u32)> {
     map
 }
 
-fn classes() -> HashMap<String, u8> {
+// A core index is unique within its Windows processor group. Combine SMT siblings.
+type CpuClass = (u8, u16, u8);
+fn classes() -> HashMap<String, CpuClass> {
     let mut map = HashMap::new();
     unsafe {
         let mut n = 0;
@@ -152,7 +156,7 @@ fn classes() -> HashMap<String, u8> {
                 let cpu = record.Anonymous.CpuSet;
                 map.insert(
                     format!("{},{}", cpu.Group, cpu.LogicalProcessorIndex),
-                    cpu.EfficiencyClass,
+                    (cpu.EfficiencyClass, cpu.Group, cpu.CoreIndex),
                 );
             }
             pos += record.Size as usize;
@@ -231,7 +235,7 @@ impl Query {
 pub struct Sampler {
     q: Query,
     devices: HashMap<String, (String, u64, u32)>,
-    groups: HashMap<String, u8>,
+    groups: HashMap<String, CpuClass>,
 }
 impl Sampler {
     pub fn new() -> Result<Self, String> {
@@ -302,17 +306,47 @@ impl Sampler {
             x.split_once(',')
                 .map(|(a, b)| (a.parse::<u16>().ok(), b.parse::<u8>().ok()))
         });
+        let mut cores = BTreeMap::new();
         for k in keys {
             if let Some(&v) = loads.get(k) {
                 s.loads.push(v);
             }
             if let Some(&f) = mhz.get(k) {
                 let estimate = ratio.get(k).map_or(f, |r| f * r / 100.);
-                bands.entry(self.groups[k]).or_default().push(estimate);
+                let (class, group, core) = self.groups[k];
+                bands.entry(class).or_default().push(estimate);
+                let counters = cores.entry((group, core)).or_insert((0., 0u32));
+                counters.0 += estimate;
+                counters.1 += 1;
                 if let (Some(&r), Some(&load)) = (ratio.get(k), loads.get(k)) {
                     effective.push(f * r * load / 10000.);
                 }
             }
+        }
+        let mut ids: Vec<_> = self
+            .groups
+            .values()
+            .map(|&(_, group, core)| (group, core))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        s.core_mhz = ids
+            .iter()
+            .enumerate()
+            .filter_map(|(id, key)| {
+                cores
+                    .get(key)
+                    .map(|(sum, n)| (id, (sum / *n as f64).round() as u32))
+            })
+            .collect();
+        let mut power = Default::default();
+        if unsafe { windows_sys::Win32::System::Power::GetSystemPowerStatus(&mut power) } != 0 {
+            s.battery = battery_text(
+                power.BatteryFlag,
+                power.BatteryLifePercent,
+                power.ACLineStatus,
+                power.BatteryLifeTime,
+            );
         }
         if !effective.is_empty() {
             s.effective = Some(effective.iter().sum::<f64>() / effective.len() as f64);
@@ -417,4 +451,34 @@ fn active_process_is_pinned_once() {
     assert_eq!(ids(1, 3), vec![1, 2, 3]);
     assert_eq!(ids(9, 2), vec![1, 2]);
     assert!(ids(5, 0).is_empty());
+}
+
+fn battery_text(flags: u8, level: u8, ac: u8, remaining: u32) -> Option<String> {
+    if flags & 128 != 0 || level > 100 {
+        return None;
+    }
+    let status = match ac {
+        1 if flags & 8 != 0 => "зарядка".into(),
+        1 => "от сети".into(),
+        0 if remaining != u32::MAX => {
+            format!("≈ {} ч {:02} мин", remaining / 3600, remaining / 60 % 60)
+        }
+        0 => "разряд".into(),
+        _ => "—".into(),
+    };
+    Some(format!("Батарея   {level}%    {status}"))
+}
+#[test]
+fn battery_unknown_values_do_not_become_measurements() {
+    assert_eq!(battery_text(128, 100, 1, 0), None);
+    assert_eq!(battery_text(0, 255, 0, 0), None);
+    assert_eq!(
+        battery_text(0, 55, 0, 3720).unwrap(),
+        "Батарея   55%    ≈ 1 ч 02 мин"
+    );
+    assert!(
+        battery_text(0, 23, 0, u32::MAX)
+            .unwrap()
+            .ends_with("разряд")
+    );
 }

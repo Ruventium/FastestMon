@@ -19,21 +19,63 @@ const WINDOW: usize = 3000;
 pub struct Statistics {
     times: VecDeque<f64>,
     pub label: String,
+    threshold: u16,
+    slow: usize,
 }
 impl Statistics {
+    pub fn configure(&mut self, threshold: u16) {
+        if self.threshold != threshold {
+            self.threshold = threshold;
+            self.slow = self
+                .times
+                .iter()
+                .filter(|&&ms| threshold > 0 && ms >= threshold as f64)
+                .count();
+        }
+    }
+    pub fn slow_label(&self) -> String {
+        format!(
+            "≥ {} мс    {} / {}",
+            self.threshold,
+            self.slow,
+            self.times.len()
+        )
+    }
+    pub fn selected(&self, e: &crate::config::Extra) -> String {
+        let label = if self.label.is_empty() {
+            "AVG —    1% —    0,1% —"
+        } else {
+            &self.label
+        };
+        label
+            .split("    ")
+            .zip([e.hide_avg, e.hide_one, e.hide_tenth])
+            .filter_map(|(s, hidden)| (!hidden).then_some(s))
+            .collect::<Vec<_>>()
+            .join("    ")
+    }
     pub fn update(&mut self, fresh: &[f64], reset: bool) {
         if reset {
             self.times.clear();
             self.label.clear();
+            self.slow = 0;
         }
         if fresh.is_empty() {
             return;
         }
         for &v in fresh {
-            if self.times.len() == WINDOW {
-                self.times.pop_front();
+            if self.times.len() == WINDOW
+                && self
+                    .times
+                    .pop_front()
+                    .is_some_and(|old| self.threshold > 0 && old >= self.threshold as f64)
+            {
+                self.slow -= 1;
             }
             self.times.push_back(v);
+            if self.threshold > 0 && v >= self.threshold as f64 {
+                self.slow += 1;
+            }
         }
         let mut sorted: Vec<_> = self.times.iter().copied().collect();
         sorted.sort_unstable_by(|a, b| b.total_cmp(a));
@@ -302,6 +344,25 @@ mod report_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn slow_frames_follow_window_and_threshold() {
+        let mut stats = Statistics::default();
+        stats.configure(33);
+        stats.update(&[33., 12., 50.], false);
+        assert_eq!(stats.slow, 2);
+        stats.configure(50);
+        assert_eq!(stats.slow, 1);
+        stats.update(&[10.; WINDOW], false);
+        assert_eq!(stats.slow, 0);
+        let extra = crate::config::Extra {
+            hide_avg: true,
+            hide_tenth: true,
+            ..Default::default()
+        };
+        assert_eq!(stats.selected(&extra), "1% 100");
+        stats.update(&[55.], true);
+        assert_eq!(stats.slow, 1);
+    }
     #[test]
     fn lows_are_reciprocal_means_of_slowest_intervals() {
         let mut stats = Statistics::default();

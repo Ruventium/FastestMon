@@ -54,6 +54,40 @@ pub struct Layout {
     pub readout_ms: u16,
     #[serde(default = "default_graph")]
     pub graph_seconds: u8,
+    #[serde(default)]
+    pub extra: Extra,
+}
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Extra {
+    pub clock: bool,
+    pub battery: bool,
+    pub thread_labels: bool,
+    pub core_clocks: bool,
+    pub stutter_ms: u16,
+    pub graph_max: u16,
+    pub graph_height: u16,
+    pub gpu_rows: usize,
+    pub ram_rows: usize,
+    pub shared: Option<bool>,
+    pub commit: Option<bool>,
+    pub gpu_percent: Option<bool>,
+    pub ram_percent: Option<bool>,
+    pub hide_avg: bool,
+    pub hide_one: bool,
+    pub hide_tenth: bool,
+}
+pub const THRESHOLDS: [u16; 6] = [0, 25, 33, 50, 75, 100];
+pub const LIMITS: [u16; 6] = [0, 8, 16, 33, 50, 100];
+pub const HEIGHTS: [u16; 4] = [0, 24, 64, 88];
+impl Extra {
+    fn valid(&self) -> bool {
+        self.ram_rows <= 10
+            && self.gpu_rows <= 10
+            && THRESHOLDS.contains(&self.stutter_ms)
+            && LIMITS.contains(&self.graph_max)
+            && HEIGHTS.contains(&self.graph_height)
+    }
 }
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Config {
@@ -73,6 +107,7 @@ impl Default for Config {
             sensors: true,
             readout_ms: default_readout(),
             graph_seconds: default_graph(),
+            extra: Extra::default(),
         };
         game.enabled[10] = false;
         let mut strip = game.clone();
@@ -113,7 +148,8 @@ impl Config {
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         if c.current >= MODES.len()
             || c.layouts.iter().any(|p| {
-                !READOUT_MS.contains(&p.readout_ms)
+                !p.extra.valid()
+                    || !READOUT_MS.contains(&p.readout_ms)
                     || !GRAPH_SECONDS.contains(&p.graph_seconds)
                     || !(1..=10).contains(&p.rows)
                     || !(70..=160).contains(&p.scale)
@@ -211,6 +247,7 @@ fn persistence() {
     let mut old = serde_json::to_value(&config).unwrap();
     for p in old["layouts"].as_array_mut().unwrap() {
         for field in [
+            "extra",
             "sensors",
             "opacity",
             "bottom",
