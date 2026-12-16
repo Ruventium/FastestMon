@@ -24,6 +24,8 @@ pub struct Row {
 pub struct Snapshot {
     pub gpu: String,
     pub intel_key: Option<String>,
+    pub adapter_key: Option<String>,
+    pub telemetry: &'static str,
     pub sensors: crate::intel::Sensors,
     pub gpu_busy: Option<f64>,
     pub video: Option<u64>,
@@ -34,6 +36,7 @@ pub struct Snapshot {
     pub clocks: Vec<(String, u32)>,
     pub loads: Vec<f64>,
     pub core_mhz: Vec<(usize, u32)>,
+    pub ram_rates: Vec<u32>,
     pub battery: Option<String>,
     pub gpu_rows: Vec<Row>,
     pub ram_rows: Vec<Row>,
@@ -99,7 +102,8 @@ fn names() -> HashMap<u32, String> {
     }
     result
 }
-fn adapters() -> HashMap<String, (String, u64, u32)> {
+type Devices = HashMap<String, (String, u64, u32)>;
+pub fn adapters() -> Devices {
     let mut map = HashMap::new();
     unsafe {
         if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
@@ -108,6 +112,9 @@ fn adapters() -> HashMap<String, (String, u64, u32)> {
                     break;
                 };
                 let Ok(d) = adapter.GetDesc1() else { continue };
+                if d.Flags & 2 != 0 {
+                    continue;
+                }
                 let key = format!(
                     "luid_0x{:08x}_0x{:08x}",
                     d.AdapterLuid.HighPart, d.AdapterLuid.LowPart
@@ -125,9 +132,81 @@ fn adapters() -> HashMap<String, (String, u64, u32)> {
             }
         }
     }
+    // Disambiguate identical models without exposing adapter identifiers in profiles.
+    let mut counts = HashMap::new();
+    let mut keys = map.keys().cloned().collect::<Vec<_>>();
+    keys.sort();
+    for key in keys {
+        let (name, _, _) = map.get_mut(&key).unwrap();
+        let n = counts.entry(name.clone()).or_insert(0);
+        *n += 1;
+        if *n > 1 {
+            *name = format!("{name} #{n}");
+        }
+    }
     map
 }
-
+fn choose(devices: &Devices, dedicated: &Data, shared: &Data, preferred: &str) -> Option<String> {
+    // A manual selection must never silently return a different GPU.
+    let rank = |key: &String| {
+        let bytes = |data: &Data| data.get(key).copied().unwrap_or(0.) as u64;
+        (bytes(dedicated), bytes(shared), key.clone())
+    };
+    let matches = |key: &&String| {
+        let luid = key.split("_phys_").next().unwrap_or_default();
+        devices
+            .get(luid)
+            .is_some_and(|(name, _, _)| preferred.is_empty() || preferred == name)
+    };
+    let candidates = || dedicated.keys().chain(shared.keys());
+    candidates()
+        .filter(matches)
+        .max_by_key(|k| rank(k))
+        .cloned()
+        .or_else(|| {
+            if preferred.is_empty() {
+                candidates().max_by_key(|k| rank(k)).cloned()
+            } else {
+                None
+            }
+        })
+}
+impl Snapshot {
+    pub fn read_sensors(&mut self, intel: &mut Option<Option<crate::intel::Intel>>, driver: u8) {
+        let Some(adapter) = self.adapter_key.as_deref() else {
+            return;
+        };
+        if driver != 1
+            && let Some(key) = &self.intel_key
+            && adapter.ends_with("_phys_0")
+            && let Some(dev) = intel.get_or_insert_with(crate::intel::Intel::open)
+        {
+            let d = dev.sample(key);
+            if d.core_c.is_some()
+                || d.memory_c.is_some()
+                || d.core_mhz.is_some()
+                || d.memory_mhz.is_some()
+                || d.gpu_watts.is_some()
+                || !d.fans.is_empty()
+            {
+                self.telemetry = "IGCL";
+                self.sensors = d;
+                return;
+            }
+        }
+        if driver != 2
+            && let Some(data) = crate::wddm::sample(adapter)
+        {
+            self.telemetry = "WDDM";
+            self.sensors = data;
+            // Observed on Arc B580: WDDM memory frequency wraps the effective
+            // data rate at 32 bits. Keep the raw field in diagnostics only.
+            if self.intel_key.is_some() {
+                self.sensors.memory_mhz = None;
+            }
+        }
+    }
+}
 // A core index is unique within its Windows processor group. Combine SMT siblings.
 type CpuClass = (u8, u16, u8);
 fn classes() -> HashMap<String, CpuClass> {
@@ -234,8 +313,9 @@ impl Query {
 }
 pub struct Sampler {
     q: Query,
-    devices: HashMap<String, (String, u64, u32)>,
+    devices: Devices,
     groups: HashMap<String, CpuClass>,
+    ram_rates: Vec<u32>,
 }
 impl Sampler {
     pub fn new() -> Result<Self, String> {
@@ -255,6 +335,7 @@ impl Sampler {
                 "ratio",
                 r"\Processor Information(*)\% Processor Performance",
             ),
+            ("system_gpu", r"\GPU Adapter Memory(*)\Shared Usage"),
             ("gpu", r"\GPU Adapter Memory(*)\Dedicated Usage"),
             ("dedicated", r"\GPU Process Memory(*)\Dedicated Usage"),
             ("shared", r"\GPU Process Memory(*)\Shared Usage"),
@@ -277,10 +358,14 @@ impl Sampler {
             q,
             devices: adapters(),
             groups: classes(),
+            ram_rates: crate::memory::rates(),
         })
     }
-    pub fn sample(&self) -> Result<Snapshot, String> {
-        let mut s = Snapshot::default();
+    pub fn sample(&self, preferred: &str) -> Result<Snapshot, String> {
+        let mut s = Snapshot {
+            ram_rates: self.ram_rates.clone(),
+            ..Default::default()
+        };
         unsafe {
             let mut mem = MEMORYSTATUSEX {
                 dwLength: size_of::<MEMORYSTATUSEX>() as u32,
@@ -386,8 +471,11 @@ impl Sampler {
                 s.ram_rows.push(row(id as u32, v, commit.get(&k).copied()));
             }
         }
-        if let Some((key, used)) = q.read("gpu").into_iter().max_by_key(|(_, v)| *v as u64) {
-            s.video = Some(used as u64);
+        let dedicated = q.read("gpu");
+        let shared = q.read("system_gpu");
+        if let Some(key) = choose(&self.devices, &dedicated, &shared, preferred) {
+            s.video = dedicated.get(&key).map(|v| *v as u64);
+            s.adapter_key = Some(key.clone());
             let luid = key.split("_phys_").next().unwrap_or("");
             if let Some((name, cap, vendor)) = self.devices.get(luid) {
                 if *vendor == 0x8086 {
@@ -481,4 +569,22 @@ fn battery_unknown_values_do_not_become_measurements() {
             .unwrap()
             .ends_with("разряд")
     );
+}
+
+#[test]
+fn adapter_choice_respects_preference_and_shared_usage() {
+    let devices = Devices::from([
+        ("a".into(), ("Integrated".into(), 1, 0x8086)),
+        ("b".into(), ("Discrete".into(), 2, 0x10de)),
+    ]);
+    let mut d = Data::from([("a_phys_0".into(), 0.), ("b_phys_0".into(), 0.)]);
+    let s = Data::from([("a_phys_0".into(), 600.), ("b_phys_0".into(), 40.)]);
+    assert_eq!(choose(&devices, &d, &s, "").as_deref(), Some("a_phys_0"));
+    d.insert("b_phys_0".into(), 123.);
+    assert_eq!(choose(&devices, &d, &s, "").as_deref(), Some("b_phys_0"));
+    assert_eq!(
+        choose(&devices, &d, &s, "Integrated").as_deref(),
+        Some("a_phys_0")
+    );
+    assert_eq!(choose(&devices, &d, &s, "Missing"), None);
 }

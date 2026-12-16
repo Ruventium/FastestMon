@@ -60,6 +60,9 @@ pub struct Layout {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct Extra {
+    pub gpu: String,
+    pub ram_speed: bool,
+    pub driver: u8,
     pub clock: bool,
     pub battery: bool,
     pub thread_labels: bool,
@@ -82,7 +85,9 @@ pub const LIMITS: [u16; 6] = [0, 8, 16, 33, 50, 100];
 pub const HEIGHTS: [u16; 4] = [0, 24, 64, 88];
 impl Extra {
     fn valid(&self) -> bool {
-        self.ram_rows <= 10
+        self.driver <= 2
+            && self.gpu.len() <= 512
+            && self.ram_rows <= 10
             && self.gpu_rows <= 10
             && THRESHOLDS.contains(&self.stutter_ms)
             && LIMITS.contains(&self.graph_max)

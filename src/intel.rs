@@ -15,6 +15,8 @@ pub struct Sensors {
     pub memory_mhz: Option<f64>,
     pub gpu_watts: Option<f64>,
     pub fans: Vec<u32>,
+    pub power_percent: Option<f64>,
+    pub voltage_mv: Option<u32>,
 }
 
 type Handle = *mut c_void;
@@ -233,6 +235,8 @@ impl Intel {
             core_mhz: t.core_clock.number(0),
             memory_mhz: t.memory_clock.number(0),
             gpu_watts: self.previous.update(t.time.number(7), t.energy.number(6)),
+            power_percent: None,
+            voltage_mv: None,
             fans: t
                 .fans
                 .iter()

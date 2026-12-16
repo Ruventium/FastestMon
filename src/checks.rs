@@ -70,18 +70,16 @@ fn usage(seconds: f64) -> Value {
         json!({"cpu_percent_machine":cpu,"working_set_bytes":ok.then_some(m.WorkingSetSize),"peak_bytes":ok.then_some(m.PeakWorkingSetSize)})
     }
 }
-fn hardware(sampler: Option<&Sampler>, intel: &mut Option<Intel>) -> Value {
-    let Some(mut s) = sampler.and_then(|q| q.sample().ok()) else {
+fn hardware(sampler: Option<&Sampler>, intel: &mut Option<Option<Intel>>) -> Value {
+    let Some(mut s) = sampler.and_then(|q| q.sample("").ok()) else {
         return Value::Null;
     };
-    if let (Some(key), Some(dev)) = (&s.intel_key, intel) {
-        s.sensors = dev.sample(key);
-    }
+    s.read_sensors(intel, 0);
     let d = &s.sensors;
     // Only counts leave the sampler. Never serialize the process tables.
     json!({"gpu":s.gpu,"vram_bytes":s.capacity,"vram_used_bytes":s.video,"gpu_load":s.gpu_busy,
- "gpu_c":d.core_c,"vram_c":d.memory_c,"gpu_mhz":d.core_mhz,"vram_mhz":d.memory_mhz,"gpu_w":d.gpu_watts,"fans_rpm":d.fans,
- "ram_bytes":s.total,"ram_used_bytes":s.used,"cpu_load":s.cpu,"cpu_mhz":s.clocks,"effective_mhz":s.effective,
+ "source":s.telemetry,"power_percent":d.power_percent,"node0_mv":d.voltage_mv,"gpu_c":d.core_c,"vram_c":d.memory_c,"gpu_mhz":d.core_mhz,"vram_mhz":d.memory_mhz,"gpu_w":d.gpu_watts,"fans_rpm":d.fans,
+ "ram_configured_mt_s":s.ram_rates,"ram_bytes":s.total,"ram_used_bytes":s.used,"cpu_load":s.cpu,"cpu_mhz":s.clocks,"effective_mhz":s.effective,
  "core_mhz":s.core_mhz,"battery":s.battery,"thread_count_sampled":s.loads.len(),"ram_top_named":crate::metrics::top(&s.ram_rows,0,10).iter().filter(|r|!r.name.is_empty()).count(),"commit_rows":s.ram_rows.iter().filter(|r|r.extra.is_some()).count(),"shared_rows":s.gpu_rows.iter().filter(|r|r.extra.is_some()).count(),"ram_rows":s.ram_rows.len(),"vram_rows":s.gpu_rows.len()})
 }
 fn field(text: &str, key: &str) -> Option<f64> {
@@ -102,9 +100,32 @@ fn verdict(reference: Option<f64>, fps: Option<f64>, span: f64, gap: u128) -> &'
 pub fn run() -> Value {
     let started = Instant::now();
     let mut report = json!({"system":system(),"status":"probe_start_failed"});
-    let sampler = Sampler::new().ok();
-    let mut intel = Intel::open();
-    report["hardware"] = hardware(sampler.as_ref(), &mut intel);
+    // Sample each physical adapter once for tester reports, including the idle GPU.
+    report["wddm"]=Value::Array(crate::metrics::adapters().into_iter().map(|(key,(name,capacity,_))|{
+        let reading=crate::wddm::sample(&format!("{key}_phys_0"));
+        let available=reading.is_some();
+        let d=reading.unwrap_or_default();
+        json!({"gpu":name,"vram_bytes":capacity,"query_succeeded":available,"temperature_c":d.core_c,"memory_mhz":d.memory_mhz,"node0_mhz":d.core_mhz,"node0_mv":d.voltage_mv,"power_percent":d.power_percent,"fans_rpm":d.fans})
+    }).collect());
+    // Match the main monitor: a slow PDH or driver read must not delay frame polling.
+    let (stop, done) = std::sync::mpsc::channel::<()>();
+    let sensors = std::thread::spawn(move || {
+        let sampler = Sampler::new().ok();
+        let mut intel = None;
+        let mut latest = Value::Null;
+        loop {
+            let snapshot = hardware(sampler.as_ref(), &mut intel);
+            if !snapshot.is_null() {
+                latest = snapshot;
+            }
+            if !matches!(
+                done.recv_timeout(Duration::from_secs(2)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                return latest;
+            }
+        }
+    });
     let mut capture = Capture::new();
     let Ok(mut child) = Command::new(std::env::current_exe().unwrap())
         .args(["--probe", "12"])
@@ -112,6 +133,8 @@ pub fn run() -> Value {
         .stderr(Stdio::null())
         .spawn()
     else {
+        drop(stop);
+        report["hardware"] = sensors.join().unwrap_or_default();
         return report;
     };
     let start = Instant::now();
@@ -125,16 +148,7 @@ pub fn run() -> Value {
     let mut primary = false;
     let mut fallback = false;
     let mut returned = false;
-    // IGCL power is a difference between two readings at most five seconds apart.
-    let mut sampled = Instant::now();
     while start.elapsed().as_secs() < 18 {
-        if sampled.elapsed() >= Duration::from_secs(2) {
-            let snapshot = hardware(sampler.as_ref(), &mut intel);
-            if !snapshot.is_null() {
-                report["hardware"] = snapshot;
-            }
-            sampled = Instant::now();
-        }
         let elapsed = start.elapsed().as_millis();
         capture.pause_primary = primary && (4000..8500).contains(&elapsed);
         let (source, _) = capture.poll(child.id());
@@ -175,6 +189,8 @@ pub fn run() -> Value {
         let _ = child.kill();
     }
     let output = child.wait_with_output().ok();
+    drop(stop);
+    report["hardware"] = sensors.join().unwrap_or_default();
     let text = output
         .as_ref()
         .map(|v| String::from_utf8_lossy(&v.stdout))

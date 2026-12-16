@@ -1,0 +1,127 @@
+//! Read-only driver telemetry keyed to exactly the DXGI/PDH adapter.
+//! Units follow Microsoft d3dkmthk.h. In particular, Power is NOT watts.
+use crate::intel::Sensors;
+use windows_sys::{Wdk::Graphics::Direct3D::*, Win32::Foundation::LUID};
+
+struct Adapter(u32);
+impl Drop for Adapter {
+    fn drop(&mut self) {
+        unsafe {
+            D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: self.0 });
+        }
+    }
+}
+fn parse(key: &str) -> Option<(LUID, u32)> {
+    let (id, index) = key.strip_prefix("luid_0x")?.split_once("_phys_")?;
+    let (high, low) = id.split_once("_0x")?;
+    Some((
+        LUID {
+            HighPart: u32::from_str_radix(high, 16).ok()? as i32,
+            LowPart: u32::from_str_radix(low, 16).ok()?,
+        },
+        index.parse().ok()?,
+    ))
+}
+impl Adapter {
+    fn open(luid: LUID) -> Option<Self> {
+        let mut args = D3DKMT_OPENADAPTERFROMLUID {
+            AdapterLuid: luid,
+            hAdapter: 0,
+        };
+        if unsafe { D3DKMTOpenAdapterFromLuid(&mut args) } != 0 || args.hAdapter == 0 {
+            return None;
+        }
+        Some(Self(args.hAdapter))
+    }
+    // Caller pairs each KMT type with its WDK structure. The call is synchronous.
+    unsafe fn read<T>(&self, kind: KMTQUERYADAPTERINFOTYPE, data: &mut T) -> bool {
+        let mut query = D3DKMT_QUERYADAPTERINFO {
+            hAdapter: self.0,
+            Type: kind,
+            pPrivateDriverData: std::ptr::from_mut(data).cast(),
+            PrivateDriverDataSize: size_of::<T>() as u32,
+        };
+        unsafe { D3DKMTQueryAdapterInfo(&mut query) == 0 }
+    }
+}
+fn mhz(raw: u64) -> Option<f64> {
+    (1_000_000..=50_000_000_000)
+        .contains(&raw)
+        .then_some(raw as f64 / 1e6)
+}
+fn convert(a: D3DKMT_ADAPTER_PERFDATA, node: D3DKMT_NODE_PERFDATA) -> Sensors {
+    // WDDM has no per-field availability flags. Zero is ambiguous here.
+    Sensors {
+        core_c: (1..=1500)
+            .contains(&a.Temperature)
+            .then_some(a.Temperature as f64 / 10.),
+        memory_mhz: mhz(a.MemoryFrequency),
+        core_mhz: mhz(node.Frequency),
+        voltage_mv: (1..=3000).contains(&node.Voltage).then_some(node.Voltage),
+        power_percent: (1..=3000)
+            .contains(&a.Power)
+            .then_some(a.Power as f64 / 10.),
+        fans: if (1..=30000).contains(&a.FanRPM) {
+            vec![a.FanRPM]
+        } else {
+            vec![]
+        },
+        ..Default::default()
+    }
+}
+pub fn sample(key: &str) -> Option<Sensors> {
+    let (luid, index) = parse(key)?;
+    let adapter = Adapter::open(luid)?;
+    let mut data = D3DKMT_ADAPTER_PERFDATA {
+        PhysicalAdapterIndex: index,
+        ..Default::default()
+    };
+    // Node zero is a specific engine, not necessarily the graphics engine.
+    let mut node = D3DKMT_NODE_PERFDATA {
+        PhysicalAdapterIndex: index,
+        ..Default::default()
+    };
+    let a = unsafe { adapter.read(KMTQAITYPE_ADAPTERPERFDATA, &mut data) };
+    let n = unsafe { adapter.read(KMTQAITYPE_NODEPERFDATA, &mut node) };
+    if !a && !n {
+        return None;
+    }
+    if !a {
+        data = Default::default();
+    }
+    if !n {
+        node = Default::default();
+    }
+    Some(convert(data, node))
+}
+#[test]
+fn units_and_missing_values() {
+    let data = D3DKMT_ADAPTER_PERFDATA {
+        Temperature: 637,
+        Power: 391,
+        MemoryFrequency: 2_100_000_000,
+        FanRPM: 1400,
+        ..Default::default()
+    };
+    let node = D3DKMT_NODE_PERFDATA {
+        Voltage: 980,
+        Frequency: 1_900_000_000,
+        ..Default::default()
+    };
+    let s = convert(data, node);
+    assert_eq!(s.core_c, Some(63.7));
+    assert_eq!(s.power_percent, Some(39.1));
+    assert_eq!(s.gpu_watts, None);
+    assert_eq!(s.core_mhz, Some(1900.));
+    assert_eq!(s.voltage_mv, Some(980));
+    assert_eq!(s.memory_mhz, Some(2100.));
+    assert_eq!(s.fans, vec![1400]);
+    let empty = convert(Default::default(), Default::default());
+    assert!(empty.core_c.is_none() && empty.fans.is_empty() && empty.core_mhz.is_none());
+}
+#[test]
+fn luid_round_trip() {
+    let (id, physical) = parse("luid_0xffffffff_0x00000123_phys_1").unwrap();
+    assert_eq!((id.HighPart, id.LowPart, physical), (-1, 291, 1));
+    assert!(parse("luid_0x0_0x23").is_none());
+}

@@ -5,6 +5,7 @@ mod config;
 mod diagnostic_ui;
 mod frames;
 mod intel;
+mod memory;
 mod metrics;
 #[path = "../examples/dxgi_probe.rs"]
 mod probe;
@@ -13,6 +14,7 @@ mod service;
 mod tray;
 mod ui;
 mod viewport;
+mod wddm;
 use config::Config;
 use metrics::{Sampler, Snapshot, wide};
 use std::{
@@ -73,7 +75,7 @@ fn run() -> Result<(), String> {
     let mut diagnostic: Option<std::process::Child> = None;
     let mut data = Snapshot::default();
     let (tx, rx) = mpsc::sync_channel(1);
-    let (control, requests) = mpsc::channel::<Option<bool>>();
+    let (control, requests) = mpsc::channel::<Option<(bool, String, u8)>>();
     let mut last_request = None;
     let allowed = !args.iter().any(|v| v == "--no-sensors");
     let worker = thread::spawn(move || {
@@ -81,21 +83,17 @@ fn run() -> Result<(), String> {
         let sampler = Sampler::new();
         // A hidden panel or a settings window does not need periodic PDH queries.
         // Wait for a new request instead of polling a flag in the background.
-        let mut request = None;
+        let mut request: Option<(bool, String, u8)> = None;
         loop {
-            if let Some(sensors) = request {
+            if let Some((sensors, ref gpu, driver)) = request {
                 let mut result = sampler
                     .as_ref()
                     .map_err(Clone::clone)
-                    .and_then(Sampler::sample);
-                if sensors
-                    && let Ok(s) = &mut result
-                    && let Some(key) = &s.intel_key
-                    && let Some(driver) = intel.get_or_insert_with(intel::Intel::open)
-                {
-                    s.sensors = driver.sample(key);
+                    .and_then(|sampler| sampler.sample(gpu));
+                if sensors && let Ok(s) = &mut result {
+                    s.read_sensors(&mut intel, driver);
                 }
-                if tx.send(result).is_err() {
+                if tx.send(((sensors, gpu.clone(), driver), result)).is_err() {
                     break;
                 }
                 match requests.recv_timeout(Duration::from_secs(1)) {
@@ -383,7 +381,9 @@ fn run() -> Result<(), String> {
                 Action::Cancel => settings = false,
                 _ => {}
             }
-            if let Ok(result) = rx.try_recv() {
+            if let Ok((origin, result)) = rx.try_recv()
+                && last_request.as_ref() == Some(&origin)
+            {
                 match result {
                     Ok(s) => {
                         data = s;
@@ -444,14 +444,17 @@ fn run() -> Result<(), String> {
                 ));
             }
             let profile = &cfg.layouts[cfg.current];
-            let request = (smoke || visible && !settings && !display_off)
-                .then_some(allowed && (smoke || profile.sensors));
+            let request = (smoke || visible && !settings && !display_off).then(|| {
+                (
+                    allowed && (smoke || profile.sensors),
+                    profile.extra.gpu.clone(),
+                    profile.extra.driver,
+                )
+            });
             if last_request != request {
-                let _ = control.send(request);
-                last_request = request;
-                if request.is_none() {
-                    data = Snapshot::default();
-                }
+                let _ = control.send(request.clone());
+                last_request = request.clone();
+                data = Snapshot::default();
             }
             let active = smoke
                 || recording.is_some()

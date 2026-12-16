@@ -396,7 +396,29 @@ impl Canvas {
                 }
             }
         }
-        for (i, key) in keys.split("    ").take(6).enumerate() {
+        if advanced {
+            let gpu = if p.extra.gpu.is_empty() {
+                "Авто"
+            } else {
+                &p.extra.gpu
+            };
+            self.text(20, 468, 160, "Видеокарта", BLUE, 0);
+            self.pill(184, 463, 436, 32, 8, BOX);
+            self.text(196, 468, 404, gpu, INK, 0);
+            self.text(600, 468, 18, "›", ACCENT, 1);
+            self.text(20, 510, 160, "Источник GPU", BLUE, 0);
+            for (i, title) in ["Авто", "WDDM", "Intel IGCL"].iter().enumerate() {
+                let x = 184 + 148 * i as i32;
+                let selected = p.extra.driver as usize == i;
+                self.pill(x, 505, 140, 32, 8, if selected { ACCENT } else { BOX });
+                self.text(x + 12, 510, 116, title, if selected { BG } else { INK }, 0);
+            }
+        }
+        for (i, key) in keys
+            .split("    ")
+            .take(if advanced { 0 } else { 6 })
+            .enumerate()
+        {
             let x = 20 + 310 * (i % 2) as i32;
             let y = 474 + 24 * (i / 2) as i32;
             if let Some((title, shortcut)) = key.rsplit_once(' ') {
@@ -415,11 +437,28 @@ impl Canvas {
                 );
             }
         }
+        if advanced {
+            self.pill(426, 548, 194, 32, 8, BOX);
+            self.text(
+                438,
+                553,
+                176,
+                if p.extra.ram_speed {
+                    "Скорость RAM    Вкл"
+                } else {
+                    "Скорость RAM    Выкл"
+                },
+                if p.extra.ram_speed { ACCENT } else { DIM },
+                0,
+            );
+        }
         self.text(
             20,
             554,
-            600,
-            if error.is_empty() {
+            if advanced { 400 } else { 600 },
+            if advanced && error.is_empty() {
+                "Enter применяет профиль. Esc отменяет правки."
+            } else if error.is_empty() {
                 "Нажмите на время у FPS или графика, чтобы изменить интервал."
             } else {
                 error
@@ -494,6 +533,27 @@ impl Canvas {
         let w = if wide { 400 } else { 296 };
         self.rect(0, 0, if c.current == 1 { 1024 } else { w }, 1400, BG);
         let mut y = 8;
+        if p.extra.ram_speed {
+            let rates = s
+                .ram_rates
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(" / ");
+            self.text(
+                12,
+                y,
+                w - 24,
+                &if rates.is_empty() {
+                    "RAM    — МТ/с".to_string()
+                } else {
+                    format!("RAM    {rates} МТ/с")
+                },
+                LILAC,
+                0,
+            );
+            y += 22;
+        }
         if p.extra.clock {
             let mut now = Default::default();
             unsafe {
@@ -680,34 +740,79 @@ impl Canvas {
         if p.sensors {
             let t = &s.sensors;
             let value = |v: Option<f64>| v.map_or("—".into(), |x| format!("{x:.0}"));
-            let lines = [
-                format!(
-                    "GPU    {} °C    {} МГц    {} Вт",
-                    value(t.core_c),
-                    value(t.core_mhz),
-                    value(t.gpu_watts)
-                ),
-                format!(
-                    "VRAM    {} °C    {} МГц",
-                    value(t.memory_c),
-                    value(t.memory_mhz)
-                ),
-                if t.fans.is_empty() {
-                    "Вентиляторы    —".into()
-                } else {
-                    format!(
-                        "{} об/мин",
-                        t.fans
-                            .iter()
-                            .map(u32::to_string)
-                            .collect::<Vec<_>>()
-                            .join("  /  ")
-                    )
-                },
-            ];
-            for line in lines {
-                self.text(12, y, w - 24, &line, BLUE, 0);
+            if full || !p.extra.gpu.is_empty() {
+                self.text(
+                    12,
+                    y,
+                    w - 24,
+                    if s.gpu.is_empty() {
+                        "GPU · нет данных"
+                    } else {
+                        &s.gpu
+                    },
+                    BLUE,
+                    0,
+                );
                 y += 22;
+            }
+            if s.telemetry == "WDDM" {
+                let mut lines = Vec::new();
+                if let Some(t) = t.core_c {
+                    lines.push(format!("GPU    {t:.1} °C"));
+                }
+                if let Some(f) = t.memory_mhz {
+                    lines.push(format!("VRAM    {f:.0} МГц"));
+                }
+                if t.core_mhz.is_some() || t.voltage_mv.is_some() {
+                    let v = t.voltage_mv.map_or("—".into(), |v| format!("{v}"));
+                    lines.push(format!("Узел 0    {} МГц    {v} мВ", value(t.core_mhz)));
+                }
+                if let Some(rpm) = t.fans.first() {
+                    lines.push(format!("Вентилятор    {rpm} об/мин"));
+                }
+                if let Some(power) = t.power_percent {
+                    lines.push(format!("Мощность    {power:.1}%"));
+                }
+                if lines.is_empty() {
+                    lines.push("WDDM    нет показаний".into());
+                }
+                for line in lines {
+                    self.text(12, y, w - 24, &line, BLUE, 0);
+                    y += 22;
+                }
+            } else if s.telemetry.is_empty() {
+                self.text(12, y, w - 24, "Датчики GPU недоступны", DIM, 0);
+                y += 22;
+            } else {
+                let lines = [
+                    format!(
+                        "GPU    {} °C    {} МГц    {} Вт",
+                        value(t.core_c),
+                        value(t.core_mhz),
+                        value(t.gpu_watts)
+                    ),
+                    format!(
+                        "VRAM    {} °C    {} МГц",
+                        value(t.memory_c),
+                        value(t.memory_mhz)
+                    ),
+                    if t.fans.is_empty() {
+                        "Вентиляторы    —".into()
+                    } else {
+                        format!(
+                            "{} об/мин",
+                            t.fans
+                                .iter()
+                                .map(u32::to_string)
+                                .collect::<Vec<_>>()
+                                .join("  /  ")
+                        )
+                    },
+                ];
+                for line in lines {
+                    self.text(12, y, w - 24, &line, BLUE, 0);
+                    y += 22;
+                }
             }
         }
         if !clocks.is_empty() {
@@ -1061,6 +1166,27 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
             _ => Action::None,
         };
     }
+    if advanced && (548..580).contains(&y) && (426..620).contains(&x) {
+        let e = &mut c.layouts[c.current].extra;
+        e.ram_speed = !e.ram_speed;
+        return Action::None;
+    }
+    if advanced && (463..495).contains(&y) && (184..620).contains(&x) {
+        let mut choices = adapters().into_values().map(|d| d.0).collect::<Vec<_>>();
+        choices.sort();
+        choices.insert(0, String::new());
+        let p = &mut c.layouts[c.current].extra;
+        let i = choices
+            .iter()
+            .position(|v| *v == p.gpu)
+            .map_or(0, |n| (n + 1) % choices.len());
+        p.gpu = choices[i].clone();
+        return Action::None;
+    }
+    if advanced && (505..537).contains(&y) && (184..620).contains(&x) && (x - 184) % 148 < 140 {
+        c.layouts[c.current].extra.driver = ((x - 184) / 148) as u8;
+        return Action::None;
+    }
     if advanced && (100..470).contains(&y) {
         if (20..620).contains(&x) && (x - 20) % 310 < 290 && y >= 110 && (y - 110) % 44 < 32 {
             let id = ((x - 20) / 310 * 8 + (y - 110) / 44) as usize;
@@ -1223,6 +1349,9 @@ fn render_profiles() {
         gpu_rows: vec![],
         gpu: String::new(),
         intel_key: None,
+        ram_rates: vec![6400],
+        adapter_key: None,
+        telemetry: "IGCL",
         sensors: crate::intel::Sensors {
             core_c: Some(64.),
             memory_c: Some(68.),
@@ -1230,6 +1359,8 @@ fn render_profiles() {
             memory_mhz: Some(2406.),
             gpu_watts: Some(151.),
             fans: vec![1600, 1614, 1593],
+            power_percent: None,
+            voltage_mv: None,
         },
     };
     let mut data = data;
@@ -1323,6 +1454,11 @@ fn render_profiles() {
 fn advanced_controls_are_local_to_current_profile() {
     let mut c = Config::default();
     let original = c.clone();
+    menu_click(&mut c, 396, 521, true);
+    assert_eq!(c.layouts[0].extra.driver, 1);
+    menu_click(&mut c, 542, 521, true);
+    assert_eq!(c.layouts[0].extra.driver, 2);
+    menu_click(&mut c, 245, 521, true);
     assert!(matches!(
         menu_click(&mut c, 500, 30, false),
         Action::Diagnostic
