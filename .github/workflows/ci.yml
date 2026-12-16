@@ -1,0 +1,39 @@
+name: Rust CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Test
+        run: cargo test --locked
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Build portable binary
+        run: cargo build --locked --release
+      - name: Package portable app
+        run: ./scripts/Package-Portable.ps1
+      - name: Check profile switching and CSV recording
+        run: ./scripts/Test-Panel.ps1
+      - name: Archive sources
+        run: ./scripts/Package-Source.ps1
+      - name: Keep build outputs for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: FastestMon-windows-x64
+          path: |
+            target/release/FastestMon-Diagnostics.exe
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error

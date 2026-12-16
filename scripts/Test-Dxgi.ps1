@@ -1,0 +1,43 @@
+# Run with a prebuilt binary and a separate D3D11 workload. No synthetic CSV input.
+param([ValidateRange(1,4)][int]$SyncInterval = 1, [switch]$Elevated, [switch]$VerifySwitch)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$probe = Join-Path $root 'target/release/examples/dxgi_probe.exe'
+$exe = Join-Path $root 'target/release/FastestMon.exe'
+if (!(Test-Path $probe) -or !(Test-Path $exe)) {
+    throw 'Build first with cargo build --release --locked --bin FastestMon --example dxgi_probe'
+}
+if ($env:FASTESTMON_PRESENTMON) { throw 'Use a clean environment without a custom PresentMon path for this test.' }
+$dir = New-Item -ItemType Directory -Path (Join-Path $root "target/dxgi-$([guid]::NewGuid())")
+$seconds = if ($VerifySwitch) { 15 } else { 7 }
+$gate = Join-Path $dir.FullName 'go.flag'
+$generator = Start-Process -FilePath $probe -ArgumentList "$SyncInterval $($seconds+3) `"$gate`"" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$dir/workload.log"
+$launch = @{FilePath=$exe; WorkingDirectory=$dir.FullName; WindowStyle='Hidden'; PassThru=$true}
+if ($Elevated) { $launch.Verb = 'RunAs' }
+$options = "--smoke `"$dir/monitor.log`" --pid $($generator.Id) --seconds $seconds --require-frames"
+if ($VerifySwitch) { $options += ' --verify-switch' }
+try {
+    $monitor = Start-Process @launch -ArgumentList $options
+    [IO.File]::WriteAllText($gate,'')
+} catch {
+    if (!$generator.HasExited) { $generator.Kill() }
+    throw
+}
+if (!$monitor.WaitForExit(25000)) { throw 'Monitor timed out' }
+if (!$generator.WaitForExit(6000)) { throw 'D3D11 probe timed out' }
+Write-Output "Test logs in $dir"
+$reference = Get-Content "$dir/workload.log" -Raw
+$stats = Get-Content "$dir/monitor.log" -Tail 1
+Write-Output $reference
+Get-Content "$dir/monitor.log" | Select-String '^(sdk_batch_count|switch_counts|etw_total_target_present)=' | ForEach-Object { $_.Line }
+Write-Output $stats
+if ($generator.ExitCode -or $reference -notmatch 'fps=([0-9.]+)') { throw 'The D3D11 workload failed.' }
+$fps = [double]$Matches[1]
+if ($monitor.ExitCode -or $stats -notmatch 'intervals=(\d+) .*avg_fps=([0-9.]+)') { throw 'Capture failed. Check source status in monitor.log.' }
+$count = [int]$Matches[1]
+$measured = [double]$Matches[2]
+# Different startup times can affect pacer averages. Reject partial or unrelated streams.
+if ($fps -le 0 -or $count -lt $fps*3 -or [math]::Abs($fps-$measured)/$fps -gt 0.15) {
+    throw 'Probe and capture disagree by over 15 percent or too few intervals were received.'
+}
+Write-Output 'Live DXGI comparison passed.'

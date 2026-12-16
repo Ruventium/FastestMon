@@ -1,0 +1,734 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod benchmark;
+mod config;
+mod frames;
+mod intel;
+mod metrics;
+mod service;
+mod tray;
+mod ui;
+mod viewport;
+use config::Config;
+use metrics::{Sampler, Snapshot, wide};
+use std::{
+    ptr::null_mut,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use ui::{Action, Canvas};
+use windows_sys::Win32::{
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+fn main() {
+    if let Err(e) = run() {
+        if std::env::args_os().any(|a| a == "--smoke") {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        unsafe {
+            MessageBoxW(
+                null_mut(),
+                wide(&e).as_ptr(),
+                wide("FastestMon").as_ptr(),
+                MB_ICONERROR,
+            );
+        }
+    }
+}
+fn run() -> Result<(), String> {
+    let args: Vec<_> = std::env::args_os().collect();
+    let value = |key: &str| args.windows(2).find(|w| w[0] == key).map(|w| &w[1]);
+    let number = |k: &str| value(k).and_then(|a| a.to_str()?.parse::<u32>().ok());
+    let report = value("--smoke");
+    let smoke = report.is_some();
+    let fixed = number("--pid");
+    let path = config::file().map_err(|e| e.to_string())?;
+    let owner = if smoke {
+        None
+    } else {
+        let Some(instance) = tray::Instance::claim(&path).map_err(|e| e.to_string())? else {
+            return Ok(());
+        };
+        Some(instance)
+    };
+    let (mut cfg, mut error) = if smoke {
+        Config::load(&path).map(|c| (c, String::new()))
+    } else {
+        Config::open(&path)
+    }
+    .map_err(|e| format!("{} — {e}", path.display()))?;
+    let mut draft = cfg.clone();
+    let mut data = Snapshot::default();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let (control, requests) = mpsc::channel::<Option<bool>>();
+    let mut last_request = None;
+    let allowed = !args.iter().any(|v| v == "--no-sensors");
+    let worker = thread::spawn(move || {
+        let mut intel = None;
+        let sampler = Sampler::new();
+        // A hidden panel or a settings window does not need periodic PDH queries.
+        // Wait for a new request instead of polling a flag in the background.
+        let mut request = None;
+        loop {
+            if let Some(sensors) = request {
+                let mut result = sampler
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(Sampler::sample);
+                if sensors
+                    && let Ok(s) = &mut result
+                    && let Some(key) = &s.intel_key
+                    && let Some(driver) = intel.get_or_insert_with(intel::Intel::open)
+                {
+                    s.sensors = driver.sample(key);
+                }
+                if tx.send(result).is_err() {
+                    break;
+                }
+                match requests.recv_timeout(Duration::from_secs(1)) {
+                    Ok(next) => request = next,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            } else {
+                let Ok(next) = requests.recv() else { break };
+                request = next;
+            }
+        }
+    });
+    let mut capture = frames::Capture::new();
+    let mut view = ui::FrameView::new();
+    let mut stats = benchmark::Statistics::default();
+    let mut recording: Option<benchmark::Recording> = None;
+    let mut toggle_record = false;
+
+    let verify_switch = smoke && args.iter().any(|a| a == "--verify-switch");
+    if verify_switch && fixed.unwrap_or(0) == 0 {
+        return Err("--verify-switch requires --pid".into());
+    }
+    let live = verify_switch && args.iter().any(|a| a == "--show-graph");
+    if live {
+        cfg = Config::default();
+    }
+    let mut empty_graph = 0usize;
+    let cycles = if verify_switch {
+        number("--cycles").unwrap_or(1).clamp(1, 10) as usize
+    } else {
+        1
+    };
+    let mut phase_batches = vec![0usize; 3 * cycles];
+    let mut phases = vec![0usize; 3 * cycles];
+    let test_seconds = if verify_switch {
+        15 * cycles as u64
+    } else {
+        number("--seconds").unwrap_or(6) as u64
+    };
+    let start = Instant::now();
+    let mut log = String::new();
+    let mut samples = 0;
+    let mut ages = Vec::new();
+    let mut delivery = benchmark::Delivery::default();
+    let mut intervals = 0usize;
+    let mut duration_ms = 0.;
+    let mut first_frame = None;
+    let mut last_frame = None;
+    let mut previous_console = None;
+    let mut validation = Ok(());
+    let mut visible = true;
+    // All HWND and GDI operations are confined to this message thread.
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let class = wide("FastestMon-panel");
+        let module = GetModuleHandleW(null_mut());
+        let wc = WNDCLASSW {
+            lpszClassName: class.as_ptr(),
+            hInstance: module,
+            lpfnWndProc: Some(tray::procedure),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            ..Default::default()
+        };
+        if RegisterClassW(&wc) == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let base = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+        let overlay = base | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        let window = CreateWindowExW(
+            overlay,
+            class.as_ptr(),
+            wide("FastestMon").as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            module,
+            null_mut(),
+        );
+        if window.is_null() {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let mut canvas = Canvas::new(window).ok_or("Ошибка GDI")?;
+        let display = tray::DisplayWatch::new(window);
+        let mut last_display = "";
+        let mut display_off_seen = false;
+        let tray = (!smoke).then(|| tray::Tray::install(window, module));
+        let mut keys = Vec::new();
+        let mut settings = !error.is_empty() || args.iter().any(|v| v == "--settings");
+        if !smoke {
+            for (id, (key, modifier, title)) in [
+                (VK_F7, MOD_ALT, "Профиль"),
+                (VK_F8, MOD_ALT, "Вид"),
+                (VK_F10, 0, "Меню"),
+                (VK_F12, MOD_ALT, "Выход"),
+                (VK_F11, MOD_ALT, "Запись CSV"),
+                (VK_F5, MOD_ALT, "Сброс статистики"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut label = "занято".to_owned();
+                for mods in [modifier, MOD_CONTROL | MOD_ALT, MOD_CONTROL | MOD_SHIFT] {
+                    if RegisterHotKey(window, id as i32 + 1, mods | MOD_NOREPEAT, key as u32) != 0 {
+                        label = format!(
+                            "{}F{}",
+                            match mods {
+                                0 => "",
+                                MOD_ALT => "Alt+",
+                                3 => "Ctrl+Alt+",
+                                _ => "Ctrl+Shift+",
+                            },
+                            key - VK_F1 + 1
+                        );
+                        break;
+                    }
+                    settings = true;
+                }
+                keys.push(format!("{title} {label}"));
+            }
+        }
+        let keys = keys.join("    ");
+        let mut last_mode = None;
+        let mut previous = None;
+        let mut size = ui::MENU;
+        let mut target = 0;
+        let mut anchor = GetForegroundWindow();
+        let mut was_editing = false;
+        let mut renders: usize = 0;
+        let mut msg = MSG::default();
+        'main: loop {
+            let foreground = GetForegroundWindow();
+            if !was_editing && !foreground.is_null() && foreground != window {
+                anchor = foreground;
+            }
+            if owner.as_ref().is_some_and(tray::Instance::requested) {
+                if !settings {
+                    draft = cfg.clone();
+                    settings = true;
+                    error.clear();
+                }
+                SetForegroundWindow(window);
+            }
+            let mut action = Action::None;
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                match msg.message {
+                    WM_QUIT | WM_CLOSE => break 'main,
+                    tray::COMMAND => {
+                        let choice = if msg.wParam == 0 {
+                            tray.as_ref().map_or(0, |t| t.menu(visible, settings))
+                        } else {
+                            msg.wParam
+                        };
+                        match choice {
+                            tray::SETTINGS => {
+                                if !settings {
+                                    draft = cfg.clone();
+                                    settings = true;
+                                    error.clear();
+                                }
+                                SetForegroundWindow(window);
+                            }
+                            tray::TOGGLE => visible = !visible,
+                            tray::PROFILE if !settings => {
+                                draft = cfg.clone();
+                                draft.cycle();
+                                action = Action::Apply;
+                            }
+                            tray::RESET => stats.update(&[], true),
+                            tray::RESTORE => {
+                                if let Some(t) = &tray {
+                                    t.restore()
+                                }
+                            }
+                            tray::REPORTS => {
+                                let dir = path.parent().unwrap().join("benchmarks");
+                                let result = std::fs::create_dir_all(&dir).and_then(|_| {
+                                    use std::os::windows::ffi::OsStrExt;
+                                    let folder = dir
+                                        .as_os_str()
+                                        .encode_wide()
+                                        .chain([0])
+                                        .collect::<Vec<u16>>();
+                                    let rc = windows_sys::Win32::UI::Shell::ShellExecuteW(
+                                        window,
+                                        wide("open").as_ptr(),
+                                        folder.as_ptr(),
+                                        null_mut(),
+                                        null_mut(),
+                                        SW_SHOWNORMAL,
+                                    );
+                                    if rc as isize <= 32 {
+                                        Err(std::io::Error::other(
+                                            "Не удалось открыть папку замеров",
+                                        ))
+                                    } else {
+                                        Ok(())
+                                    }
+                                });
+                                if let Err(e) = result {
+                                    settings = true;
+                                    error = e.to_string();
+                                }
+                            }
+                            tray::EXIT => break 'main,
+                            _ => {}
+                        }
+                    }
+                    WM_HOTKEY => match msg.wParam {
+                        1 => {
+                            if !settings {
+                                draft = cfg.clone();
+                                draft.cycle();
+                            }
+                            action = Action::Apply;
+                        }
+                        2 => visible = !visible,
+                        3 => {
+                            draft = cfg.clone();
+                            settings = !settings;
+                            error.clear();
+                        }
+                        4 => break 'main,
+                        5 if !settings || recording.is_some() => toggle_record = true,
+                        6 => stats.update(&[], true),
+                        _ => {}
+                    },
+                    WM_KEYDOWN if settings && msg.wParam == VK_RETURN as usize => {
+                        action = Action::Apply
+                    }
+                    WM_KEYDOWN if settings && msg.wParam == VK_ESCAPE as usize => {
+                        action = Action::Cancel
+                    }
+                    WM_LBUTTONDOWN if settings => {
+                        let x = msg.lParam as i16 as i32 * ui::MENU.0 / size.0;
+                        let y = (msg.lParam >> 16) as i16 as i32 * ui::MENU.1 / size.1;
+                        action = ui::click(&mut draft, x, y);
+                    }
+                    _ => {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                if !matches!(action, Action::None) {
+                    break;
+                }
+            }
+            match action {
+                Action::Exit => break,
+                Action::Apply => match draft.save(&path) {
+                    Ok(()) => {
+                        cfg = draft.clone();
+                        settings = false;
+                        visible = true;
+                        error.clear();
+                    }
+                    Err(e) => {
+                        settings = true;
+                        error = e.to_string();
+                    }
+                },
+                Action::Cancel => settings = false,
+                _ => {}
+            }
+            if let Ok(result) = rx.try_recv() {
+                match result {
+                    Ok(s) => {
+                        data = s;
+                        samples += 1;
+                    }
+                    Err(e) => {
+                        data = Snapshot::default();
+                        error = e;
+                    }
+                }
+            }
+            if !settings {
+                if was_editing && GetForegroundWindow() == window && IsWindow(anchor) != 0 && !smoke
+                {
+                    SetForegroundWindow(anchor);
+                }
+                target = 0;
+                let active_window = GetForegroundWindow();
+                GetWindowThreadProcessId(
+                    if active_window == window {
+                        anchor
+                    } else {
+                        active_window
+                    },
+                    &mut target,
+                );
+                target = fixed.unwrap_or(target);
+                if target == std::process::id() {
+                    target = 0;
+                }
+            }
+            if toggle_record || recording.as_ref().is_some_and(benchmark::Recording::ended) {
+                toggle_record = false;
+                let result = if let Some(r) = recording.take() {
+                    r.finish()
+                } else {
+                    benchmark::Recording::start(path.parent().unwrap(), target).map(|r| {
+                        stats.update(&[], true);
+                        visible = true;
+                        recording = Some(r)
+                    })
+                };
+                if let Err(e) = result {
+                    settings = true;
+                    error = e.to_string();
+                }
+            }
+            if let Some(r) = &recording {
+                target = r.pid;
+            }
+            let display_off = display.off();
+            if smoke && last_display != display.status() {
+                last_display = display.status();
+                display_off_seen |= display_off;
+                log.push_str(&format!(
+                    "display={last_display} elapsed_ms={}\n",
+                    start.elapsed().as_millis()
+                ));
+            }
+            let profile = &cfg.layouts[cfg.current];
+            let request = (smoke || visible && !settings && !display_off)
+                .then_some(allowed && (smoke || profile.sensors));
+            if last_request != request {
+                let _ = control.send(request);
+                last_request = request;
+                if request.is_none() {
+                    data = Snapshot::default();
+                }
+            }
+            let active = smoke
+                || recording.is_some()
+                || visible
+                    && !display_off
+                    && !settings
+                    && (profile.lows || profile.enabled[..3].iter().any(|v| *v));
+            let second = start
+                .elapsed()
+                .as_secs()
+                .min(test_seconds.saturating_sub(1));
+            let phase = if verify_switch {
+                3 * (second / 15) as usize
+                    + match second % 15 {
+                        0..=2 => 0,
+                        3..=9 => 1,
+                        _ => 2,
+                    }
+            } else {
+                0
+            };
+            capture.pause_primary = verify_switch && phase % 3 == 1;
+            let (source, frames) = capture.poll(if active { target } else { 0 });
+            view.configure(profile);
+            view.update(
+                target,
+                start.elapsed().as_millis(),
+                &frames,
+                &capture.fresh,
+                capture.discontinuity,
+            );
+            if profile.lows {
+                stats.update(&capture.fresh, capture.discontinuity || frames.is_empty());
+            } else if !stats.label.is_empty() {
+                stats.update(&[], true);
+            }
+            if let Some(r) = &mut recording
+                && let Err(e) = r.append(&source, &capture.fresh)
+            {
+                recording = None;
+                error = e.to_string();
+                settings = true;
+            }
+            let mut summary = if profile.lows {
+                if stats.label.is_empty() {
+                    "AVG —    1% —    0,1% —".into()
+                } else {
+                    stats.label.clone()
+                }
+            } else {
+                String::new()
+            };
+            if let Some(r) = &recording {
+                summary = if summary.is_empty() {
+                    format!("REC    PID {}    {} кадров", r.pid, r.count)
+                } else {
+                    format!("REC   {summary}")
+                };
+            }
+            if smoke {
+                if capture.console_start != previous_console {
+                    previous_console = capture.console_start;
+                    if let Some(t) = previous_console {
+                        let launch = t.saturating_duration_since(start).as_millis();
+                        log.push_str(&format!("console_start_ms={launch} phase={phase}\n"));
+                    }
+                }
+                if !capture.fresh.is_empty() {
+                    if verify_switch
+                        && !frames.is_empty()
+                        && (if phase % 3 == 1 {
+                            source.starts_with("PresentMon")
+                        } else {
+                            source.ends_with(" ETW")
+                        })
+                    {
+                        phases[phase] += capture.fresh.len();
+                    }
+                    intervals += capture.fresh.len();
+                    duration_ms += capture.fresh.iter().sum::<f64>();
+                    let at = start.elapsed().as_millis();
+                    use std::fmt::Write;
+                    let _ = writeln!(
+                        log,
+                        "at_ms={at} source={source} new_intervals={} avg_ms={:.3} history={} phase={phase}",
+                        capture.fresh.len(),
+                        capture.fresh.iter().sum::<f64>() / capture.fresh.len() as f64,
+                        frames.len()
+                    );
+                    first_frame.get_or_insert(at);
+                    delivery.receive(at);
+                    last_frame = Some(at);
+                }
+                if !live {
+                    cfg.current = renders % 3;
+                    settings = renders % 4 == 3;
+                }
+                if renders.is_multiple_of(10) {
+                    use std::fmt::Write;
+                    let _ = writeln!(
+                        log,
+                        "{:?} pid={target} source={source} frames={} cpu={:?} clocks={:?} gpu={} gpu_busy={:?} video={:?}/{:?} RAM={}/{} processes={}/{} sensors={:?} error={error}",
+                        start.elapsed(),
+                        frames.len(),
+                        data.cpu,
+                        data.clocks,
+                        data.gpu,
+                        data.gpu_busy,
+                        data.video,
+                        data.capacity,
+                        data.used,
+                        data.total,
+                        data.gpu_rows.len(),
+                        data.ram_rows.len(),
+                        data.sensors
+                    );
+                }
+            }
+            let alpha = if settings {
+                255
+            } else {
+                ((cfg.layouts[cfg.current].opacity as u16 * 255 + 50) / 100) as u8
+            };
+            if last_mode != Some((settings, visible, alpha)) {
+                SetWindowLongPtrW(
+                    window,
+                    GWL_EXSTYLE,
+                    if settings { base } else { overlay } as isize,
+                );
+                SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA);
+                if !visible && !settings {
+                    ShowWindow(window, SW_HIDE);
+                    previous = None;
+                }
+                last_mode = Some((settings, visible, alpha));
+            }
+            let viewport = viewport::Viewport::for_window(anchor);
+            let state = (
+                settings,
+                visible,
+                cfg.current,
+                target,
+                samples,
+                (source.clone(), summary.clone()),
+                (view.mean, view.bars, view.waiting_ms),
+                draft.clone(),
+                error.clone(),
+                viewport,
+            );
+            if display_off && !smoke {
+                previous = None;
+            }
+            if (settings || visible) && (smoke || !display_off && previous.as_ref() != Some(&state))
+            {
+                previous = Some(state);
+                let draw = |canvas: &Canvas| {
+                    if settings {
+                        canvas.settings(
+                            &draft,
+                            &keys,
+                            if error.is_empty() && recording.is_some() {
+                                &summary
+                            } else {
+                                &error
+                            },
+                        )
+                    } else {
+                        canvas.overlay(&cfg, &data, target, &source, &view, &summary)
+                    }
+                };
+                let dims = draw(&canvas);
+                let (x, y, fit) = viewport.place(&cfg.layouts[cfg.current], settings, dims);
+                size = fit;
+                if canvas.prepare(dims, fit)? {
+                    draw(&canvas);
+                }
+                SetWindowPos(
+                    window,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    size.0,
+                    size.1,
+                    SWP_NOACTIVATE | if smoke && !live { 0 } else { SWP_SHOWWINDOW },
+                );
+                if settings && !was_editing && !smoke {
+                    SetForegroundWindow(window);
+                }
+                if smoke && let Some((stamp, freq)) = capture.latest_qpc {
+                    let mut qpc = 0;
+                    if windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut qpc)
+                        != 0
+                        && qpc as u64 >= stamp
+                    {
+                        ages.push((qpc as u64 - stamp) as f64 * 1000. / freq);
+                    }
+                }
+                if !canvas.blit(window, size) && live {
+                    empty_graph += 1;
+                }
+                if live {
+                    if first_frame.is_some()
+                        && (frames.is_empty()
+                            || view.mean.is_none()
+                            || !view.bars.iter().any(|v| *v > 0.)
+                            || settings
+                            || IsWindowVisible(window) == 0)
+                    {
+                        empty_graph += 1;
+                    }
+                    if !capture.fresh.is_empty()
+                        && (if phase % 3 == 1 {
+                            source.starts_with("PresentMon")
+                        } else {
+                            source.ends_with(" ETW")
+                        })
+                    {
+                        phase_batches[phase] += 1;
+                    }
+                }
+                renders += 1;
+            }
+            was_editing = settings;
+            if let Some(out) = report
+                && start.elapsed().as_secs() >= test_seconds
+            {
+                let summary = if intervals > 0 {
+                    format!(
+                        "avg_ms={:.3} avg_fps={:.2} first_batch_ms={} last_batch_ms={}",
+                        duration_ms / intervals as f64,
+                        1000. * intervals as f64 / duration_ms,
+                        first_frame.unwrap_or_default(),
+                        last_frame.unwrap_or_default()
+                    )
+                } else {
+                    "avg_ms=NA avg_fps=NA".into()
+                };
+                if samples < 2 || data.total == 0 || data.ram_rows.is_empty() {
+                    validation = Err("Нет данных памяти".to_string());
+                } else if args.iter().any(|a| a == "--require-frames")
+                    && (intervals < 2 || first_frame == last_frame || frames.is_empty())
+                {
+                    validation = Err("Нет устойчивого потока кадров".to_string());
+                }
+                log.push_str(&format!("{}\n", capture.diagnostics()));
+                if verify_switch {
+                    log.push_str(&format!("switch_counts={phases:?} batches={phase_batches:?} empty_graph={empty_graph}\n"));
+                    if phases.iter().any(|&n| n < 30)
+                        || (live
+                            && (empty_graph != 0
+                                || phase_batches.iter().any(|&n| n < 3)
+                                || delivery.longest > 1200))
+                    {
+                        validation = Err("ETW / PresentMon / ETW verification failed".into());
+                    }
+                }
+                if display_off_seen
+                    && (verify_switch || args.iter().any(|a| a == "--require-frames"))
+                {
+                    validation=Err("Во время замера дисплей был выключен. Повторите тест с включённым экраном.".into());
+                }
+                if !ages.is_empty() {
+                    ages.sort_unstable_by(f64::total_cmp);
+                    log.push_str(&format!(
+                        "sdk_batch_count={} newest_age_p50_ms={:.2} newest_age_p95_ms={:.2}\n",
+                        ages.len(),
+                        ages[ages.len() / 2],
+                        ages[(ages.len() * 95).div_ceil(100) - 1]
+                    ));
+                }
+                let status = validation
+                    .as_ref()
+                    .err()
+                    .map(String::as_str)
+                    .unwrap_or("OK");
+                let worst_gap = delivery.longest;
+                log.push_str(&format!(
+                    "packets={} gaps_500ms={}\n",
+                    delivery.batches, delivery.delayed
+                ));
+                std::fs::write(out,format!("{log}samples={samples} renders={renders} intervals={intervals} max_gap_ms={worst_gap} {summary} result={status}")).map_err(|e|e.to_string())?;
+                break;
+            }
+            MsgWaitForMultipleObjectsEx(
+                0,
+                null_mut(),
+                if smoke || active {
+                    capture.wait_ms()
+                } else {
+                    400
+                },
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
+        }
+        drop(display);
+        drop(tray);
+        DestroyWindow(window);
+        drop(rx);
+        drop(control);
+        worker
+            .join()
+            .map_err(|_| "Ошибка потока сбора показателей".to_owned())?;
+        if let Some(r) = recording {
+            r.finish().map_err(|e| e.to_string())?;
+        }
+    }
+    validation
+}

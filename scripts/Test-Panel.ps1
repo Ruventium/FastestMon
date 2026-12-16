@@ -1,0 +1,132 @@
+# Exercise a fresh portable copy. Only its own window receives messages.
+Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
+$ErrorActionPreference='Stop'
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class PanelCheck {
+[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h,int msg,int w,int l);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect rect);
+public struct Rect{ public int left,top,right,bottom; }
+}
+"@
+$dir=New-Item -ItemType Directory -Path "target/ui-$([guid]::NewGuid())"
+$version=(Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
+Expand-Archive -LiteralPath "dist/FastestMon-$version-windows-x64-portable.zip"  -DestinationPath $dir.FullName
+rustc scripts/fixture.rs -o "$dir/fixture.exe"
+if($LASTEXITCODE){throw 'Could not build CSV fixture'}
+$previousPath=$env:FASTESTMON_PRESENTMON
+try {
+    $env:FASTESTMON_PRESENTMON="$dir/fixture.exe"
+    $p=Start-Process -FilePath "$dir/FastestMon.exe" -ArgumentList "--settings --pid $PID" -PassThru
+} finally {
+    $env:FASTESTMON_PRESENTMON=$previousPath
+}
+try{
+Start-Sleep -Milliseconds 750
+$p.Refresh()
+$h=$p.MainWindowHandle
+if(!$h){throw 'missing panel'}
+$r=New-Object PanelCheck+Rect
+[void][PanelCheck]::GetWindowRect($h,[ref]$r)
+$x=[int](520*($r.right-$r.left)/640)
+$y=[int](72*($r.bottom-$r.top)/646)
+[void][PanelCheck]::PostMessageW($h,513,1,$x+65536*$y)
+Start-Sleep -Milliseconds 120
+$timingX=[int](208*($r.right-$r.left)/640)
+foreach($line in 138,194) {
+    $timingY=[int]($line*($r.bottom-$r.top)/646)
+    [void][PanelCheck]::PostMessageW($h,513,1,$timingX+65536*$timingY)
+}
+Start-Sleep -Milliseconds 150
+if(Test-Path "$dir/profiles.json"){throw 'Draft was saved too early'}
+foreach($expected in 2,0,1,2){
+[void][PanelCheck]::PostMessageW($h,786,1,0)
+Start-Sleep -Milliseconds 240
+$got=(Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json).current
+if($got -ne $expected){throw "profile $got expected $expected"}
+"Profile $got OK"
+}
+$layouts=(Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json).layouts
+if($layouts[2].readout_ms -ne 500 -or $layouts[2].graph_seconds -ne 6 -or $layouts[0].readout_ms -ne 300 -or $layouts[0].graph_seconds -ne 3){throw 'Timing leaked across profiles'}
+'Display timing applied only to the selected profile'
+foreach($expected in $false,$true){
+[void][PanelCheck]::PostMessageW($h,786,2,0)
+Start-Sleep -Milliseconds 160
+if([PanelCheck]::IsWindowVisible($h) -ne $expected){throw 'visibility'}
+"Visibility $expected OK"
+}
+[void][PanelCheck]::PostMessageW($h,786,5,0)
+for($i=0;$i -lt 30 -and !(Test-Path "$dir/benchmarks/*.csv");$i++){Start-Sleep -Milliseconds 100}
+New-Item -ItemType File -Path "$dir/emit.flag" | Out-Null
+for($i=0;$i -lt 60;$i++){
+    Start-Sleep -Milliseconds 100
+    $rows=@(Import-Csv "$dir/benchmarks/*.csv")
+    if($rows.Count -ge 1001){break}
+}
+[void][PanelCheck]::PostMessageW($h,786,5,0)
+Start-Sleep -Milliseconds 300
+$rows=@(Import-Csv "$dir/benchmarks/*.csv")
+if($rows.Count -ne 1001){throw "Expected 1001 samples, got $($rows.Count)"}
+for($i=0;$i -lt $rows.Count;$i++){
+    $row=$rows[$i]
+    $ms=if($i -eq 1000){32.0}else{8.25}
+    if([int]$row.frame -ne $i+1 -or [double]$row.frame_ms -ne $ms -or $row.source -ne 'PresentMon' -or [int]$row.pid -ne $PID){throw "Incorrect CSV row $i"}
+}
+$report=Get-Content -Raw "$dir/benchmarks/*.txt"
+if ($report -notmatch 'Пакетов данных' -or $report -notmatch 'Максимальная пауза между пакетами' -or $report -notmatch '1001' -or $report -notmatch '32\.000' -or $report -notmatch '0,1% Low — 49\.69 FPS') { throw "Unexpected report $report" }
+'CSV and summary verified for 1001 intervals'
+# The second launch should restore settings without stealing the draft.
+[void][PanelCheck]::PostMessageW($h,786,2,0)
+Start-Sleep -Milliseconds 250
+if([PanelCheck]::IsWindowVisible($h)){throw 'Panel did not hide'}
+foreach($attempt in 1,2){
+    $other=Start-Process -FilePath "$dir/FastestMon.exe" -WindowStyle Hidden -PassThru
+    if(!$other.WaitForExit(2500)){Stop-Process -InputObject $other; throw 'Duplicate instance stayed alive'}
+    if($other.ExitCode){throw 'Second launch failed'}
+    Start-Sleep -Milliseconds 600
+    if(![PanelCheck]::IsWindowVisible($h)){throw 'Settings did not open on relaunch'}
+    if($attempt -eq 1){
+        [void][PanelCheck]::PostMessageW($h,513,1,$x+65536*[int](167*($r.bottom-$r.top)/646))
+        Start-Sleep -Milliseconds 200
+    }
+}
+[void][PanelCheck]::PostMessageW($h,786,1,0)
+Start-Sleep -Milliseconds 350
+$profile=Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json
+if($profile.layouts[2].enabled[7]){throw 'Relaunch discarded pending edits'}
+'One instance per profile location and draft retention OK'
+# Send the notification used for a left click by Explorer to this test window.
+[void][PanelCheck]::PostMessageW($h,32819,1,514)
+Start-Sleep -Milliseconds 350
+$after=New-Object PanelCheck+Rect
+[void][PanelCheck]::GetWindowRect($h,[ref]$after)
+if(($r.right-$r.left) -ne ($after.right-$after.left)){throw 'Tray click did not open settings'}
+'Tray notification OK'
+}finally{if($h){[void][PanelCheck]::PostMessageW($h,786,4,0)};if(!$p.WaitForExit(3000)){Stop-Process -InputObject $p;throw 'Window did not close'};if($p.ExitCode -ne 0){throw 'Unexpected exit'}}
+
+# Simulate an interrupted edit on the isolated portable copy.
+$expected=Get-Content -Raw "$dir/profiles.bak" | ConvertFrom-Json
+[IO.File]::WriteAllText("$dir/profiles.json", '{"current":')
+$broken=(Get-FileHash "$dir/profiles.json").Hash
+$p=Start-Process -FilePath "$dir/FastestMon.exe" -PassThru
+$h=$null
+try {
+    for($i=0;$i -lt 40 -and !$h;$i++){
+        Start-Sleep -Milliseconds 100
+        $p.Refresh()
+        $h=$p.MainWindowHandle
+    }
+    if(!$h){throw 'Recovery settings did not open'}
+    $copies=@(Get-ChildItem "$dir/profiles-invalid-*.json")
+    if ($copies.Count -ne 1 -or (Get-FileHash $copies[0].FullName).Hash -ne $broken) { throw 'Original profile not preserved' }
+    [void][PanelCheck]::PostMessageW($h,786,1,0)
+    for($i=0;$i -lt 30 -and (Get-FileHash "$dir/profiles.json").Hash -eq $broken;$i++){ Start-Sleep -Milliseconds 100 }
+    $restored=Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json
+    if (($restored | ConvertTo-Json -Depth 8) -ne ($expected | ConvertTo-Json -Depth 8)) { throw 'Backup restore mismatch' }
+    'Profile recovery and original file integrity OK'
+} finally {
+    if($h){[void][PanelCheck]::PostMessageW($h,786,4,0)}
+    if(!$p.WaitForExit(3000)){Stop-Process -InputObject $p;throw 'Recovery window did not close'}
+}

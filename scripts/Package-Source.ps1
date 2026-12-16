@@ -1,0 +1,35 @@
+# Source archives include only project inputs. Never ship user settings or local measurements.
+param([string]$OutputDirectory)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
+$dist = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $root 'dist' }
+[void][IO.Directory]::CreateDirectory($dist)
+$inputs = @(
+    '.github/workflows/ci.yml', '.gitignore', '.gitattributes', 'CONTRIBUTING.md', 'ROADMAP.md', 'Cargo.toml', 'build.rs', 'packaging/FastestMon.ico', 'packaging/icon.rs', 'packaging/FastestMon.png', 'Cargo.lock', 'LICENSE',
+    'README.md', 'THIRD-PARTY-NOTICES.txt', 'packaging/New-WizardBanner.ps1',
+    'packaging/FastestMon.iss', 'scripts/Build-Installer.ps1', 'scripts/Package-Portable.ps1',
+    'scripts/Package-Source.ps1', 'scripts/Test-Panel.ps1', 'scripts/fixture.rs','examples/dxgi_probe.rs','scripts/Test-Dxgi.ps1','scripts/Test-Game.ps1','scripts/Test-Release.ps1','scripts/Finalize-Release.ps1','CHANGELOG.md'
+)
+$inputs += Get-ChildItem (Join-Path $root 'src') -Filter '*.rs' -Recurse -File |
+    ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\','/') }
+$zip = Join-Path $dist "FastestMon-$version-source.zip"
+$temp = Join-Path $dist "$([guid]::NewGuid()).tmp"
+try {
+    $archive = [IO.Compression.ZipFile]::Open($temp, 'Create')
+    try {
+        foreach ($item in $inputs) {
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $root $item), $item)
+        }
+    } finally {
+        $archive.Dispose()
+    }
+    [IO.File]::Move($temp, $zip, $true)
+} finally {
+    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }
+}
+$files = Get-ChildItem $dist -File -Filter "FastestMon-$version-*" | Where-Object { $_.Extension -in '.zip','.exe' } | Sort-Object Name
+$files | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" } |
+    Set-Content (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
+Copy-Item (Join-Path $dist 'SHA256SUMS.txt') (Join-Path $dist "FastestMon-$version-SHA256SUMS.txt") -Force
+Get-FileHash $zip -Algorithm SHA256

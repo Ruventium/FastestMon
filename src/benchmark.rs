@@ -1,0 +1,350 @@
+//! Statistics use only newly accepted samples. Repainting a frame must never count it twice.
+use std::{
+    collections::VecDeque,
+    fs::{self, File},
+    io,
+    io::Write,
+    path::{Path, PathBuf},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use windows_sys::Win32::{
+    Foundation::WAIT_OBJECT_0,
+    System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+};
+const WINDOW: usize = 3000;
+
+#[derive(Default)]
+pub struct Statistics {
+    times: VecDeque<f64>,
+    pub label: String,
+}
+impl Statistics {
+    pub fn update(&mut self, fresh: &[f64], reset: bool) {
+        if reset {
+            self.times.clear();
+            self.label.clear();
+        }
+        if fresh.is_empty() {
+            return;
+        }
+        for &v in fresh {
+            if self.times.len() == WINDOW {
+                self.times.pop_front();
+            }
+            self.times.push_back(v);
+        }
+        let mut sorted: Vec<_> = self.times.iter().copied().collect();
+        sorted.sort_unstable_by(|a, b| b.total_cmp(a));
+        let fps = |v: &[f64]| 1000. * v.len() as f64 / v.iter().sum::<f64>();
+        let low = |div: usize| {
+            if sorted.len() < div {
+                "—".to_owned()
+            } else {
+                format!("{:.0}", fps(&sorted[..sorted.len().div_ceil(div)]))
+            }
+        };
+        self.label = format!(
+            "AVG {:.0}    1% {}    0,1% {}",
+            fps(&sorted),
+            low(100),
+            low(1000)
+        );
+    }
+}
+
+pub const LATE_MS: u128 = 500;
+/// Delivery gaps describe the capture pipeline. They are independent of
+/// the individually timestamped intervals stored in the CSV.
+#[derive(Default)]
+pub struct Delivery {
+    last: Option<u128>,
+    pub longest: u128,
+    pub delayed: u64,
+    pub batches: u64,
+}
+impl Delivery {
+    pub fn receive(&mut self, at: u128) {
+        if let Some(prev) = self.last {
+            let gap = at.saturating_sub(prev);
+            self.longest = self.longest.max(gap);
+            if gap >= LATE_MS {
+                self.delayed += 1;
+            }
+        }
+        self.last = Some(at);
+        self.batches += 1;
+    }
+}
+#[test]
+fn gaps_are_between_packets_only() {
+    let mut d = Delivery::default();
+    for t in [2000, 2100, 2600, 3599, 3600] {
+        d.receive(t);
+    }
+    assert_eq!((d.batches, d.delayed, d.longest), (5, 2, 999));
+}
+pub struct Recording {
+    start: Instant,
+    delivery: Delivery,
+    pub pid: u32,
+    pub count: u64,
+    process: Option<OwnedHandle>,
+    writer: csv::Writer<File>,
+    path: PathBuf,
+}
+impl Recording {
+    pub fn start(folder: &Path, pid: u32) -> io::Result<Self> {
+        if pid == 0 {
+            return Err(io::Error::other("Выберите окно игры для записи"));
+        }
+        // A wait-only handle keeps the original process identity across PID reuse.
+        // Some games disallow even this access, so manual stop remains available.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        let process = (!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) });
+        let dir = folder.join("benchmarks");
+        fs::create_dir_all(&dir)?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = dir.join(format!("frames-{stamp}-{pid}.csv"));
+        let file = File::create_new(&path)?;
+        let mut writer = csv::Writer::from_writer(file);
+        writer.write_record(["pid", "source", "frame", "frame_ms"])?;
+        writer.flush()?;
+        Ok(Self {
+            pid,
+            count: 0,
+            start: Instant::now(),
+            delivery: Delivery::default(),
+            process,
+            path,
+            writer,
+        })
+    }
+    pub fn ended(&self) -> bool {
+        self.process.as_ref().is_some_and(|handle| unsafe {
+            WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_OBJECT_0
+        })
+    }
+    pub fn append(&mut self, source: &str, fresh: &[f64]) -> io::Result<()> {
+        if fresh.is_empty() {
+            return Ok(());
+        }
+        self.delivery.receive(self.start.elapsed().as_millis());
+        for &ms in fresh {
+            self.writer
+                .serialize((self.pid, source, self.count + 1, ms))?;
+            self.count += 1;
+        }
+        self.writer.flush()
+    }
+    pub fn finish(mut self) -> io::Result<()> {
+        self.writer.flush()?;
+        self.writer.get_ref().sync_all()?;
+        drop(self.writer);
+        write_summary(&self.path, self.pid, self.count, &self.delivery)
+    }
+}
+
+// The final report covers the entire file, independently of the rolling
+// overlay. Retain only the slowest 1% while reading it back once.
+fn write_summary(path: &Path, pid: u32, count: u64, delivery: &Delivery) -> io::Result<()> {
+    use std::{cmp::Reverse, collections::BinaryHeap};
+    let mut csv = csv::Reader::from_path(path)?;
+    let mut slow = BinaryHeap::new();
+    let keep = count.div_ceil(100);
+    let mut total = 0.;
+    let mut previous = String::new();
+    let mut changes = 0;
+    let mut seen = 0;
+    let mut row = csv::StringRecord::new();
+    while csv.read_record(&mut row)? {
+        let Some(ms) = row
+            .get(3)
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.)
+        else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        let source = &row[1];
+        if source != previous {
+            if seen != 0 {
+                changes += 1;
+            }
+            previous.clear();
+            previous.push_str(source);
+        }
+        total += ms;
+        seen += 1;
+        // Positive, finite IEEE-754 values retain their order as unsigned bits.
+        slow.push(Reverse(ms.to_bits()));
+        if slow.len() as u64 > keep {
+            slow.pop();
+        }
+    }
+    if seen != count {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let worst: Vec<f64> = slow
+        .into_sorted_vec()
+        .into_iter()
+        .map(|Reverse(v)| f64::from_bits(v))
+        .collect();
+    let low = |div: u64| {
+        if count < div {
+            return "—".to_owned();
+        }
+        let n = count.div_ceil(div) as usize;
+        format!("{:.2}", 1000. * n as f64 / worst[..n].iter().sum::<f64>())
+    };
+    let mut report = File::create_new(path.with_extension("txt"))?;
+    writeln!(
+        report,
+        "FastestMon {}   ·   PID {pid}",
+        env!("CARGO_PKG_VERSION")
+    )?;
+    writeln!(report, "Интервалов кадров — {count}")?;
+    if count == 0 {
+        writeln!(
+            report,
+            "Нет данных о кадрах. Проверьте источник и выбранный процесс."
+        )?;
+    } else {
+        writeln!(report, "Средний FPS — {:.2}", 1000. * count as f64 / total)?;
+        writeln!(report, "1% Low — {} FPS", low(100))?;
+        writeln!(report, "0,1% Low — {} FPS", low(1000))?;
+        writeln!(
+            report,
+            "Среднее время кадра — {:.3} мс",
+            total / count as f64
+        )?;
+        writeln!(report, "Самый долгий кадр — {:.3} мс", worst[0])?;
+        writeln!(report, "Смен источника — {changes}")?;
+        writeln!(report, "Пакетов данных — {}", delivery.batches)?;
+        if delivery.batches > 1 {
+            writeln!(
+                report,
+                "Максимальная пауза между пакетами — {} мс",
+                delivery.longest
+            )?;
+            writeln!(report, "Пауз от {LATE_MS} мс — {}", delivery.delayed)?;
+        }
+        writeln!(
+            report,
+            "Учтены только полученные интервалы. Пропуски при смене источника исключены."
+        )?;
+    }
+    report.sync_all()
+}
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+    #[test]
+    fn recording_tracks_exit_and_reports_empty_capture() {
+        use std::os::windows::process::CommandExt;
+        let dir = std::env::temp_dir().join(format!("FastestMon-empty-{}", std::process::id()));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "benchmark::report_tests::wait_for_parent"])
+            .env("FASTESTMON_WAIT_STDIN", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .creation_flags(0x08000000)
+            .spawn()
+            .unwrap();
+        let r = Recording::start(&dir, child.id()).unwrap();
+        let path = r.path.clone();
+        assert!(r.process.is_some() && !r.ended());
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        assert!(r.ended());
+        r.finish().unwrap();
+        assert!(
+            fs::read_to_string(path.with_extension("txt"))
+                .unwrap()
+                .contains("Нет данных")
+        );
+        fs::remove_file(path.with_extension("txt")).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir.join("benchmarks")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn wait_for_parent() {
+        if std::env::var_os("FASTESTMON_WAIT_STDIN").is_some() {
+            use std::io::Read;
+            let _ = std::io::stdin().read(&mut [0u8; 1]);
+        }
+    }
+    #[test]
+    fn summary_covers_whole_recording() {
+        let dir = std::env::temp_dir().join(format!("FastestMon-report-{}", std::process::id()));
+        let mut r = Recording::start(&dir, 47).unwrap();
+        let path = r.path.clone();
+        r.append("DXGI ETW", &[10.; 990]).unwrap();
+        r.append("PresentMon", &[20.; 9]).unwrap();
+        r.append("PresentMon", &[40.]).unwrap();
+        r.finish().unwrap();
+        let report = fs::read_to_string(path.with_extension("txt")).unwrap();
+        assert!(report.contains("1% Low — 45.45 FPS"));
+        assert!(report.contains("0,1% Low — 25.00 FPS"));
+        assert!(report.contains("Смен источника — 1"));
+        assert!(report.contains("Пакетов данных — 3"));
+        fs::remove_file(path.with_extension("txt")).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir.join("benchmarks")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lows_are_reciprocal_means_of_slowest_intervals() {
+        let mut stats = Statistics::default();
+        stats.update(&[10.; 990], false);
+        assert_eq!(stats.label, "AVG 100    1% 100    0,1% —");
+        stats.update(&[20.; 9], false);
+        stats.update(&[40.], false);
+        assert_eq!(stats.label, "AVG 99    1% 45    0,1% 25");
+        stats.update(&[], false);
+        assert_eq!(stats.times.len(), 1000);
+        stats.update(&[5.; WINDOW + 1], false);
+        assert_eq!(stats.times.len(), WINDOW);
+        assert_eq!(stats.label, "AVG 200    1% 200    0,1% 200");
+        stats.update(&[], true);
+        assert!(stats.label.is_empty());
+    }
+    #[test]
+    fn csv_keeps_identical_intervals_and_marks_source_changes() {
+        let root = std::env::temp_dir().join(format!("FastestMon-csv-{}", std::process::id()));
+        let mut r = Recording::start(&root, 42).unwrap();
+        r.append("DXGI ETW", &[5., 5.]).unwrap();
+        r.append("DXGI ETW", &[]).unwrap();
+        r.append("PresentMon", &[8.25]).unwrap();
+        r.finish().unwrap();
+        let path = fs::read_dir(root.join("benchmarks"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().unwrap() == "csv")
+            .unwrap();
+        fs::remove_file(path.with_extension("txt")).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            [
+                "pid,source,frame,frame_ms",
+                "42,DXGI ETW,1,5.0",
+                "42,DXGI ETW,2,5.0",
+                "42,PresentMon,3,8.25"
+            ]
+        );
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root.join("benchmarks")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+}

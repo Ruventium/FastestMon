@@ -1,0 +1,145 @@
+//! Self-contained test workload. Counts successful Present calls independently of FastestMon.
+use std::{
+    ptr::null_mut,
+    time::{Duration, Instant},
+};
+use windows::Win32::{
+    Foundation::{HMODULE, HWND},
+    Graphics::{
+        Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+        Direct3D11::*,
+        Dxgi::{Common::*, *},
+    },
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+pub fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let duration = std::env::args()
+        .nth(2)
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(10)
+        .clamp(1, 90);
+    if let Some(gate) = std::env::args_os().nth(3) {
+        let deadline = Instant::now() + Duration::from_secs(310);
+        while !std::path::Path::new(&gate).exists() {
+            if Instant::now() > deadline {
+                return Err("Gate timeout".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    // A small non-activating swap chain that runs for a fixed time. No hooks,
+    // shared counters, or messages to the monitor are involved.
+    unsafe {
+        let window = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            windows_sys::core::w!("STATIC"),
+            windows_sys::core::w!("FastestMon DXGI probe"),
+            WS_POPUP,
+            40,
+            40,
+            320,
+            180,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        );
+        if window.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let desc = DXGI_SWAP_CHAIN_DESC {
+            BufferDesc: DXGI_MODE_DESC {
+                Width: 320,
+                Height: 180,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                ..Default::default()
+            },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            OutputWindow: HWND(window),
+            Windowed: true.into(),
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            ..Default::default()
+        };
+        let (mut swap, mut device, mut context) = (None, None, None);
+        D3D11CreateDeviceAndSwapChain(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_FLAG::default(),
+            None,
+            D3D11_SDK_VERSION,
+            Some(&desc),
+            Some(&mut swap),
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )?;
+        let (Some(swap), Some(device), Some(context)) = (swap, device, context) else {
+            return Err("D3D11 initialization failed".into());
+        };
+        let texture: ID3D11Texture2D = swap.GetBuffer(0)?;
+        let mut target = None;
+        device.CreateRenderTargetView(&texture, None, Some(&mut target))?;
+        let target = target.ok_or("No render target")?;
+        SetWindowPos(
+            window,
+            HWND_TOPMOST,
+            40,
+            40,
+            320,
+            180,
+            SWP_SHOWWINDOW | SWP_NOACTIVATE,
+        );
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        let mut msg = MSG::default();
+        let sync = std::env::args()
+            .nth(1)
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(1)
+            .clamp(1, 4);
+        let _ = swap.GetFrameStatistics(&mut DXGI_FRAME_STATISTICS::default());
+        let start = Instant::now();
+        let mut count = 0u64;
+        while start.elapsed() < Duration::from_secs(duration) && IsWindow(window) != 0 {
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let t = start.elapsed().as_secs_f32();
+            context.ClearRenderTargetView(&target, &[0.04, 0.15 + 0.04 * t.sin(), 0.19, 1.]);
+            let status = swap.Present(sync, DXGI_PRESENT::default());
+            status.ok()?;
+            if status.0 == 0 {
+                count += 1
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        let mut stats = DXGI_FRAME_STATISTICS::default();
+        let result = swap.GetFrameStatistics(&mut stats).map_err(|e| e.code());
+        println!(
+            "visible={} present_count={:?} displayed_stats={:?} displayed_count={}",
+            IsWindowVisible(window),
+            swap.GetLastPresentCount(),
+            result,
+            stats.PresentCount
+        );
+        println!(
+            "pid={} presentations={} elapsed_ms={} fps={:.2}",
+            std::process::id(),
+            count,
+            start.elapsed().as_millis(),
+            count as f64 / start.elapsed().as_secs_f64()
+        );
+        DestroyWindow(window);
+        if count < 2 {
+            return Err("No successful DXGI presents".into());
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,420 @@
+//! Counters are sampled together on a worker, never in the window procedure.
+use std::{
+    collections::{BTreeMap, HashMap},
+    ptr::{null, null_mut},
+};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+use windows_sys::Win32::{
+    Foundation::*,
+    System::{Diagnostics::ToolHelp::*, Performance::*, SystemInformation::*},
+};
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Row {
+    pub pid: u32,
+    pub name: String,
+    pub bytes: u64,
+    pub extra: Option<u64>,
+}
+#[derive(Debug, Default, Clone)]
+pub struct Snapshot {
+    pub gpu: String,
+    pub intel_key: Option<String>,
+    pub sensors: crate::intel::Sensors,
+    pub gpu_busy: Option<f64>,
+    pub video: Option<u64>,
+    pub capacity: Option<u64>,
+    pub used: u64,
+    pub total: u64,
+    pub cpu: Option<f64>,
+    pub clocks: Vec<(String, u32)>,
+    pub loads: Vec<f64>,
+    pub gpu_rows: Vec<Row>,
+    pub ram_rows: Vec<Row>,
+    pub effective: Option<f64>,
+}
+
+// Retain implausible per-process values for inspection without letting
+// them displace credible allocations in a short list.
+fn rank_rows(rows: &mut [Row], used: Option<u64>) {
+    rows.sort_by_key(|r| {
+        (
+            used.is_some_and(|limit| r.bytes > limit),
+            std::cmp::Reverse(r.bytes),
+            r.pid,
+        )
+    });
+}
+#[test]
+fn unverified_gpu_readings_rank_last() {
+    let mut rows = [(1, 500), (2, 20), (3, 80)].map(|(pid, bytes)| Row {
+        pid,
+        bytes,
+        name: String::new(),
+        extra: None,
+    });
+    rank_rows(&mut rows, Some(100));
+    assert_eq!(rows.each_ref().map(|r| r.pid), [3, 2, 1]);
+    assert_eq!(top(&rows, 1, 2)[1].pid, 1);
+}
+pub fn top(rows: &[Row], pid: u32, n: usize) -> Vec<&Row> {
+    let mut out: Vec<_> = rows.iter().take(n).collect();
+    if n > 0
+        && !out.iter().any(|r| r.pid == pid)
+        && let Some(game) = rows.iter().find(|r| r.pid == pid)
+    {
+        out.pop();
+        out.push(game);
+    }
+    out
+}
+fn names() -> HashMap<u32, String> {
+    let mut result = HashMap::new();
+    unsafe {
+        let h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if h == INVALID_HANDLE_VALUE {
+            return result;
+        }
+        let mut p = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(h, &mut p);
+        while ok != 0 {
+            let n = p
+                .szExeFile
+                .iter()
+                .position(|v| *v == 0)
+                .unwrap_or(p.szExeFile.len());
+            result.insert(p.th32ProcessID, String::from_utf16_lossy(&p.szExeFile[..n]));
+            ok = Process32NextW(h, &mut p);
+        }
+        CloseHandle(h);
+    }
+    result
+}
+fn adapters() -> HashMap<String, (String, u64, u32)> {
+    let mut map = HashMap::new();
+    unsafe {
+        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            for n in 0..64 {
+                let Ok(adapter) = factory.EnumAdapters1(n) else {
+                    break;
+                };
+                let Ok(d) = adapter.GetDesc1() else { continue };
+                let key = format!(
+                    "luid_0x{:08x}_0x{:08x}",
+                    d.AdapterLuid.HighPart, d.AdapterLuid.LowPart
+                );
+                map.insert(
+                    key,
+                    (
+                        String::from_utf16_lossy(&d.Description)
+                            .trim_end_matches('\0')
+                            .to_owned(),
+                        d.DedicatedVideoMemory as u64,
+                        d.VendorId,
+                    ),
+                );
+            }
+        }
+    }
+    map
+}
+
+fn classes() -> HashMap<String, u8> {
+    let mut map = HashMap::new();
+    unsafe {
+        let mut n = 0;
+        GetSystemCpuSetInformation(null_mut(), 0, &mut n, null_mut(), 0);
+        let mut buf = vec![0u64; (n as usize).div_ceil(8)];
+        if n == 0
+            || GetSystemCpuSetInformation(buf.as_mut_ptr().cast(), n, &mut n, null_mut(), 0) == 0
+        {
+            return map;
+        }
+        let mut pos = 0;
+        while pos + size_of::<SYSTEM_CPU_SET_INFORMATION>() <= n as usize {
+            let record = buf
+                .as_ptr()
+                .cast::<u8>()
+                .add(pos)
+                .cast::<SYSTEM_CPU_SET_INFORMATION>()
+                .read_unaligned();
+            if record.Size == 0 {
+                break;
+            }
+            if record.Type == 0 {
+                let cpu = record.Anonymous.CpuSet;
+                map.insert(
+                    format!("{},{}", cpu.Group, cpu.LogicalProcessorIndex),
+                    cpu.EfficiencyClass,
+                );
+            }
+            pos += record.Size as usize;
+        }
+    }
+    map
+}
+struct Query {
+    handle: PDH_HQUERY,
+    items: HashMap<&'static str, PDH_HCOUNTER>,
+}
+impl Drop for Query {
+    fn drop(&mut self) {
+        unsafe {
+            PdhCloseQuery(self.handle);
+        }
+    }
+}
+type Data = HashMap<String, f64>;
+impl Query {
+    fn add(&mut self, id: &'static str, path: &str) -> bool {
+        let mut c = null_mut();
+        if unsafe { PdhAddEnglishCounterW(self.handle, wide(path).as_ptr(), 0, &mut c) } == 0 {
+            self.items.insert(id, c);
+            true
+        } else {
+            false
+        }
+    }
+    fn read(&self, key: &str) -> Data {
+        let mut values = Data::new();
+        let Some(&counter) = self.items.get(key) else {
+            return values;
+        };
+        unsafe {
+            let mut bytes = 0;
+            let mut count = 0;
+            let fmt = PDH_FMT_DOUBLE | 0x8000;
+            if PdhGetFormattedCounterArrayW(counter, fmt, &mut bytes, &mut count, null_mut())
+                != PDH_MORE_DATA
+            {
+                return values;
+            }
+            let mut data = vec![0u64; (bytes as usize).div_ceil(8)];
+            let start = data.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+            if PdhGetFormattedCounterArrayW(counter, fmt, &mut bytes, &mut count, start) != 0 {
+                return values;
+            }
+            // The item array and UTF-16 strings share this aligned PDH buffer.
+            let end = data.as_ptr_range().end as usize;
+            if count as usize
+                > size_of_val(data.as_slice()) / size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>()
+            {
+                return values;
+            }
+            for i in 0..count as usize {
+                let entry = start.add(i).read_unaligned();
+                if entry.FmtValue.CStatus > 1 {
+                    continue;
+                }
+                let p = entry.szName as usize;
+                if p < data.as_ptr() as usize || p >= end || !p.is_multiple_of(2) {
+                    continue;
+                }
+                let raw = std::slice::from_raw_parts(entry.szName, (end - p) / 2);
+                let len = raw.iter().position(|u| *u == 0).unwrap_or(raw.len());
+                let value = entry.FmtValue.Anonymous.doubleValue;
+                if value.is_finite() && value >= 0. {
+                    values.insert(String::from_utf16_lossy(&raw[..len]).to_lowercase(), value);
+                }
+            }
+        }
+        values
+    }
+}
+pub struct Sampler {
+    q: Query,
+    devices: HashMap<String, (String, u64, u32)>,
+    groups: HashMap<String, u8>,
+}
+impl Sampler {
+    pub fn new() -> Result<Self, String> {
+        let mut handle = null_mut();
+        let code = unsafe { PdhOpenQueryW(null(), 0, &mut handle) };
+        if code != 0 {
+            return Err(format!("PDH {code}"));
+        }
+        let mut q = Query {
+            handle,
+            items: HashMap::new(),
+        };
+        for (key, path) in [
+            ("cpu", r"\Processor Information(*)\% Processor Time"),
+            ("clock", r"\Processor Information(*)\Processor Frequency"),
+            (
+                "ratio",
+                r"\Processor Information(*)\% Processor Performance",
+            ),
+            ("gpu", r"\GPU Adapter Memory(*)\Dedicated Usage"),
+            ("dedicated", r"\GPU Process Memory(*)\Dedicated Usage"),
+            ("shared", r"\GPU Process Memory(*)\Shared Usage"),
+            ("engine", r"\GPU Engine(*)\Utilization Percentage"),
+        ] {
+            q.add(key, path);
+        }
+        for category in ["Process V2", "Process"] {
+            let path = |metric: &str| format!(r"\{category}(*)\{metric}");
+            if q.add("id", &path("ID Process")) && q.add("private", &path("Working Set - Private"))
+            {
+                q.add("commit", &path("Private Bytes"));
+                break;
+            }
+        }
+        unsafe {
+            PdhCollectQueryData(q.handle);
+        }
+        Ok(Self {
+            q,
+            devices: adapters(),
+            groups: classes(),
+        })
+    }
+    pub fn sample(&self) -> Result<Snapshot, String> {
+        let mut s = Snapshot::default();
+        unsafe {
+            let mut mem = MEMORYSTATUSEX {
+                dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+                ..Default::default()
+            };
+            if GlobalMemoryStatusEx(&mut mem) != 0 {
+                s.total = mem.ullTotalPhys;
+                s.used = s.total - mem.ullAvailPhys;
+            }
+            if PdhCollectQueryData(self.q.handle) != 0 {
+                return Err("PDH sample failed".into());
+            }
+        }
+        let q = &self.q;
+        let loads = q.read("cpu");
+        s.cpu = loads.get("_total").copied();
+        let mhz = q.read("clock");
+        let ratio = q.read("ratio");
+        let mut bands: BTreeMap<u8, Vec<f64>> = BTreeMap::new();
+        let mut effective = Vec::new();
+        let mut keys: Vec<_> = self.groups.keys().collect();
+        keys.sort_by_key(|x| {
+            x.split_once(',')
+                .map(|(a, b)| (a.parse::<u16>().ok(), b.parse::<u8>().ok()))
+        });
+        for k in keys {
+            if let Some(&v) = loads.get(k) {
+                s.loads.push(v);
+            }
+            if let Some(&f) = mhz.get(k) {
+                let estimate = ratio.get(k).map_or(f, |r| f * r / 100.);
+                bands.entry(self.groups[k]).or_default().push(estimate);
+                if let (Some(&r), Some(&load)) = (ratio.get(k), loads.get(k)) {
+                    effective.push(f * r * load / 10000.);
+                }
+            }
+        }
+        if !effective.is_empty() {
+            s.effective = Some(effective.iter().sum::<f64>() / effective.len() as f64);
+        }
+        let count = bands.len();
+        for (rank, (class, values)) in bands.iter().rev().enumerate() {
+            let label = match (count, rank) {
+                (1, _) => "CPU".into(),
+                (2..=3, 0) => "P".into(),
+                (2..=3, 1) => "E".into(),
+                (3, 2) => "LPE".into(),
+                _ => format!("C{class}"),
+            };
+            s.clocks.push((
+                label,
+                (values.iter().sum::<f64>() / values.len() as f64).round() as u32,
+            ));
+        }
+        let procs = names();
+        let row = |pid: u32, v: f64, extra: Option<f64>| Row {
+            pid,
+            name: procs
+                .get(&pid)
+                .cloned()
+                .unwrap_or_else(|| format!("PID {pid}")),
+            bytes: v as u64,
+            extra: extra.map(|x| x as u64),
+        };
+        let ids = q.read("id");
+        let commit = q.read("commit");
+        for (k, v) in q.read("private") {
+            if let Some(&id) = ids.get(&k)
+                && id > 0.
+                && v > 0.
+                && k != "_total"
+            {
+                s.ram_rows.push(row(id as u32, v, commit.get(&k).copied()));
+            }
+        }
+        if let Some((key, used)) = q.read("gpu").into_iter().max_by_key(|(_, v)| *v as u64) {
+            s.video = Some(used as u64);
+            let luid = key.split("_phys_").next().unwrap_or("");
+            if let Some((name, cap, vendor)) = self.devices.get(luid) {
+                if *vendor == 0x8086 {
+                    s.intel_key = Some(luid.to_owned());
+                }
+                s.gpu = name.clone();
+                s.capacity = Some(*cap);
+            }
+            let mut engines = HashMap::<String, f64>::new();
+            for (inst, pct) in q.read("engine") {
+                if let Some((_, suffix)) = inst.split_once(&key) {
+                    *engines.entry(suffix.into()).or_default() += pct;
+                }
+            }
+            s.gpu_busy = engines
+                .values()
+                .copied()
+                .reduce(f64::max)
+                .map(|v| v.min(100.));
+            let shared = q.read("shared");
+            let dedicated = q.read("dedicated");
+            let mut instances: Vec<_> = dedicated.keys().chain(shared.keys()).collect();
+            instances.sort();
+            instances.dedup();
+            for k in instances {
+                if let Some((id, adapter)) = k.strip_prefix("pid_").and_then(|k| k.split_once('_'))
+                    && adapter == key
+                    && let Ok(pid) = id.parse::<u32>()
+                    && pid > 0
+                {
+                    let v = dedicated.get(k).copied().unwrap_or(0.);
+                    let other = shared.get(k).copied();
+                    if v > 0. || other.unwrap_or_default() > 0. {
+                        s.gpu_rows.push(row(pid, v, other));
+                    }
+                }
+            }
+        }
+        rank_rows(&mut s.ram_rows, None);
+        rank_rows(&mut s.gpu_rows, s.video);
+        Ok(s)
+    }
+}
+#[test]
+fn active_process_is_pinned_once() {
+    let rows: Vec<Row> = (1..=5)
+        .map(|pid| Row {
+            pid,
+            name: String::new(),
+            bytes: 10 - pid as u64,
+            extra: None,
+        })
+        .collect();
+    let ids = |pid, n| {
+        top(&rows, pid, n)
+            .into_iter()
+            .map(|row| row.pid)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(5, 3), vec![1, 2, 5]);
+    assert_eq!(ids(1, 3), vec![1, 2, 3]);
+    assert_eq!(ids(9, 2), vec![1, 2]);
+    assert!(ids(5, 0).is_empty());
+}

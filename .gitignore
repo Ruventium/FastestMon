@@ -1,0 +1,18 @@
+/target/
+/dist/
+/.artifacts/
+*.tmp
+*.log
+profiles.json
+portable.flag
+
+
+# Local reports and credentials
+benchmarks/
+profiles.bak
+FastestMon-report-*.zip
+.env
+.env.*
+*.pfx
+*.pem
+*.key

@@ -1,0 +1,253 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    fs, io,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
+
+pub const FEATURES: [&str; 14] = [
+    "FPS",
+    "Время кадра",
+    "График кадров",
+    "GPU",
+    "VRAM",
+    "Процессы VRAM",
+    "CPU",
+    "Частота P / CPU",
+    "Частота E",
+    "Частота LPE",
+    "Эффективная частота",
+    "Загрузка потоков",
+    "ОЗУ",
+    "Процессы ОЗУ",
+];
+pub const READOUT_MS: [u16; 4] = [100, 300, 500, 1000];
+pub const GRAPH_SECONDS: [u8; 3] = [3, 6, 9];
+pub fn default_readout() -> u16 {
+    READOUT_MS[1]
+}
+pub fn default_graph() -> u8 {
+    GRAPH_SECONDS[0]
+}
+fn opacity_default() -> u8 {
+    92
+}
+pub const MODES: [&str; 3] = ["Игра", "Строка", "Подробно"];
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Layout {
+    pub enabled: [bool; 14],
+    pub rows: usize,
+    pub scale: u32,
+    pub right: bool,
+    #[serde(default)]
+    pub bottom: bool,
+    #[serde(default = "opacity_default")]
+    pub opacity: u8,
+    #[serde(default)]
+    pub lows: bool,
+    #[serde(default)]
+    pub sensors: bool,
+    #[serde(default = "default_readout")]
+    pub readout_ms: u16,
+    #[serde(default = "default_graph")]
+    pub graph_seconds: u8,
+}
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Config {
+    pub current: usize,
+    pub layouts: [Layout; 3],
+}
+impl Default for Config {
+    fn default() -> Self {
+        let mut game = Layout {
+            enabled: [true; 14],
+            rows: 4,
+            scale: 100,
+            right: false,
+            bottom: false,
+            opacity: opacity_default(),
+            lows: false,
+            sensors: true,
+            readout_ms: default_readout(),
+            graph_seconds: default_graph(),
+        };
+        game.enabled[10] = false;
+        let mut strip = game.clone();
+        strip.sensors = false;
+        for n in [2, 5, 7, 8, 9, 11, 13] {
+            strip.enabled[n] = false;
+        }
+        let mut full = game.clone();
+        full.enabled[10] = true;
+        full.rows = 6;
+        full.lows = true;
+        Self {
+            current: 0,
+            layouts: [game, strip, full],
+        }
+    }
+}
+pub fn file() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let dir = exe.parent().ok_or(io::ErrorKind::NotFound)?;
+    let folder = if dir.join("portable.flag").exists() {
+        dir.to_owned()
+    } else {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?)
+            .join("FastestMon")
+    };
+    Ok(folder.join("profiles.json"))
+}
+impl Config {
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        let c: Self =
+            serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if c.current >= MODES.len()
+            || c.layouts.iter().any(|p| {
+                !READOUT_MS.contains(&p.readout_ms)
+                    || !GRAPH_SECONDS.contains(&p.graph_seconds)
+                    || !(1..=10).contains(&p.rows)
+                    || !(70..=160).contains(&p.scale)
+                    || !(30..=100).contains(&p.opacity)
+            })
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(c)
+    }
+    // Preserve the original bytes before allowing a repaired configuration
+    // to be saved. Permission and disk errors must not reset user preferences.
+    pub fn open(path: &Path) -> io::Result<(Self, String)> {
+        match Self::load(path) {
+            Ok(c) => Ok((c, String::new())),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let backup = path.with_file_name(format!("profiles-invalid-{stamp}.json"));
+                let mut original = fs::File::open(path)?;
+                let mut copy = fs::File::create_new(backup)?;
+                io::copy(&mut original, &mut copy)?;
+                copy.sync_all()?;
+                let previous = Self::load(&path.with_extension("bak"))
+                    .ok()
+                    .filter(|_| path.with_extension("bak").is_file());
+                let note = if previous.is_some() {
+                    "Профили восстановлены из копии. Нажмите «Применить»."
+                } else {
+                    "Ошибка профилей. Оригинал сохранён. Проверьте настройки."
+                };
+                Ok((previous.unwrap_or_default(), note.to_owned()))
+            }
+            Err(e) => Err(e),
+        }
+    }
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if path.is_file()
+            && let Ok(previous) = Self::load(path)
+        {
+            previous.write_atomic(&path.with_extension("bak"))?;
+        }
+        self.write_atomic(path)
+    }
+    fn write_atomic(&self, path: &Path) -> io::Result<()> {
+        fs::create_dir_all(path.parent().ok_or(io::ErrorKind::NotFound)?)?;
+        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        {
+            use std::io::Write;
+            let mut file = fs::File::create_new(&temp)?;
+            if let Err(e) = file
+                .write_all(&serde_json::to_vec_pretty(self)?)
+                .and_then(|_| file.sync_all())
+            {
+                drop(file);
+                let _ = fs::remove_file(&temp);
+                return Err(e);
+            }
+        }
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+        if unsafe {
+            MoveFileExW(
+                wide(&temp).as_ptr(),
+                wide(path).as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        } == 0
+        {
+            let e = io::Error::last_os_error();
+            let _ = fs::remove_file(&temp);
+            return Err(e);
+        }
+        Ok(())
+    }
+    pub fn cycle(&mut self) {
+        self.current = (self.current + 1) % 3;
+    }
+}
+#[test]
+fn persistence() {
+    let dir = std::env::temp_dir().join(format!("FastestMon-config-{}", std::process::id()));
+    let file = dir.join("settings.json");
+    let mut config = Config::default();
+    config.layouts[0].rows = 9;
+    config.layouts[0].readout_ms = 500;
+    config.layouts[0].graph_seconds = 9;
+    config.save(&file).unwrap();
+    config.cycle();
+    config.save(&file).unwrap();
+    let got = Config::load(&file).unwrap();
+    assert_eq!(got, config);
+    // Older profiles had no sensor switch. Preserve their original layout.
+    let mut old = serde_json::to_value(&config).unwrap();
+    for p in old["layouts"].as_array_mut().unwrap() {
+        for field in [
+            "sensors",
+            "opacity",
+            "bottom",
+            "readout_ms",
+            "graph_seconds",
+        ] {
+            p.as_object_mut().unwrap().remove(field);
+        }
+    }
+    fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
+    let migrated = Config::load(&file).unwrap();
+    assert!(migrated.layouts.iter().all(|p| !p.sensors));
+    assert_eq!(migrated.current, config.current);
+    assert_eq!(migrated.layouts[0].graph_seconds, 3);
+    assert_eq!(migrated.layouts[0].readout_ms, 300);
+    assert_eq!(migrated.layouts[0].rows, 9);
+    config.current = 4;
+    config.save(&file).unwrap();
+    assert!(Config::load(&file).is_err());
+    let (recovered, note) = Config::open(&file).unwrap();
+    assert_eq!(recovered, migrated);
+    assert!(!note.is_empty());
+    let invalid = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .find(|v| {
+            v.file_name()
+                .to_string_lossy()
+                .starts_with("profiles-invalid-")
+        })
+        .unwrap()
+        .path();
+    assert_eq!(fs::read(&invalid).unwrap(), fs::read(&file).unwrap());
+    recovered.save(&file).unwrap();
+    assert_eq!(Config::load(&file).unwrap(), migrated);
+    fs::remove_file(invalid).unwrap();
+    fs::remove_file(file.with_extension("bak")).unwrap();
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(dir).unwrap();
+}

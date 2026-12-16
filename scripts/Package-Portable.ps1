@@ -1,0 +1,43 @@
+[CmdletBinding()]
+param(
+    [string] $Configuration = 'release',
+    [string] $OutputRoot = (Join-Path (Split-Path -Parent $PSScriptRoot) 'dist')
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$exe = Join-Path $root "target/$Configuration/FastestMon.exe"
+if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {
+    throw "Build the application first. Missing $exe"
+}
+
+$version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' |
+    Select-Object -First 1).Matches.Groups[1].Value
+if (!$version) { throw 'Could not read the package version from Cargo.toml.' }
+$name = "FastestMon-$version-windows-x64-portable"
+$destination = Join-Path $OutputRoot $name
+$stage = Join-Path $OutputRoot (".$name-" + [guid]::NewGuid().ToString('N'))
+$archiveStage = Join-Path $OutputRoot (".$name-archive-" + [guid]::NewGuid().ToString('N'))
+
+try {
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'FastestMon.exe')
+    New-Item -ItemType File -Path (Join-Path $stage 'portable.flag') | Out-Null
+    foreach ($file in 'README.md', 'ROADMAP.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'LICENSE', 'THIRD-PARTY-NOTICES.txt') {
+        $source = Join-Path $root $file
+        if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Required release file is missing: $file" }
+        Copy-Item -LiteralPath $source -Destination $stage
+    }
+    New-Item -ItemType Directory -Path $OutputRoot -Force | Out-Null
+    New-Item -ItemType Directory -Path $destination -Force | Out-Null
+    Copy-Item -Path (Join-Path $stage '*') -Destination $destination -Force
+    $archive = "$destination.zip"
+    Copy-Item -LiteralPath $stage -Destination $archiveStage -Recurse
+    Compress-Archive -Path (Join-Path $archiveStage '*') -DestinationPath $archive -Force
+    Get-FileHash -LiteralPath $archive -Algorithm SHA256
+    Write-Output "Portable folder: $destination"
+    Write-Output "Portable archive: $archive"
+} finally {
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    if (Test-Path -LiteralPath $archiveStage) { Remove-Item -LiteralPath $archiveStage -Recurse -Force }
+}

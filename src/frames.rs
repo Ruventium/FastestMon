@@ -1,0 +1,1019 @@
+//! Frame collection uses DXGI present submissions and optionally the installed PresentMon console.
+use std::{
+    collections::{HashMap, VecDeque},
+    ffi::OsString,
+    os::windows::process::CommandExt,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use windows_sys::{Win32::System::Diagnostics::Etw::*, core::GUID};
+
+const HISTORY: usize = 150;
+// Launch the fallback before the graph expires. A single delayed ETW
+// flush should not start a second collector on a healthy stream.
+const WARMUP: Duration = Duration::from_millis(170);
+const STARTUP_BURST: Duration = Duration::from_millis(350);
+
+fn startup_wait(elapsed: Duration, received: bool) -> u32 {
+    if !received && elapsed < STARTUP_BURST {
+        20
+    } else {
+        100
+    }
+}
+const STALE: Duration = Duration::from_millis(1800);
+const KERNEL: GUID = GUID::from_u128(0x802ec45a_1e99_4b83_9920_87c98277ba9d);
+const DXGI: GUID = GUID::from_u128(0xca11c036_0102_4a2d_a6ad_f03cfed5d3c9);
+const PRESENT_START: u16 = 42;
+const TEST_PRESENT: u32 = 1;
+
+#[repr(C)]
+struct Properties {
+    properties: EVENT_TRACE_PROPERTIES,
+    name: [u16; 128],
+}
+
+impl Properties {
+    fn new(name: &[u16]) -> Self {
+        let mut value = Self {
+            properties: Default::default(),
+            name: [0; 128],
+        };
+        value.name[..name.len()].copy_from_slice(name);
+        value.properties.Wnode.BufferSize = size_of::<Self>() as u32;
+        value.properties.Wnode.ClientContext = 1;
+        value.properties.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        value.properties.LogFileMode =
+            EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_NO_PER_PROCESSOR_BUFFERING;
+        value.properties.BufferSize = 64;
+        value.properties.MinimumBuffers = 8;
+        value.properties.MaximumBuffers = 64;
+        value.properties.FlushTimer = 1;
+        value.properties.LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+        value
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Present {
+    kernel: bool,
+    pid: u32,
+    chain: u64,
+    timestamp: i64,
+}
+
+struct Context {
+    pid: Arc<AtomicU32>,
+    counts: Arc<[AtomicU32; 4]>,
+    ids: Arc<[AtomicU32; 256]>,
+    tx: SyncSender<Present>,
+}
+
+unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
+    // The worker owns the context for the duration of ProcessTrace.
+    let Some(event) = (unsafe { event.as_ref() }) else {
+        return;
+    };
+    let Some(context) = (unsafe { event.UserContext.cast::<Context>().as_ref() }) else {
+        return;
+    };
+    let header = &event.EventHeader;
+    context.counts[0].fetch_add(1, Ordering::Relaxed);
+    if header.ProcessId == 0
+        || header.ProcessId != context.pid.load(Ordering::Relaxed)
+        || event.UserData.is_null()
+    {
+        return;
+    }
+    context.counts[1].fetch_add(1, Ordering::Relaxed);
+    if let Some(c) = context.ids.get(header.EventDescriptor.Id as usize) {
+        c.fetch_add(1, Ordering::Relaxed);
+    }
+    let provider = |id: GUID| {
+        header.ProviderId.data1 == id.data1
+            && header.ProviderId.data2 == id.data2
+            && header.ProviderId.data3 == id.data3
+            && header.ProviderId.data4 == id.data4
+    };
+    let width = if u32::from(header.Flags) & EVENT_HEADER_FLAG_32_BIT_HEADER != 0 {
+        4
+    } else {
+        8
+    };
+    if provider(KERNEL) && header.EventDescriptor.Id == 184 {
+        // DxgKrnl Present v0/v1 starts with a context ID, HWND and four ULONGs.
+        // Keep only successful submissions and group them by destination HWND.
+        if header.EventDescriptor.Version <= 1 && usize::from(event.UserDataLength) >= 20 + width {
+            let payload = unsafe {
+                std::slice::from_raw_parts(
+                    event.UserData.cast::<u8>(),
+                    usize::from(event.UserDataLength),
+                )
+            };
+            if payload[16 + width..20 + width] != [0; 4] {
+                return;
+            }
+            let mut hwnd = [0; 8];
+            hwnd[..width].copy_from_slice(&payload[4..4 + width]);
+            context.counts[3].fetch_add(1, Ordering::Relaxed);
+            let _ = context.tx.try_send(Present {
+                kernel: true,
+                pid: header.ProcessId,
+                chain: u64::from_le_bytes(hwnd),
+                timestamp: header.TimeStamp,
+            });
+        }
+        return;
+    }
+    if !provider(DXGI) || header.EventDescriptor.Id != PRESENT_START {
+        return;
+    }
+    context.counts[2].fetch_add(1, Ordering::Relaxed);
+    if usize::from(event.UserDataLength) < width + 4 {
+        return;
+    }
+    let mut chain = [0; 8];
+    let mut flags = [0; 4];
+    // Present_Start begins with the swap-chain pointer followed by DXGI present flags.
+    unsafe {
+        let payload = event.UserData.cast::<u8>();
+        std::ptr::copy_nonoverlapping(payload, chain.as_mut_ptr(), width);
+        std::ptr::copy_nonoverlapping(payload.add(width), flags.as_mut_ptr(), 4);
+    }
+    if u32::from_le_bytes(flags) & TEST_PRESENT == 0 {
+        let _ = context.tx.try_send(Present {
+            kernel: false,
+            pid: header.ProcessId,
+            chain: u64::from_le_bytes(chain),
+            timestamp: header.TimeStamp,
+        });
+    }
+}
+
+struct Etw {
+    session: CONTROLTRACE_HANDLE,
+    kernel_status: u32,
+    next_check: Instant,
+    lost: u32,
+    next_flush: Instant,
+    worker: Option<JoinHandle<()>>,
+    props: Properties,
+    pid: Arc<AtomicU32>,
+    counts: Arc<[AtomicU32; 4]>,
+    ids: Arc<[AtomicU32; 256]>,
+    rx: Receiver<Present>,
+}
+
+impl Etw {
+    fn start() -> Result<Self, u32> {
+        let mut name: Vec<u16> = format!("FastestMon-rust-dxgi-{}", std::process::id())
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut props = Properties::new(&name);
+        let mut session = CONTROLTRACE_HANDLE::default();
+        let pid = Arc::new(AtomicU32::new(0));
+        let (tx, rx) = mpsc::sync_channel(4096);
+        let counts = Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
+        let ids = Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
+        let mut ctx = Box::new(Context {
+            ids: ids.clone(),
+            counts: counts.clone(),
+            pid: pid.clone(),
+            tx,
+        });
+        let mut log = EVENT_TRACE_LOGFILEW {
+            LoggerName: name.as_mut_ptr(),
+            Anonymous1: EVENT_TRACE_LOGFILEW_0 {
+                ProcessTraceMode: PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD,
+            },
+            Anonymous2: EVENT_TRACE_LOGFILEW_1 {
+                EventRecordCallback: Some(on_event),
+            },
+            Context: (&mut *ctx as *mut Context).cast(),
+            ..Default::default()
+        };
+        let status = unsafe { StartTraceW(&mut session, name.as_ptr(), &mut props.properties) };
+        if status != 0 {
+            return Err(status);
+        }
+        let mut result = Self {
+            session,
+            kernel_status: 0,
+            next_check: Instant::now(),
+            lost: 0,
+            next_flush: Instant::now(),
+            props,
+            counts,
+            ids,
+            worker: None,
+            pid,
+            rx,
+        };
+        let status = unsafe {
+            EnableTraceEx2(
+                session,
+                &DXGI,
+                EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                255,
+                0x8000_0000_0000_0002,
+                0x8000_0000_0000_0002,
+                0,
+                std::ptr::null(),
+            )
+        };
+        if status != 0 {
+            return Err(status);
+        }
+        // Limit high-volume kernel tracing to the Present event alone.
+        let ids = EVENT_FILTER_EVENT_ID {
+            FilterIn: true,
+            Count: 1,
+            Events: [184],
+            ..Default::default()
+        };
+        let mut filter = EVENT_FILTER_DESCRIPTOR {
+            Ptr: std::ptr::addr_of!(ids) as u64,
+            Size: size_of::<EVENT_FILTER_EVENT_ID>() as u32,
+            Type: EVENT_FILTER_TYPE_EVENT_ID,
+        };
+        let params = ENABLE_TRACE_PARAMETERS {
+            Version: ENABLE_TRACE_PARAMETERS_VERSION_2,
+            EnableFilterDesc: &mut filter,
+            FilterDescCount: 1,
+            ..Default::default()
+        };
+        result.kernel_status = unsafe {
+            EnableTraceEx2(
+                session,
+                &KERNEL,
+                EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                255,
+                0x08000000,
+                0x08000000,
+                0,
+                &params,
+            )
+        };
+        let trace = unsafe { OpenTraceW(&mut log) };
+        if trace.Value == u64::MAX {
+            return Err(unsafe { windows_sys::Win32::Foundation::GetLastError() });
+        }
+        result.worker = Some(thread::spawn(move || {
+            unsafe {
+                ProcessTrace(&trace, 1, std::ptr::null(), std::ptr::null());
+                CloseTrace(trace);
+            }
+            drop(ctx);
+        }));
+        Ok(result)
+    }
+}
+impl Drop for Etw {
+    fn drop(&mut self) {
+        unsafe {
+            ControlTraceW(
+                self.session,
+                std::ptr::null(),
+                &mut self.props.properties,
+                EVENT_TRACE_CONTROL_STOP,
+            );
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+struct External {
+    name: Vec<u16>,
+    child: Child,
+}
+
+fn presentmon_path() -> Option<OsString> {
+    if let Some(path) = std::env::var_os("FASTESTMON_PRESENTMON") {
+        return PathBuf::from(&path).is_absolute().then_some(path);
+    }
+    let dir = PathBuf::from(std::env::var_os("ProgramFiles")?)
+        .join("Intel/PresentMon/PresentMonConsoleApplication");
+    if let Some(path) = std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("PresentMon-") && n.ends_with("-x64.exe"))
+        })
+        .max()
+    {
+        return Some(path.into_os_string());
+    }
+    None
+}
+
+// Console CSV lacks an absolute timestamp. Carry QPC only for SDK events.
+pub type Interval = (f64, Option<(u64, f64)>);
+fn read_csv(reader: impl std::io::Read, tx: SyncSender<Interval>) {
+    let mut csv = csv::ReaderBuilder::new().flexible(true).from_reader(reader);
+    let Ok(headers) = csv.headers() else { return };
+    let Some(column) = headers.iter().position(|v| {
+        v.trim().eq_ignore_ascii_case("FrameTime")
+            || v.trim().eq_ignore_ascii_case("MsBetweenPresents")
+    }) else {
+        return;
+    };
+    for row in csv.records().filter_map(Result::ok) {
+        if let Some(value) = row
+            .get(column)
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| valid_ms(*v))
+            && let Err(mpsc::TrySendError::Disconnected(_)) = tx.try_send((value, None))
+        {
+            break;
+        }
+    }
+}
+
+impl External {
+    fn start(pid: u32) -> Option<(Self, Receiver<Interval>)> {
+        let mut child = Command::new(presentmon_path()?)
+            .args([
+                "--process_id",
+                &pid.to_string(),
+                "--session_name",
+                &format!("FastestMon-rust-pm-{}", std::process::id()),
+                "--output_stdout",
+                "--v1_metrics",
+                "--no_track_display",
+                "--no_track_input",
+                "--no_track_gpu",
+                "--no_console_stats",
+            ])
+            .creation_flags(0x0800_0000)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdout = child.stdout.take()?;
+        let (tx, rx) = mpsc::sync_channel(4096);
+        thread::spawn(move || read_csv(stdout, tx));
+        let name = format!("FastestMon-rust-pm-{}", std::process::id())
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        Some((Self { child, name }, rx))
+    }
+    fn flush(&self) {
+        let mut props = Properties::new(&self.name);
+        unsafe {
+            FlushTraceW(
+                CONTROLTRACE_HANDLE::default(),
+                self.name.as_ptr(),
+                &mut props.properties,
+            );
+        }
+    }
+}
+impl Drop for External {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        // End the owned trace after forced termination. The unique name avoids affecting other clients.
+        let name: Vec<u16> = format!("FastestMon-rust-pm-{}", std::process::id())
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut props = Properties::new(&name);
+        unsafe {
+            ControlTraceW(
+                CONTROLTRACE_HANDLE::default(),
+                name.as_ptr(),
+                &mut props.properties,
+                EVENT_TRACE_CONTROL_STOP,
+            );
+        }
+    }
+}
+
+fn valid_ms(value: f64) -> bool {
+    value.is_finite() && value > 0.0 && value <= 5000.0
+}
+
+fn push(history: &mut VecDeque<f64>, value: f64) {
+    if history.len() == HISTORY {
+        history.pop_front();
+    }
+    history.push_back(value);
+}
+
+pub struct Capture {
+    pub fresh: Vec<f64>,
+    pub latest_qpc: Option<(u64, f64)>,
+    pub discontinuity: bool,
+    pid: u32,
+    etw: Option<Etw>,
+    pub pause_primary: bool,
+    tried_etw: bool,
+    etw_error: Option<u32>,
+    service: Option<crate::service::Service>,
+    service_ready: bool,
+    service_since: Instant,
+    backup_label: &'static str,
+    service_attempted: bool,
+    console_failed: bool,
+    external: Option<External>,
+    pub console_start: Option<Instant>,
+    feed: Option<Receiver<Interval>>,
+    last: HashMap<u64, (i64, usize, Instant)>,
+    kernel: bool,
+    last_dxgi: Option<Instant>,
+    primary_chain: Option<u64>,
+    primary: VecDeque<f64>,
+    backup: VecDeque<f64>,
+    last_primary: Instant,
+    last_backup: Option<Instant>,
+    next_retry: Instant,
+}
+
+impl Capture {
+    pub fn new() -> Self {
+        Self {
+            pid: 0,
+            fresh: Vec::new(),
+            latest_qpc: None,
+            discontinuity: false,
+            etw: None,
+            pause_primary: false,
+            tried_etw: false,
+            etw_error: None,
+            service: None,
+            service_ready: false,
+            service_since: Instant::now(),
+            backup_label: "PresentMon",
+            service_attempted: false,
+            console_failed: false,
+            external: None,
+            console_start: None,
+            feed: None,
+            last: HashMap::new(),
+            kernel: false,
+            last_dxgi: None,
+            primary_chain: None,
+            primary: VecDeque::new(),
+            backup: VecDeque::new(),
+            last_primary: Instant::now(),
+            last_backup: None,
+            next_retry: Instant::now(),
+        }
+    }
+
+    // Use short waits only until the first console batch. Once it arrives,
+    // both sources run at the same display cadence.
+    pub fn wait_ms(&self) -> u32 {
+        if let Some(t) = self.console_start
+            && self.external.is_some()
+        {
+            return startup_wait(t.elapsed(), self.last_backup.is_some_and(|last| last >= t));
+        }
+        if self.etw.is_some()
+            && !self.primary.is_empty()
+            && self.feed.is_none()
+            && self.fresh.is_empty()
+        {
+            let age = self.last_primary.elapsed();
+            if age < WARMUP {
+                return (WARMUP - age).as_millis().clamp(10, 100) as u32;
+            }
+        }
+        100
+    }
+    fn prefer_sdk(&self, custom_console: bool) -> bool {
+        (self.etw.is_none() || self.console_failed) && !self.service_attempted && !custom_console
+    }
+    pub fn diagnostics(&self) -> String {
+        let mut events = vec![];
+        let mut losses = None;
+        if let Some(e) = &self.etw {
+            for (id, count) in e.ids.iter().enumerate() {
+                let n = count.load(Ordering::Relaxed);
+                if n != 0 {
+                    events.push((id, n));
+                }
+            }
+            let mut props = Properties::new(&[0]);
+            let rc = unsafe {
+                ControlTraceW(
+                    e.session,
+                    std::ptr::null(),
+                    &mut props.properties,
+                    EVENT_TRACE_CONTROL_QUERY,
+                )
+            };
+            losses = Some((
+                rc,
+                props.properties.EventsLost,
+                props.properties.RealTimeBuffersLost,
+                props.properties.BuffersWritten,
+            ));
+        }
+        let kernel_status = self.etw.as_ref().map(|e| e.kernel_status);
+        let counts = self
+            .etw
+            .as_ref()
+            .map(|e| e.counts.each_ref().map(|c| c.load(Ordering::Relaxed)));
+        format!(
+            "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={}",
+            self.etw_error, self.service_ready
+        )
+    }
+    pub fn poll(&mut self, pid: u32) -> (String, Vec<f64>) {
+        let now = Instant::now();
+        self.fresh.clear();
+        self.latest_qpc = None;
+        self.discontinuity = self.pid != pid;
+        if self.pid != pid {
+            self.pid = pid;
+            self.external = None;
+            self.console_start = None;
+            self.console_failed = false;
+            self.service = None;
+            self.service_ready = false;
+            self.service_attempted = false;
+            self.feed = None;
+            self.last.clear();
+            self.kernel = false;
+            self.last_dxgi = None;
+            self.primary_chain = None;
+            self.primary.clear();
+            self.backup.clear();
+            self.last_primary = now;
+            self.last_backup = None;
+            self.next_retry = now;
+        }
+        if pid == 0 {
+            if self.etw.take().is_some() {
+                self.tried_etw = false;
+            }
+            return (String::new(), Vec::new());
+        }
+        if !self.tried_etw {
+            self.etw_error = None;
+            match Etw::start() {
+                Ok(etw) => self.etw = Some(etw),
+                Err(error) => self.etw_error = Some(error),
+            }
+            self.tried_etw = true;
+        }
+        if let Some(etw) = &mut self.etw {
+            if self.pause_primary {
+                self.last.clear();
+            }
+            etw.pid
+                .store(if self.pause_primary { 0 } else { pid }, Ordering::Relaxed);
+            if now >= etw.next_check && now.duration_since(self.last_primary) >= WARMUP {
+                let mut props = Properties::new(&[0]);
+                if unsafe {
+                    ControlTraceW(
+                        etw.session,
+                        std::ptr::null(),
+                        &mut props.properties,
+                        EVENT_TRACE_CONTROL_QUERY,
+                    )
+                } == 0
+                {
+                    etw.lost = props.properties.EventsLost;
+                }
+                etw.next_check = now + Duration::from_secs(1);
+            }
+            // The Windows automatic flush timer is in whole seconds. Request a
+            // shorter interval only on our own session, never on other clients.
+            if now >= etw.next_flush {
+                let mut props = Properties::new(&[0]);
+                let status =
+                    unsafe { FlushTraceW(etw.session, std::ptr::null(), &mut props.properties) };
+                etw.next_flush = now
+                    + if status == 0 {
+                        Duration::from_millis(100)
+                    } else {
+                        Duration::from_secs(10)
+                    };
+            }
+            self.last
+                .retain(|_, (_, _, seen)| now.duration_since(*seen) < STALE);
+            for event in etw
+                .rx
+                .try_iter()
+                .filter(|e| !self.pause_primary && e.pid == pid)
+            {
+                if event.kernel {
+                    if self
+                        .last_dxgi
+                        .is_some_and(|t| now.duration_since(t) < Duration::from_millis(500))
+                    {
+                        continue;
+                    }
+                } else {
+                    self.last_dxgi = Some(now);
+                }
+                if self.kernel != event.kernel {
+                    self.kernel = event.kernel;
+                    self.last.clear();
+                    self.primary_chain = None;
+                    self.primary.clear();
+                    self.fresh.clear();
+                    self.discontinuity = true;
+                }
+                if self.last.len() >= 128 && !self.last.contains_key(&event.chain) {
+                    self.last.clear();
+                }
+                let (stamp, count, seen) =
+                    self.last
+                        .entry(event.chain)
+                        .or_insert((event.timestamp, 0, now));
+                let gap = now.duration_since(*seen);
+                *seen = now;
+                let delta = event.timestamp.saturating_sub(*stamp) as f64 / 10_000.0;
+                *stamp = event.timestamp;
+                *count = count.saturating_add(1);
+                // Prefer the chain with the most recent submissions in this capture.
+                let dominant = *count >= self.last.values().map(|(_, n, _)| *n).max().unwrap_or(0);
+                if self.last_backup.is_some() && gap >= WARMUP {
+                    // The backup already accounted for this gap. Rebase the first
+                    // primary timestamp without adding a second long interval.
+                    continue;
+                }
+                if dominant && valid_ms(delta) {
+                    if self.primary_chain != Some(event.chain)
+                        || (self.last_backup.is_some() && self.fresh.is_empty())
+                        || now.duration_since(self.last_primary) >= STALE
+                    {
+                        self.primary.clear();
+                        self.fresh.clear();
+                        self.discontinuity = true;
+                        self.primary_chain = Some(event.chain);
+                    }
+                    push(&mut self.primary, delta);
+                    self.fresh.push(delta);
+                    self.last_primary = now;
+                }
+            }
+        }
+        let age = now.duration_since(self.last_primary);
+        let primary_label = if self.kernel {
+            "DxgKrnl ETW"
+        } else {
+            "DXGI ETW"
+        };
+        if !self.primary.is_empty() && age < WARMUP {
+            self.external = None;
+            self.console_start = None;
+            self.console_failed = false;
+            self.service = None;
+            self.service_ready = false;
+            self.service_attempted = false;
+            self.feed = None;
+            self.next_retry = now;
+            self.last_backup = None;
+            return (primary_label.into(), self.primary.iter().copied().collect());
+        }
+        if let Some(pm) = &self.external {
+            pm.flush();
+        }
+        if self
+            .external
+            .as_mut()
+            .is_some_and(|pm| pm.child.try_wait().ok().flatten().is_some())
+        {
+            // The reader may still be draining the child's last CSV block.
+            self.external = None;
+        }
+        if self.feed.is_none() && now >= self.next_retry && (self.etw.is_none() || age >= WARMUP) {
+            if self.prefer_sdk(std::env::var_os("FASTESTMON_PRESENTMON").is_some()) {
+                let (service, rx) = crate::service::Service::start(pid);
+                self.service_since = now;
+                self.service = Some(service);
+                self.feed = Some(rx);
+                self.service_attempted = true;
+                self.console_failed = false;
+            } else {
+                // A failed console launch must not permanently exclude the
+                // service if the same process starts presenting later.
+                self.service_attempted = false;
+                if let Some((pm, rx)) = External::start(pid) {
+                    self.console_start = Some(now);
+                    self.external = Some(pm);
+                    self.feed = Some(rx);
+                } else {
+                    self.console_failed = true;
+                }
+            }
+            // Console and ETW can both be denied under a standard account.
+            // Reconnect to the SDK promptly if the console exits.
+            self.next_retry = if self.console_failed
+                && self.etw.is_some()
+                && std::env::var_os("FASTESTMON_PRESENTMON").is_none()
+            {
+                now + Duration::from_millis(200)
+            } else {
+                now + Duration::from_secs(if self.etw_error == Some(5) { 3 } else { 10 })
+            };
+        }
+        if let Some(service) = &self.service
+            && let Ok(ready) = service.ready.try_recv()
+        {
+            self.service_ready = ready;
+        }
+        if let Some(feed) = &self.feed {
+            loop {
+                let (value, stamp) = match feed.try_recv() {
+                    Ok(value) => value,
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.feed = None;
+                        if self.service.take().is_some() {
+                            self.next_retry = if self.etw.is_some() {
+                                now + Duration::from_secs(5)
+                            } else {
+                                now
+                            };
+                            self.service_ready = false;
+                        } else if self.etw.is_some()
+                            && std::env::var_os("FASTESTMON_PRESENTMON").is_none()
+                        {
+                            self.console_failed = true;
+                            self.next_retry = now;
+                        }
+                        self.external = None;
+                        break;
+                    }
+                };
+                let label = if self.service.is_some() {
+                    "PresentMon SDK"
+                } else {
+                    "PresentMon"
+                };
+                if self.backup_label != label
+                    || self
+                        .last_backup
+                        .is_none_or(|last| now.duration_since(last) >= STALE)
+                {
+                    self.backup.clear();
+                    self.discontinuity = true;
+                }
+                self.latest_qpc = stamp;
+                self.backup_label = label;
+                push(&mut self.backup, value);
+                self.fresh.push(value);
+                self.last_backup = Some(now);
+            }
+        }
+        if self
+            .last_backup
+            .is_some_and(|last| now.duration_since(last) < STALE)
+        {
+            return (
+                self.backup_label.into(),
+                self.backup.iter().copied().collect(),
+            );
+        }
+        if !self.primary.is_empty() && age < STALE && self.last_backup.is_none() {
+            return (primary_label.into(), self.primary.iter().copied().collect());
+        }
+        // A running console without a usable CSV stream is not a healthy
+        // fallback. Leave custom providers under the caller's control.
+        if self.external.is_some()
+            && self
+                .console_start
+                .is_some_and(|t| now.duration_since(t) >= STALE)
+            && std::env::var_os("FASTESTMON_PRESENTMON").is_none()
+        {
+            self.external = None;
+            self.feed = None;
+            self.console_failed = true;
+            self.next_retry = now;
+        }
+        // An SDK connection may succeed even if the service exports no events.
+        // Do not let a silent session keep the console fallback from running.
+        if self.service.is_some()
+            && now.duration_since(
+                self.last_backup
+                    .unwrap_or(self.service_since)
+                    .max(self.service_since),
+            ) >= if self.service_ready
+                && (self.etw_error == Some(5) || self.last_backup.is_some())
+            {
+                Duration::from_secs(8)
+            } else {
+                STALE
+            }
+        {
+            self.service = None;
+            self.feed = None;
+            self.service_ready = false;
+            self.next_retry = now;
+        }
+        if self.service.is_some() {
+            return (
+                if self.service_ready {
+                    "PresentMon SDK · ожидание кадров"
+                } else {
+                    "PresentMon SDK · подключение"
+                }
+                .into(),
+                Vec::new(),
+            );
+        }
+        if let Some(etw) = &self.etw
+            && etw.lost > 0
+        {
+            return (
+                format!("ETW · потери {} · нет кадров", etw.lost),
+                Vec::new(),
+            );
+        }
+        let status = match (self.etw_error, self.external.is_some()) {
+            (_, true) => "Waiting for PresentMon frames".into(),
+            (Some(5), false) => "ETW access denied".into(),
+            (Some(error), false) => format!("ETW unavailable ({error})"),
+            (None, false) => "Waiting for frames".into(),
+        };
+        (status, Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_console_allows_sdk_but_respects_manual_override() {
+        let mut c = Capture::new();
+        c.console_failed = true;
+        assert!(c.prefer_sdk(false));
+        assert!(!c.prefer_sdk(true));
+        c.service_attempted = true;
+        assert!(!c.prefer_sdk(false));
+    }
+    #[test]
+    fn fast_polling_is_bounded_and_stops_at_the_first_packet() {
+        assert_eq!(startup_wait(Duration::ZERO, false), 20);
+        assert_eq!(startup_wait(Duration::from_millis(50), true), 100);
+        assert_eq!(startup_wait(STARTUP_BURST, false), 100);
+    }
+    #[test]
+    fn switches_without_mixing_sources_or_processes() {
+        let mut c = Capture::new();
+        c.pid = 7;
+        c.tried_etw = true;
+        c.primary.push_back(8.0);
+        assert_eq!(c.poll(7), ("DXGI ETW".into(), vec![8.0]));
+        c.last_primary = Instant::now() - STALE;
+        let (tx, rx) = mpsc::sync_channel(4);
+        c.feed = Some(rx);
+        read_csv("Application,FrameTime\napp,16.5\napp,16.8\n".as_bytes(), tx);
+        assert_eq!(c.poll(7), ("PresentMon".into(), vec![16.5, 16.8]));
+        assert_eq!(c.fresh, vec![16.5, 16.8]);
+        c.next_retry = Instant::now() + STALE;
+        assert_eq!(c.poll(7).1, vec![16.5, 16.8]);
+        assert!(c.fresh.is_empty());
+        c.last_backup = Some(Instant::now() - STALE);
+        assert!(c.poll(7).1.is_empty());
+        c.last_primary = Instant::now();
+        c.primary = VecDeque::from([9.0]);
+        assert_eq!(c.poll(7), ("DXGI ETW".into(), vec![9.0]));
+        assert!(c.poll(0).1.is_empty());
+        assert!(c.primary.is_empty() && c.backup.is_empty() && c.feed.is_none());
+    }
+    #[test]
+    fn silent_sdk_releases_console_fallback() {
+        let mut c = Capture::new();
+        c.pid = 8;
+        c.tried_etw = true;
+        c.service_attempted = true;
+        c.service = Some(crate::service::Service::silent_for_test());
+        let (_tx, rx) = mpsc::sync_channel(1);
+        c.feed = Some(rx);
+        c.service_since = Instant::now() - STALE;
+        c.next_retry = Instant::now() + Duration::from_secs(30);
+        assert!(c.poll(8).1.is_empty());
+        assert!(c.service.is_none() && c.feed.is_none());
+        assert!(c.next_retry <= Instant::now());
+    }
+
+    #[test]
+    fn etw_decodes_kernel_and_dxgi_without_counting_tests_or_failed_presents() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let mut context = Context {
+            pid: Arc::new(AtomicU32::new(77)),
+            tx,
+            ids: Arc::new(std::array::from_fn(|_| AtomicU32::new(0))),
+            counts: Arc::new(std::array::from_fn(|_| AtomicU32::new(0))),
+        };
+        for width in [4usize, 8] {
+            let mut payload = [0u8; 48];
+            let mut event = EVENT_RECORD {
+                UserContext: std::ptr::addr_of_mut!(context).cast(),
+                UserData: payload.as_mut_ptr().cast(),
+                UserDataLength: 48,
+                ..Default::default()
+            };
+            let header = &mut event.EventHeader;
+            header.ProcessId = 77;
+            header.Flags = if width == 4 {
+                EVENT_HEADER_FLAG_32_BIT_HEADER as u16
+            } else {
+                0
+            };
+            header.ProviderId = KERNEL;
+            header.EventDescriptor.Id = 184;
+            header.EventDescriptor.Version = 1;
+            payload[4] = 9;
+            event.UserData = payload.as_mut_ptr().cast();
+            unsafe { on_event(&mut event) };
+            let present = rx.try_recv().unwrap();
+            assert!(present.kernel && present.chain == 9);
+            payload[16 + width] = 1;
+            event.UserData = payload.as_mut_ptr().cast();
+            unsafe { on_event(&mut event) };
+            event.EventHeader.ProviderId = DXGI;
+            event.EventHeader.EventDescriptor.Id = PRESENT_START;
+            payload.fill(0);
+            payload[0] = 8;
+            payload[width] = 1;
+            event.UserData = payload.as_mut_ptr().cast();
+            unsafe { on_event(&mut event) };
+            assert!(rx.try_recv().is_err());
+            payload[width] = 0;
+            event.UserData = payload.as_mut_ptr().cast();
+            unsafe { on_event(&mut event) };
+            let present = rx.try_recv().unwrap();
+            assert!(!present.kernel && present.chain == 8);
+            event.EventHeader.ProcessId = 999;
+            event.UserData = payload.as_mut_ptr().cast();
+            unsafe { on_event(&mut event) };
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn fallback_can_start_before_the_graph_expires() {
+        let mut c = Capture::new();
+        c.pid = 123;
+        c.tried_etw = true;
+        c.primary.push_back(9.);
+        c.last_primary = Instant::now() - WARMUP;
+        let (tx, rx) = mpsc::sync_channel(4);
+        c.feed = Some(rx);
+        assert_eq!(c.poll(123).1, vec![9.]);
+        assert!(c.fresh.is_empty());
+        tx.send((14., None)).unwrap();
+        assert_eq!(c.poll(123), ("PresentMon".into(), vec![14.]));
+        assert!(c.discontinuity);
+        assert_eq!(c.fresh, vec![14.]);
+    }
+    #[test]
+    fn history_is_bounded_and_ordered() {
+        let mut history = VecDeque::new();
+        for n in 0..200 {
+            push(&mut history, f64::from(n));
+        }
+        assert_eq!(history.len(), HISTORY);
+        assert_eq!(history.front(), Some(&50.0));
+        assert_eq!(history.back(), Some(&199.0));
+    }
+
+    #[test]
+    fn presentmon_261_console_header_and_windows_line_endings() {
+        let csv = concat!(
+            "Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msInPresentAPI,msBetweenPresents\r\n",
+            "sample.exe,1,0x00000001,DXGI,1,0,0,0.02218840000000,0.12630000000000,8.94980000000000\r\n",
+            "sample.exe,1,0x00000001,DXGI,1,0,0,0.03001580000000,0.16220000000000,7.82740000000000\r\n"
+        );
+        let (tx, rx) = mpsc::sync_channel(4);
+        read_csv(csv.as_bytes(), tx);
+        assert_eq!(
+            rx.try_iter().map(|v| v.0).collect::<Vec<_>>(),
+            vec![8.9498, 7.8274]
+        );
+    }
+    #[test]
+    fn presentmon_csv_legacy_and_current() {
+        for field in ["FrameTime", "MsBetweenPresents", "msBetweenPresents"] {
+            let csv = format!("Application,{field}\ngame.exe,8.3\ngame.exe,NaN\ngame.exe,0\n");
+            let (tx, rx) = mpsc::sync_channel(10);
+            read_csv(csv.as_bytes(), tx);
+            assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![(8.3, None)]);
+        }
+    }
+}
