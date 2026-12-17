@@ -167,21 +167,134 @@ fn report() -> Result<Report, ()> {
     } else {
         "обычный"
     };
-    summary.push_str(&format!("\r\nЗапуск — {mode}\r\nVRAM по PDH — {}\r\nРезидентная память WDDM (сегменты без апертуры) — {}\r\n",gib("vram_used_bytes"),gib("wddm_resident_non_aperture_bytes")));
+    let display_list: Vec<String> = data["system"]["displays"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|d| {
+                    let w = d["width"].as_i64()?;
+                    let h = d["height"].as_i64()?;
+                    let dpi = d["dpi"].as_u64()?;
+                    Some(format!("{w}×{h} @ {}%", (dpi * 100 + 48) / 96))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let monitors_text = if display_list.is_empty() {
+        "нет данных".into()
+    } else {
+        display_list.join(", ")
+    };
+    let checks = &data["checks"];
+    fn check_reason(code: &str) -> &str {
+        match code {
+            "needs_admin" => "нужны права администратора",
+            "pawnio_missing" => "драйвер PawnIO не установлен",
+            "cpu_unsupported" => "CPU не поддерживается",
+            "no_provider" => "компоненты PresentMon не найдены",
+            "transition_gap" => "пауза переключения > 500 мс",
+            "no_gpu_load" => "нет показаний загрузки GPU",
+            "no_gpu_telemetry" => "нет расширенной телеметрии GPU",
+            "sensor_out_of_range" => "показания вне допустимого диапазона",
+            "no_gpu" => "GPU не определён",
+            "ram_invalid" => "некорректные данные RAM",
+            "compositor_above_total" => "память DWM/CSRSS больше общего объёма VRAM",
+            "vram_pdh_wddm_diff" => "расхождение VRAM между PDH и WDDM > 20 %",
+            "no_vram_usage" => "нет данных об использовании VRAM",
+            "overlay_clip" => "оверлей или окно настроек не помещается",
+            "no_displays" => "мониторы не обнаружены",
+            "high_cpu" => "высокая нагрузка CPU (> 5 %)",
+            "high_ram" => "высокое потребление RAM (> 128 МиБ)",
+            "probe_failed" | "probe_start_failed" => "тест DirectX не завершён",
+            "no_frames" => "кадры не получены",
+            "short_sample" | "partial_capture" => "получена только часть интервала",
+            "fps_mismatch" => "расхождение FPS > 15 %",
+            "delivery_gap" => "пауза доставки > 500 мс",
+            other => other,
+        }
+    }
+    let badge = |status: &str| match status {
+        "pass" => "[OK]",
+        "skip" => "[ПРОПУСК]",
+        "warn" => "[ВНИМАНИЕ]",
+        "fail" => "[ОШИБКА]",
+        _ => "[?]",
+    };
+    summary.push_str(&format!(
+        "\r\nЗапуск — {mode}\r\nМониторы — {monitors_text}\r\nVRAM по PDH — {}\r\nРезидентная память WDDM (сегменты без апертуры) — {}\r\n\r\nАвтопроверка:\r\n",
+        gib("vram_used_bytes"),
+        gib("wddm_resident_non_aperture_bytes")
+    ));
+    for (key, label) in [
+        ("fps", "Кадры и FPS"),
+        ("switch", "Переключение ETW → PresentMon → ETW"),
+        ("gpu_sensors", "Датчики GPU"),
+        ("vram_memory", "Память RAM / VRAM"),
+        ("cpu_sensors", "Датчики CPU / PawnIO"),
+        ("displays", "Мониторы и DPI"),
+        ("overhead", "Нагрузка диагностики"),
+    ] {
+        let entry = &checks[key];
+        let st = entry["status"].as_str().unwrap_or("unknown");
+        let code = entry["code"].as_str().unwrap_or("");
+        if st == "pass" {
+            summary.push_str(&format!("{} {}\r\n", badge(st), label));
+        } else {
+            summary.push_str(&format!(
+                "{} {} ({})\r\n",
+                badge(st),
+                label,
+                check_reason(code)
+            ));
+        }
+    }
     let path = report_zip::save(
         &serde_json::to_string_pretty(&data).map_err(|_| ())?,
         &summary,
     )
     .map_err(|_| ())?;
+    let overall_text = match checks["overall"].as_str() {
+        Some("pass") => "пройдена",
+        Some("warn") => "есть предупреждения",
+        Some("fail") => "есть ошибки",
+        _ => "не выполнена",
+    };
+    let gpu_load = hw["gpu_load_peak"]
+        .as_f64()
+        .or_else(|| hw["gpu_load"].as_f64())
+        .map(|v| format!("{v:.0}%"))
+        .unwrap_or_else(|| "—".into());
+    let monitors_short = if display_list.is_empty() {
+        "нет данных".into()
+    } else if display_list.len() > 2 {
+        format!(
+            "{} ({}, …)",
+            display_list.len(),
+            display_list[..2].join(", ")
+        )
+    } else {
+        format!("{} ({})", display_list.len(), display_list.join(", "))
+    };
+    let switch_short = match f["switch_status"].as_str().unwrap_or_default() {
+        "confirmed" => "OK",
+        "no_provider" => "нет PresentMon",
+        "no_primary" => "нет ETW",
+        "no_backup_frames" if f["etw_resumed"] == true => "резерв пуст, ETW ок",
+        "no_backup_frames" => "резерв пуст",
+        "no_return" => "ETW не вернулся",
+        _ => "не проверено",
+    };
     let details = format!(
-        "FPS   {}    /    Контроль   {}    ·    {} мс\nETW → PresentMon → ETW    {}\nCPU   {}     {}    ·    PawnIO {}",
+        "Итог автопроверки: {}\nFPS {} / Контроль {} · Перекл.: {}\nGPU {} · CPU {} {} · PawnIO: {}\nМониторы: {}",
+        overall_text,
         number("fps"),
         number("probe_fps"),
-        number("mean_frame_ms"),
-        switch,
+        switch_short,
+        gpu_load,
         display("cpu_c", "°C"),
         display("cpu_w", "Вт"),
-        driver
+        driver,
+        monitors_short
     );
     Ok(Report {
         path,

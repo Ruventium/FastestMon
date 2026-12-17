@@ -9,10 +9,20 @@ use std::{
     ptr::null_mut,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::{
-    Foundation::FILETIME,
-    System::{ProcessStatus::*, Registry::*, Threading::*},
-    UI::WindowsAndMessaging::*,
+use windows_sys::{
+    Win32::{
+        Foundation::{FILETIME, LPARAM, RECT},
+        Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
+        System::{ProcessStatus::*, Registry::*, Threading::*},
+        UI::{
+            HiDpi::{
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForSystem,
+                MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
+            },
+            WindowsAndMessaging::*,
+        },
+    },
+    core::BOOL,
 };
 
 fn registry(path: &str, key: &str) -> Option<String> {
@@ -35,6 +45,74 @@ fn registry(path: &str, key: &str) -> Option<String> {
             .to_owned()
     })
 }
+fn fits_work_area(work_w: i32, work_h: i32, dpi: u32) -> bool {
+    if work_w <= 0 || work_h <= 0 || dpi == 0 {
+        return false;
+    }
+    let margin = 10.min(work_w.min(work_h).max(0) / 4);
+    [(240, 140), (300, 400), (312, 460), (976, 646)]
+        .into_iter()
+        .all(|(w, h)| {
+            let scale = (dpi as f64 / 96.0)
+                .min((work_w - 2 * margin) as f64 / w as f64)
+                .min((work_h - 2 * margin) as f64 / h as f64);
+            let sw = ((w as f64 * scale) as i32).max(1);
+            let sh = ((h as f64 * scale) as i32).max(1);
+            scale > 0.0 && sw <= work_w && sh <= work_h
+        })
+}
+fn displays() -> Vec<Value> {
+    unsafe extern "system" fn collect(
+        monitor: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+            let (mut dx, mut dy) = (0, 0);
+            if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } != 0
+                || dx == 0
+            {
+                dx = unsafe { GetDpiForSystem() };
+            }
+            let mw = info.rcMonitor.right - info.rcMonitor.left;
+            let mh = info.rcMonitor.bottom - info.rcMonitor.top;
+            let ww = info.rcWork.right - info.rcWork.left;
+            let wh = info.rcWork.bottom - info.rcWork.top;
+            let primary = info.dwFlags & MONITORINFOF_PRIMARY != 0;
+            let entries = unsafe { &mut *(data as *mut Vec<(i32, i32, Value)>) };
+            entries.push((
+                info.rcWork.left,
+                info.rcWork.top,
+                json!({
+                    "width": mw,
+                    "height": mh,
+                    "work_width": ww,
+                    "work_height": wh,
+                    "dpi": dx,
+                    "primary": primary,
+                    "overlay_fit": fits_work_area(ww, wh, dx),
+                }),
+            ));
+        }
+        1
+    }
+    let mut entries = Vec::<(i32, i32, Value)>::new();
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            std::ptr::null(),
+            Some(collect),
+            std::ptr::from_mut(&mut entries) as LPARAM,
+        );
+    }
+    entries.sort_by_key(|(left, top, _)| (*left, *top));
+    entries.into_iter().map(|(_, _, v)| v).collect()
+}
 fn system() -> Value {
     let nt = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     let mut drivers = vec![];
@@ -49,7 +127,8 @@ fn system() -> Value {
     json!({"windows_build":registry(nt,"CurrentBuildNumber"),"release":registry(nt,"DisplayVersion"),
  "cpu":registry(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0","ProcessorNameString"),
  "logical_processors":unsafe{GetActiveProcessorCount(0xffff)},"display_driver_entries":drivers,
- "monitors":unsafe{GetSystemMetrics(SM_CMONITORS)},"primary_px":unsafe{[GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN)]}})
+ "monitors":unsafe{GetSystemMetrics(SM_CMONITORS)},"primary_px":unsafe{[GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN)]},
+ "displays":displays()})
 }
 fn usage(seconds: f64) -> Value {
     unsafe {
@@ -228,7 +307,144 @@ fn switch_requires_both_sources_and_return() {
     assert_eq!(t.status(), "confirmed");
     assert_eq!(t.phase_counts, [3, 5, 4]);
 }
+pub fn evaluate(report: &Value) -> Value {
+    let item = |status: &str, code: &str| json!({"status": status, "code": code});
+    let in_range = |v: &Value, lo: f64, hi: f64| v.as_f64().is_none_or(|x| (lo..=hi).contains(&x));
+    let f = &report["frames"];
+    let hw = &report["hardware"];
+    let fps = if report["fps_status"] == "ok" {
+        item("pass", "ok")
+    } else {
+        item(
+            "fail",
+            report["fps_status"]
+                .as_str()
+                .or_else(|| report["status"].as_str())
+                .unwrap_or("unknown"),
+        )
+    };
+    let sw = f["switch_status"].as_str().unwrap_or("unknown");
+    let switch = match sw {
+        "confirmed" if f["transition_gap_ms"].as_u64().unwrap_or(0) <= 500 => {
+            item("pass", "confirmed")
+        }
+        "confirmed" => item("warn", "transition_gap"),
+        "no_provider" => item("skip", "no_provider"),
+        "no_primary" if f["etw_error"].as_u64() == Some(5) => item("skip", "needs_admin"),
+        _ => item("fail", sw),
+    };
+    let load = hw["gpu_load_peak"]
+        .as_f64()
+        .or_else(|| hw["gpu_load"].as_f64());
+    let gpu_sensors = if !in_range(&hw["gpu_c"], 0.0, 125.0)
+        || !in_range(&hw["vram_c"], 0.0, 125.0)
+        || !in_range(&hw["gpu_w"], 0.0, 1000.0)
+        || !in_range(&hw["gpu_mhz"], 1.0, 5000.0)
+        || !load.is_none_or(|x| (0.0..=100.0).contains(&x))
+    {
+        item("fail", "sensor_out_of_range")
+    } else if hw["gpu"].as_str().is_none_or(|s| s.trim().is_empty()) {
+        item("fail", "no_gpu")
+    } else if load.is_none() {
+        item("warn", "no_gpu_load")
+    } else if hw["source"].is_null() {
+        item("warn", "no_gpu_telemetry")
+    } else {
+        item("pass", "ok")
+    };
+    let ram_ok = hw["ram_bytes"].as_u64().is_some_and(|total| {
+        total > 0
+            && hw["ram_used_bytes"]
+                .as_u64()
+                .is_some_and(|used| used <= total)
+    });
+    let vram_memory = if !ram_ok {
+        item("fail", "ram_invalid")
+    } else if hw["desktop_compositors"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|r| r["above_adapter_total"] == true))
+    {
+        item("warn", "compositor_above_total")
+    } else if let (Some(pdh), Some(wddm)) = (
+        hw["vram_used_bytes"].as_u64(),
+        hw["wddm_resident_non_aperture_bytes"].as_u64(),
+    ) && pdh.max(wddm) > 0
+        && (pdh.abs_diff(wddm) as f64) / (pdh.max(wddm) as f64) > 0.20
+    {
+        item("warn", "vram_pdh_wddm_diff")
+    } else if hw["vram_used_bytes"].is_null() {
+        item("warn", "no_vram_usage")
+    } else {
+        item("pass", "ok")
+    };
+    let cpu_sensors = match hw["pawnio"].as_str() {
+        Some("ok") => {
+            if in_range(&hw["cpu_c"], 0.0, 125.0) && in_range(&hw["cpu_w"], 0.0, 1000.0) {
+                item("pass", "ok")
+            } else {
+                item("fail", "sensor_out_of_range")
+            }
+        }
+        Some("access_denied") => item("skip", "needs_admin"),
+        Some("missing") => item("skip", "pawnio_missing"),
+        Some("unsupported") => item("skip", "cpu_unsupported"),
+        Some(other) => item("warn", other),
+        None => item("warn", "unknown"),
+    };
+    let displays = match report["system"]["displays"].as_array() {
+        Some(list) if !list.is_empty() => {
+            if list.iter().all(|d| d["overlay_fit"] == true) {
+                item("pass", "ok")
+            } else {
+                item("fail", "overlay_clip")
+            }
+        }
+        _ => item("fail", "no_displays"),
+    };
+    let overhead = if report["worker"]["cpu_percent_machine"]
+        .as_f64()
+        .is_some_and(|c| c > 5.0)
+    {
+        item("warn", "high_cpu")
+    } else if report["worker"]["working_set_bytes"]
+        .as_u64()
+        .is_some_and(|b| b > 128 * 1024 * 1024)
+    {
+        item("warn", "high_ram")
+    } else {
+        item("pass", "ok")
+    };
+    let all = [
+        &fps,
+        &switch,
+        &gpu_sensors,
+        &vram_memory,
+        &cpu_sensors,
+        &displays,
+        &overhead,
+    ];
+    let overall = if all.iter().any(|c| c["status"] == "fail") {
+        "fail"
+    } else if all.iter().any(|c| c["status"] == "warn") {
+        "warn"
+    } else {
+        "pass"
+    };
+    json!({
+        "overall": overall,
+        "fps": fps,
+        "switch": switch,
+        "gpu_sensors": gpu_sensors,
+        "vram_memory": vram_memory,
+        "cpu_sensors": cpu_sensors,
+        "displays": displays,
+        "overhead": overhead,
+    })
+}
 pub fn run() -> Value {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
     let started = Instant::now();
     let mut report = json!({"system":system(),"status":"probe_start_failed"});
     // Sample each physical adapter once for tester reports, including the idle GPU.
@@ -244,15 +460,22 @@ pub fn run() -> Value {
         let mut sampler = Sampler::new().ok();
         let mut drivers = Drivers::default();
         let mut latest = Value::Null;
+        let mut peak_gpu_load: Option<f64> = None;
         loop {
             let snapshot = hardware(sampler.as_mut(), &mut drivers);
             if !snapshot.is_null() {
+                if let Some(load) = snapshot["gpu_load"].as_f64() {
+                    peak_gpu_load = Some(peak_gpu_load.map_or(load, |p| p.max(load)));
+                }
                 latest = snapshot;
             }
             if !matches!(
                 done.recv_timeout(Duration::from_secs(2)),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)
             ) {
+                if let Some(obj) = latest.as_object_mut() {
+                    obj.insert("gpu_load_peak".into(), json!(peak_gpu_load));
+                }
                 return latest;
             }
         }
@@ -347,6 +570,7 @@ pub fn run() -> Value {
         _ => result,
     });
     report["worker"] = usage(started.elapsed().as_secs_f64());
+    report["checks"] = evaluate(&report);
     report
 }
 #[test]
@@ -356,4 +580,85 @@ fn no_false_pass() {
     assert_eq!(verdict(Some(60.), Some(30.), 9., 0), "fps_mismatch");
     assert_eq!(verdict(Some(60.), Some(60.), 9., 501), "delivery_gap");
     assert_eq!(verdict(Some(60.), Some(60.), 9., 20), "ok");
+}
+#[test]
+fn work_area_fit_checks() {
+    assert!(fits_work_area(1920, 1040, 96));
+    assert!(fits_work_area(1280, 680, 192));
+    assert!(!fits_work_area(0, 1040, 96));
+    assert!(!fits_work_area(1920, 0, 96));
+    assert!(!fits_work_area(1920, 1040, 0));
+}
+#[test]
+fn evaluate_verdicts_cover_pass_skip_warn_fail() {
+    let base = || {
+        json!({
+            "fps_status": "ok",
+            "status": "ok",
+            "system": {"displays": [{"width": 1920, "height": 1080, "work_width": 1920, "work_height": 1040, "dpi": 96, "primary": true, "overlay_fit": true}]},
+            "frames": {"switch_status": "confirmed", "transition_gap_ms": 220, "etw_error": 0},
+            "hardware": {
+                "gpu": "Test GPU",
+                "source": "WDDM",
+                "gpu_load": 12.0,
+                "gpu_load_peak": 38.0,
+                "gpu_c": 52.0,
+                "gpu_mhz": 1800.0,
+                "vram_used_bytes": 2_000_000_000u64,
+                "wddm_resident_non_aperture_bytes": 2_000_000_000u64,
+                "desktop_compositors": [{"above_adapter_total": false}],
+                "ram_bytes": 16_000_000_000u64,
+                "ram_used_bytes": 8_000_000_000u64,
+                "pawnio": "ok",
+                "cpu_c": 61.0,
+                "cpu_w": 55.0
+            },
+            "worker": {"cpu_percent_machine": 0.4, "working_set_bytes": 20_000_000u64}
+        })
+    };
+    let pass_report = base();
+    let res = evaluate(&pass_report);
+    assert_eq!(res["overall"], "pass");
+
+    let mut admin_skip = base();
+    admin_skip["frames"]["switch_status"] = json!("no_primary");
+    admin_skip["frames"]["etw_error"] = json!(5);
+    admin_skip["hardware"]["pawnio"] = json!("access_denied");
+    let res = evaluate(&admin_skip);
+    assert_eq!(res["overall"], "pass");
+    assert_eq!(
+        res["switch"],
+        json!({"status": "skip", "code": "needs_admin"})
+    );
+    assert_eq!(
+        res["cpu_sensors"],
+        json!({"status": "skip", "code": "needs_admin"})
+    );
+
+    let mut bad_temp = base();
+    bad_temp["hardware"]["gpu_c"] = json!(250.0);
+    let res = evaluate(&bad_temp);
+    assert_eq!(res["overall"], "fail");
+    assert_eq!(
+        res["gpu_sensors"],
+        json!({"status": "fail", "code": "sensor_out_of_range"})
+    );
+
+    let mut vram_diff = base();
+    vram_diff["hardware"]["wddm_resident_non_aperture_bytes"] = json!(4_000_000_000u64);
+    let res = evaluate(&vram_diff);
+    assert_eq!(res["overall"], "warn");
+    assert_eq!(
+        res["vram_memory"],
+        json!({"status": "warn", "code": "vram_pdh_wddm_diff"})
+    );
+
+    let mut clip = base();
+    clip["system"]["displays"][0]["overlay_fit"] = json!(false);
+    let res = evaluate(&clip);
+    assert_eq!(res["overall"], "fail");
+    assert_eq!(
+        res["displays"],
+        json!({"status": "fail", "code": "overlay_clip"})
+    );
 }
