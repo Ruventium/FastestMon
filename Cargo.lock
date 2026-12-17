@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "fastestmon"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "csv",
  "serde",

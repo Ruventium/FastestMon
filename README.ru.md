@@ -2,31 +2,29 @@
 
 # FastestMon
 
-[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) · **0.16.0 · тестовая сборка · Windows x64** · [MIT](LICENSE)
+[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?include_prereleases&label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v0.17.0) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
 
-Игровой оверлей на Rust. Показывает FPS, время кадра, AVG и Low, загрузку и датчики CPU и GPU, расход RAM и VRAM по процессам. Поддерживает три профиля, привязку профиля к приложению, переназначение горячих клавиш, выбор темы, русский/английский интерфейс и сравнение CSV (`--compare`).
+Лёгкий игровой оверлей производительности для Windows x64 на Rust без инжекта DLL в процесс игры. Показывает FPS, время кадра, скользящие 1% и 0,1% Low, живой график кадра, датчики CPU и GPU, расход RAM и VRAM по процессам (с отделением `DWM` / `CSRSS`), три профиля макетов, привязку к приложениям, русский/английский интерфейс, 4 темы, переназначение горячих клавиш, тематическое меню трея и сравнение CSV (`--compare`).
 
-В ветке 0.16.0 `FastestMon-Diagnostics.exe` дополнительно к автопроверкам `0.15.0` (FPS, `ETW → PresentMon → ETW`, мониторы/DPI, `RAM/VRAM/DWM`, `CPU/PawnIO`, RDP и `IGCL/NVML`) выполняет 4-секундную фазу нагрузки GPU+CPU (`load_test`) для проверки отклика частот, температуры, мощности и вентиляторов. Работа базовых датчиков и захвата подтверждена на Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` / `Ryzen 5 7500F`) и NVIDIA (`RTX 3060`). [Замеры по версиям](RESULTS.md).
+Встроенная диагностика (`FastestMon-Diagnostics.exe`) автоматически выполняет 12-секундный тест DirectX 11 и 4-секундную фазу нагрузки GPU+CPU (`--load`), проверяя переключение `ETW → PresentMon → ETW`, вместимость оверлея на всех мониторах с DPI, согласованность `RAM / VRAM / WDDM`, `PawnIO` и датчики GPU (`IGCL`, `NVML`, `WDDM / D3DKMT`). Работа подтверждена на Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700`, `Ryzen 5 7500F`) и NVIDIA (`RTX 3060`). [Замеры по версиям](RESULTS.md).
 
-## Скачать [0.16.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.16.0)
+## Скачать [0.17.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.17.0)
 
 | Задача | Файл |
 |---|---|
-| Установить для текущего пользователя | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/FastestMon-0.16.0-windows-x64-setup.exe) |
-| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/FastestMon-0.16.0-windows-x64-portable.zip) |
-| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/FastestMon-Diagnostics.exe) |
-| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/SHA256SUMS.txt) |
+| Установить для текущего пользователя | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v0.17.0/FastestMon-0.17.0-windows-x64-setup.exe) |
+| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v0.17.0/FastestMon-0.17.0-windows-x64-portable.zip) |
+| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v0.17.0/FastestMon-Diagnostics.exe) |
+| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v0.17.0/SHA256SUMS.txt) |
 
-Сборка без цифровой подписи. Рекомендуется оконный или безрамочный режим. Эксклюзивный полный экран может скрывать оверлей.
+> Сборка без цифровой подписи. Рекомендуется оконный или безрамочный режим. Эксклюзивный полный экран может скрывать оверлей.
 
 ## Быстрый старт
 
 1. Установите программу или распакуйте ZIP в доступную для записи папку. Запустите `FastestMon.exe` и откройте игру.
 2. Если панель не появилась, в трее выберите недавнее приложение и «Показывать в приложении».
-3. **F10** открывает настройки. **Alt+F7** применяет выбранный профиль в меню и переключает профили в игре. **Alt+F8** скрывает панель. В настройках можно переназначить горячие клавиши, выбрать тему и язык.
+3. **F10** открывает настройки, **Alt+F7** применяет или переключает профили, **Alt+F8** скрывает панель (все 6 сочетаний, тема и язык настраиваются в F10).
 4. Для отчёта нажмите «Диагностика», затем «Показать ZIP». Проверьте содержимое перед передачей. Автоматической отправки нет.
-
-Для FPS нужен доступ к событиям Windows через ETW или PresentMon. Для температуры и мощности CPU может понадобиться PawnIO. Начните с обычного запуска. Недоступные показания обозначаются прочерком.
 
 ## Документация
 

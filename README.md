@@ -2,38 +2,44 @@
 
 # FastestMon
 
-[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) · **0.16.0 · Pre-release · Windows x64** · [MIT](LICENSE)
+[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?include_prereleases&label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v0.17.0) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
 
-Lightweight native Windows x64 gaming performance overlay written in Rust with zero game DLL injection. Displays FPS, frame time, rolling 1% / 0.1% lows, live frame-time graph, CPU & GPU sensors, per-process RAM/VRAM usage (with compositor separation for DWM/CSRSS), three customizable layout profiles, per-app profile bindings, bilingual UI (English / Russian), customizable themes and hotkeys, and CSV recording comparison (`--compare`).
+Lightweight native Windows x64 gaming performance overlay written in Rust with zero game DLL injection.
 
-Built-in diagnostics (`FastestMon-Diagnostics.exe`) automatically run a 12-second DirectX 11 frame test plus a 4-second GPU+CPU load check (`--load`), verifying `ETW → PresentMon → ETW` switching, multi-monitor DPI fit, `RAM / VRAM / WDDM` consistency, `PawnIO`, and GPU telemetry (`IGCL`, `NVML`, `WDDM / D3DKMT`). Baseline frame capture and sensors have been verified on Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` / `Ryzen 5 7500F`), and NVIDIA (`RTX 3060`). [Measurements log](RESULTS.md).
+## Highlights
 
-## Download [0.16.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.16.0)
+- **Zero-injection capture:** DXGI / DxgKrnl ETW frame tracking with seamless PresentMon fallback, active swapchain selection across multi-window titles, and rolling 1% / 0.1% lows preserved across handoffs.
+- **Hardware telemetry:** Intel Arc (`IGCL`), NVIDIA (`NVML`), AMD Radeon & cross-vendor `WDDM / D3DKMT`, optional Intel/AMD `PawnIO` (`CPU Package / Tctl`, package power, Intel `THROT` bit), per-core `P/E/LPE` clocks, and DDR/MT/s rate.
+- **Process memory clarity:** per-process RAM (`Commit` / working set) and VRAM (`Shared` / `Dedicated`), separating desktop compositors (`DWM` / `CSRSS`) from game allocations.
+- **Configurable UI:** three independent layouts, active-game profile binding, English / Russian UI, 4 accessible themes with 5 accents, pixel-crisp DPI scaling (`100–200%`), 6 remappable shortcuts, and non-blocking themed tray menu.
+- **One-click diagnostics:** standalone `FastestMon-Diagnostics.exe` runs a 12s DirectX 11 frame test + 4s GPU/CPU load test (`--load`), checks multi-monitor DPI fit and sensor consistency, and exports a privacy-safe local ZIP.
+
+Verified across Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` Zen 2, `Ryzen 5 7500F` Zen 4), and NVIDIA (`RTX 3060`). [Measurements log](RESULTS.md).
+
+## Download [0.17.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.17.0)
 
 | Purpose | File |
 |---|---|
-| Per-user installer | [Installer](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/FastestMon-0.16.0-windows-x64-setup.exe) |
-| Run without installation | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/FastestMon-0.16.0-windows-x64-portable.zip) |
-| Single-file PC diagnostics | [Diagnostics](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/FastestMon-Diagnostics.exe) |
-| Verify downloads (`Get-FileHash`) | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/SHA256SUMS.txt) |
+| Per-user installer | [Installer](https://github.com/Ruventium/FastestMon/releases/download/v0.17.0/FastestMon-0.17.0-windows-x64-setup.exe) |
+| Run without installation | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v0.17.0/FastestMon-0.17.0-windows-x64-portable.zip) |
+| Single-file PC diagnostics | [Diagnostics](https://github.com/Ruventium/FastestMon/releases/download/v0.17.0/FastestMon-Diagnostics.exe) |
+| Verify downloads (`Get-FileHash`) | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v0.17.0/SHA256SUMS.txt) |
 
-Builds are currently unsigned. Windowed or borderless fullscreen is recommended; exclusive fullscreen may hide desktop overlays.
+> Builds are currently unsigned. Windowed or borderless fullscreen is recommended; exclusive fullscreen may hide desktop overlays.
 
 ## Quick Start
 
-1. Run the installer or extract the Portable ZIP into a writable folder. Launch `FastestMon.exe` and start a game.
+1. Run the installer or extract the Portable ZIP into a writable folder. Launch `FastestMon.exe` and open a game.
 2. If the overlay does not appear automatically, right-click the tray icon, pick the recent app, and enable showing in that app.
-3. Press **F10** to open Settings, **Alt+F7** to apply or cycle layout profiles, and **Alt+F8** to toggle visibility (customizable in Settings alongside themes and UI language).
-4. To collect a diagnostic ZIP, run Diagnostics (`FastestMon-Diagnostics.exe` or via Settings/Tray) and inspect `summary.txt` and `report.json` before sharing. No data is uploaded automatically.
-
-FPS capture uses Windows ETW events (recommended with admin rights or PresentMon fallback). CPU package temperature and power require optional PawnIO support; unavailable sensors always display `—` (`null`) rather than synthetic values.
+3. Press **F10** for Settings, **Alt+F7** to apply or cycle profiles, and **Alt+F8** to toggle visibility (all 6 shortcuts, themes, and language can be customized in Settings).
+4. To generate a diagnostic ZIP, run Diagnostics (`FastestMon-Diagnostics.exe` or from Settings/Tray) and inspect `summary.txt` and `report.json` before sharing. No telemetry is ever uploaded automatically.
 
 ## Documentation
 
-| Users (RU) | Developers (RU) |
+| Users | Developers |
 |---|---|
-| [Guide: settings, hotkeys, sensors & DWM](GUIDE.md) | [Development & build guide](DEVELOPMENT.md) |
-| [Tester instructions](TESTING.md) | [Roadmap to 1.0](ROADMAP.md) |
-| [Benchmarks & test results](RESULTS.md) | [Contributing](CONTRIBUTING.md) |
-| [Changelog](CHANGELOG.md) | [Third-party notices](THIRD-PARTY-NOTICES.txt) |
-| [Feature & verification matrix](FEATURE_MATRIX.md) | [Security policy](SECURITY.md) |
+| [Guide: settings, hotkeys, sensors & DWM (RU)](GUIDE.md) | [Development & build guide (RU)](DEVELOPMENT.md) |
+| [Tester instructions (RU)](TESTING.md) | [Roadmap to 1.0 (RU)](ROADMAP.md) |
+| [Benchmarks & test results (RU)](RESULTS.md) | [Contributing (RU)](CONTRIBUTING.md) |
+| [Changelog (RU)](CHANGELOG.md) | [Third-party notices](THIRD-PARTY-NOTICES.txt) |
+| [Feature & verification matrix (RU)](FEATURE_MATRIX.md) | [Security policy](SECURITY.md) |
