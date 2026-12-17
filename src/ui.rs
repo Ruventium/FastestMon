@@ -40,6 +40,11 @@ fn block_order_name(id: u8) -> &'static str {
     }
 }
 
+enum Graph {
+    Time(u32),
+    Utilization,
+}
+
 pub struct Canvas {
     dc: HDC,
     bitmap: HBITMAP,
@@ -124,7 +129,8 @@ impl Canvas {
     }
     fn rect(&self, x: i32, y: i32, w: i32, h: i32, color: u32) {
         unsafe {
-            let b = CreateSolidBrush(rgb(color));
+            let b = GetStockObject(DC_BRUSH);
+            SetDCBrushColor(self.dc, rgb(color));
             FillRect(
                 self.dc,
                 &RECT {
@@ -135,7 +141,6 @@ impl Canvas {
                 },
                 b,
             );
-            DeleteObject(b);
         }
     }
     fn text(&self, x: i32, y: i32, width: i32, s: &str, c: u32, style: usize) {
@@ -160,21 +165,35 @@ impl Canvas {
                     | DT_SINGLELINE
                     | DT_NOPREFIX
                     | DT_END_ELLIPSIS
-                    | if style >= 3 { DT_RIGHT } else { 0 },
+                    | match style / 3 {
+                        1 => DT_RIGHT,
+                        2 => DT_CENTER,
+                        _ => 0,
+                    },
             );
             SelectObject(self.dc, old);
         }
     }
-    fn pill(&self, x: i32, y: i32, w: i32, h: i32, r: i32, color: u32) {
-        unsafe {
-            let brush = CreateSolidBrush(rgb(color));
-            let old = SelectObject(self.dc, brush);
-            let pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
-            RoundRect(self.dc, x, y, x + w + 1, y + h + 1, r, r);
-            SelectObject(self.dc, pen);
-            SelectObject(self.dc, old);
-            DeleteObject(brush);
-        }
+    fn pill(&self, x: i32, y: i32, w: i32, h: i32, d: i32, color: u32) {
+        let rect = RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        crate::shape::rounded(self.dc, rect, d, color, if color == BG { BOX } else { BG });
+    }
+    fn switch(&self, x: i32, y: i32, on: bool, accent: u32) {
+        let track = if on { accent } else { 0x414b60 };
+        self.pill(x, y, 36, 20, 20, track);
+        let left = x + if on { 19 } else { 3 };
+        let thumb = RECT {
+            left,
+            top: y + 3,
+            right: left + 14,
+            bottom: y + 17,
+        };
+        crate::shape::rounded(self.dc, thumb, 14, if on { BG } else { INK }, track);
     }
     pub fn settings(
         &self,
@@ -185,20 +204,21 @@ impl Canvas {
         error: &str,
     ) -> (i32, i32) {
         self.system_font.set(c.system_font);
+        let accent = accent_color(c.accent);
         self.rect(0, 0, MENU.0, MENU.1, BG);
         self.text(20, 12, 144, "Настройки", INK, 2);
-        self.pill(164, 12, 144, 32, 9, if c.general { ACCENT } else { BOX });
+        self.pill(164, 12, 144, 32, 12, if c.general { accent } else { BOX });
         self.text(
-            176,
+            170,
             17,
-            120,
+            132,
             if c.general {
                 "‹ Профили"
             } else {
                 "Общие"
             },
-            if c.general { BG } else { ACCENT },
-            1,
+            if c.general { BG } else { accent },
+            7,
         );
         for (x, label) in [
             (
@@ -211,8 +231,8 @@ impl Canvas {
             ),
             (476, "Диагностика"),
         ] {
-            self.pill(x, 12, 144, 32, 9, BOX);
-            self.text(x + 12, 17, 126, label, ACCENT, 1);
+            self.pill(x, 12, 144, 32, 12, BOX);
+            self.text(x + 6, 17, 132, label, accent, 7);
         }
         if c.general {
             self.text(20, 65, 262, "Для всех профилей", INK, 1);
@@ -225,7 +245,7 @@ impl Canvas {
             } else {
                 "IBM Plex Sans   ›"
             };
-            self.text(404, 65, 200, face, ACCENT, 4);
+            self.text(404, 65, 200, face, accent, 4);
             let toggle = |on| {
                 if on {
                     "Включено"
@@ -266,7 +286,7 @@ impl Canvas {
                 self.pill(20, y, 600, 88, 12, BOX);
                 self.text(36, y + 14, 368, title, INK, 1);
                 self.pill(414, y + 8, 192, 34, 9, BG);
-                self.text(428, y + 14, 160, value, ACCENT, 1);
+                self.text(428, y + 14, 160, value, accent, 1);
                 self.text(36, y + 51, 568, note, DIM, 0);
             }
             let warn = if c.temp_warn_c == 0 {
@@ -274,7 +294,6 @@ impl Canvas {
             } else {
                 format!("Порог: ≥ {} °C", c.temp_warn_c)
             };
-            let accent = accent_color(c.accent);
             for (x, title, col) in [
                 (20, format!("Акцент: {}", accent_name(c.accent)), accent),
                 (223, warn, if c.temp_warn_c > 0 { WARN_COLOR } else { INK }),
@@ -284,9 +303,9 @@ impl Canvas {
                     INK,
                 ),
             ] {
-                self.pill(x, 494, 194, 32, 8, BOX);
+                self.pill(x, 494, 194, 32, 12, BOX);
                 self.text(x + 10, 499, 160, &title, col, 0);
-                self.text(x + 174, 499, 14, "›", ACCENT, 1);
+                self.text(x + 174, 499, 14, "›", accent, 1);
             }
             self.text(
                 20,
@@ -323,8 +342,8 @@ impl Canvas {
             for (i, name) in MODES.iter().enumerate() {
                 let x = 20 + i as i32 * 204;
                 let selected = c.current == i;
-                self.pill(x, 58, 192, 36, 10, if selected { ACCENT } else { BOX });
-                self.text(x + 14, 65, 164, name, if selected { BG } else { INK }, 1);
+                self.pill(x, 58, 192, 36, 14, if selected { accent } else { BOX });
+                self.text(x + 8, 65, 176, name, if selected { BG } else { INK }, 7);
             }
             let p = &c.layouts[c.current];
             if advanced {
@@ -332,22 +351,22 @@ impl Canvas {
                     let x = 20 + (i / 8) as i32 * 310;
                     let y = 110 + (i % 8) as i32 * 44;
                     self.text(x, y + 5, 184, label, INK, 0);
-                    self.pill(x + 184, y, 106, 32, 8, BOX);
+                    self.pill(x + 184, y, 106, 32, 12, BOX);
                     self.text(
                         x + 193,
                         y + 5,
                         84,
                         &value,
-                        if value == "Выкл" { DIM } else { ACCENT },
+                        if value == "Выкл" { DIM } else { accent },
                         0,
                     );
-                    self.text(x + 274, y + 5, 14, "›", ACCENT, 1);
+                    self.text(x + 274, y + 5, 14, "›", accent, 1);
                 }
             } else {
                 for (x, y, title, col) in [
-                    (20, 104, "КАДРЫ", ACCENT),
+                    (20, 104, "КАДРЫ", accent),
                     (20, 247, "ВИДЕОКАРТА", BLUE),
-                    (330, 104, "ПРОЦЕССОР", ACCENT),
+                    (330, 104, "ПРОЦЕССОР", accent),
                     (330, 303, "ПАМЯТЬ", LILAC),
                 ] {
                     self.text(x, y, 144, title, col, 1);
@@ -374,25 +393,10 @@ impl Canvas {
                             format!("{} с", p.graph_seconds)
                         };
                         self.pill(x + 150, y, 92, 22, 8, BOX);
-                        self.text(x + 158, y, 64, &value, ACCENT, 0);
-                        self.text(x + 224, y, 14, "›", ACCENT, 1);
+                        self.text(x + 158, y, 64, &value, accent, 0);
+                        self.text(x + 224, y, 14, "›", accent, 1);
                     }
-                    self.pill(
-                        x + 254,
-                        y + 3,
-                        34,
-                        16,
-                        16,
-                        if active { ACCENT } else { 0x394352 },
-                    );
-                    self.pill(
-                        x + if active { 274 } else { 256 },
-                        y + 5,
-                        12,
-                        12,
-                        12,
-                        if active { BG } else { INK },
-                    );
+                    self.switch(x + 253, y + 1, active, accent);
                 }
                 self.rect(20, 394, 600, 1, BOX);
                 let position = match (p.right, p.bottom) {
@@ -412,13 +416,13 @@ impl Canvas {
                 {
                     let x = 20 + i as i32 * 152;
                     self.text(x, 403, 144, name, DIM, 0);
-                    self.pill(x, 430, 144, 32, 8, BOX);
+                    self.pill(x, 430, 144, 32, 12, BOX);
                     if i < 3 {
-                        self.text(x + 12, 435, 18, "−", ACCENT, 1);
-                        self.text(x + 119, 435, 18, "+", ACCENT, 1);
-                        self.text(x + 53, 435, 58, value, INK, 1);
+                        self.text(x + 12, 435, 18, "−", accent, 1);
+                        self.text(x + 119, 435, 18, "+", accent, 1);
+                        self.text(x + 32, 435, 80, value, INK, 7);
                     } else {
-                        self.text(x + 10, 435, 123, value, INK, 1);
+                        self.text(x + 5, 435, 134, value, INK, 7);
                     }
                 }
             }
@@ -434,24 +438,24 @@ impl Canvas {
                     format!("Монитор: #{}", p.extra.monitor)
                 };
                 self.text(20, 468, 160, "Видеокарта", BLUE, 0);
-                self.pill(184, 463, 272, 32, 8, BOX);
+                self.pill(184, 463, 272, 32, 12, BOX);
                 self.text(196, 468, 238, gpu, INK, 0);
-                self.text(436, 468, 16, "›", ACCENT, 1);
-                self.pill(464, 463, 156, 32, 8, BOX);
+                self.text(436, 468, 16, "›", accent, 1);
+                self.pill(464, 463, 156, 32, 12, BOX);
                 self.text(
                     474,
                     468,
                     124,
                     &mon,
-                    if p.extra.monitor > 0 { ACCENT } else { INK },
+                    if p.extra.monitor > 0 { accent } else { INK },
                     0,
                 );
-                self.text(600, 468, 16, "›", ACCENT, 1);
+                self.text(600, 468, 16, "›", accent, 1);
                 self.text(20, 510, 160, "Источник GPU", BLUE, 0);
                 for (i, title) in ["Авто", "WDDM", "Intel IGCL", "NVML"].iter().enumerate() {
                     let x = 184 + 110 * i as i32;
                     let selected = p.extra.driver as usize == i;
-                    self.pill(x, 505, 106, 32, 8, if selected { ACCENT } else { BOX });
+                    self.pill(x, 505, 106, 32, 12, if selected { accent } else { BOX });
                     self.text(x + 12, 510, 94, title, if selected { BG } else { INK }, 0);
                 }
             }
@@ -482,7 +486,7 @@ impl Canvas {
                 }
             }
             if advanced {
-                self.pill(426, 548, 194, 32, 8, BOX);
+                self.pill(426, 548, 194, 32, 12, BOX);
                 self.text(
                     438,
                     553,
@@ -492,7 +496,7 @@ impl Canvas {
                     } else {
                         "Скорость RAM    Выкл"
                     },
-                    if p.extra.ram_speed { ACCENT } else { DIM },
+                    if p.extra.ram_speed { accent } else { DIM },
                     0,
                 );
             }
@@ -515,13 +519,13 @@ impl Canvas {
                         _ => "ошибка драйвера",
                     }
                 };
-                self.pill(20, 548, 394, 32, 8, BOX);
+                self.pill(20, 548, 394, 32, 12, BOX);
                 self.text(
                     32,
                     553,
                     370,
                     &format!("CPU   ·   PawnIO   ·   {status}"),
-                    if active && p.enabled[6] { ACCENT } else { DIM },
+                    if active && p.enabled[6] { accent } else { DIM },
                     0,
                 );
             } else {
@@ -541,8 +545,8 @@ impl Canvas {
         }
         for (i, label) in ["Выход", "Отмена", "Применить"].iter().enumerate() {
             let x = 20 + i as i32 * 204;
-            self.pill(x, 590, 192, 36, 10, if i == 2 { ACCENT } else { BOX });
-            self.text(x + 14, 597, 164, label, if i == 2 { BG } else { INK }, 1);
+            self.pill(x, 590, 192, 36, 14, if i == 2 { accent } else { BOX });
+            self.text(x + 8, 597, 176, label, if i == 2 { BG } else { INK }, 7);
         }
         self.preview(c);
         MENU
@@ -631,7 +635,11 @@ impl Canvas {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn graph(&self, x: i32, y: i32, w: i32, h: i32, values: &[f64], max: f64, c: u32) {
+    fn graph(&self, x: i32, y: i32, w: i32, h: i32, values: &[f64], max: f64, kind: Graph) {
+        let (c, trace) = match kind {
+            Graph::Time(color) => (color, true),
+            Graph::Utilization => (BLUE, false),
+        };
         self.rect(x, y, w, h, BOX);
         if values.is_empty() {
             return;
@@ -653,8 +661,7 @@ impl Canvas {
             let height = (bounds[1].y - bounds[0].y).max(1);
             let n = values.len() as i32;
             let brush = CreateSolidBrush(rgb(c));
-            let area = CreateSolidBrush(rgb(0x44375e));
-            let trace = c == ACCENT;
+            let area = CreateSolidBrush(rgb(crate::shape::mix(BOX, c, 12)));
             let mut previous = None;
             for (i, v) in values.iter().enumerate() {
                 if *v <= 0. {
@@ -1061,7 +1068,7 @@ impl Canvas {
             } else {
                 p.extra.graph_max as f64
             };
-            self.graph(12, y + 4, w - 24, height, frames, max, accent);
+            self.graph(12, y + 4, w - 24, height, frames, max, Graph::Time(accent));
             y += height + 10;
         }
         let order = match c.block_order {
@@ -1268,7 +1275,7 @@ impl Canvas {
                         y += 22;
                     }
                     if e[11] {
-                        self.graph(12, y + 3, w - 24, 24, &s.loads, 100., BLUE);
+                        self.graph(12, y + 3, w - 24, 24, &s.loads, 100., Graph::Utilization);
                         y += 32;
                         if p.extra.thread_labels && !s.loads.is_empty() {
                             let step = s.loads.len().div_ceil(((w - 24) / 34) as usize);
@@ -1734,7 +1741,15 @@ fn monitor_scale_reuses_buffer_and_maps_device_pixels() {
             x: logical.0,
             y: logical.1,
         };
-        panel.graph(10, 12, 300, 40, &[6.25, 16.67, 10.], 20., ACCENT);
+        panel.graph(
+            10,
+            12,
+            300,
+            40,
+            &[6.25, 16.67, 10.],
+            20.,
+            Graph::Time(ACCENT),
+        );
         assert_ne!(unsafe { LPtoDP(panel.dc, &mut end, 1) }, 0);
         assert_eq!((end.x, end.y), size);
         assert!(panel.extent.0 >= size.0 && panel.extent.1 >= size.1);
@@ -1880,36 +1895,86 @@ fn render_profiles() {
             )
         };
         assert!(w <= 1024 && h <= 1400 && h > 24);
-        if let Some(dir) = std::env::var_os("FASTESTMON_PREVIEW") {
-            let mut info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: 1024,
-                    biHeight: -1400,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    ..Default::default()
-                },
+        save_preview(&canvas, i, w, h);
+    }
+}
+
+#[cfg(test)]
+fn save_preview(canvas: &Canvas, i: usize, w: i32, h: i32) {
+    if let Some(dir) = std::env::var_os("FASTESTMON_PREVIEW") {
+        let (stride, rows) = canvas.extent;
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: stride,
+                biHeight: -rows,
+                biPlanes: 1,
+                biBitCount: 32,
                 ..Default::default()
-            };
-            let mut pixels = vec![0u8; 1024 * 1400 * 4];
-            unsafe {
-                SelectObject(canvas.dc, canvas.old);
-                let rows = GetDIBits(
-                    canvas.dc,
-                    canvas.bitmap,
-                    0,
-                    1400,
-                    pixels.as_mut_ptr().cast(),
-                    &mut info,
-                    DIB_RGB_COLORS,
-                );
-                SelectObject(canvas.dc, canvas.bitmap);
-                assert_eq!(rows, 1400);
-            }
-            let path = std::path::PathBuf::from(dir).join(format!("panel{i}-{w}-{h}.raw"));
-            std::fs::write(path, pixels).unwrap();
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![0u8; (stride * rows * 4) as usize];
+        unsafe {
+            SelectObject(canvas.dc, canvas.old);
+            let copied = GetDIBits(
+                canvas.dc,
+                canvas.bitmap,
+                0,
+                rows as u32,
+                pixels.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            SelectObject(canvas.dc, canvas.bitmap);
+            assert_eq!(copied, rows);
         }
+        let path = std::path::PathBuf::from(dir).join(format!("panel{i}-{w}-{h}.raw"));
+        let mut clipped = Vec::with_capacity((w * h * 4) as usize);
+        for row in pixels.chunks_exact(stride as usize * 4).take(h as usize) {
+            clipped.extend_from_slice(&row[..w as usize * 4]);
+        }
+        std::fs::write(path, clipped).unwrap();
+    }
+}
+
+#[test]
+fn switches_and_themed_frame_graph_at_display_dpi() {
+    let mut canvas = Canvas::new(null_mut()).unwrap();
+    let mut cfg = Config::default();
+    for (i, percent) in [100, 125, 150, 200].into_iter().enumerate() {
+        let scaled = |v| (v * percent + 50) / 100;
+        let (w, h) = (scaled(MENU.0), scaled(MENU.1));
+        canvas.prepare(MENU, (w, h)).unwrap();
+        for accent in 0..=4 {
+            cfg.accent = accent;
+            let color = accent_color(accent);
+            canvas.settings(&cfg, false, "ok", "Профиль Alt+F7    Вид Alt+F8    Меню F10    Выход Alt+F12    Запись CSV Alt+F11    Сброс статистики Alt+F5", "");
+            if accent == 0 {
+                save_preview(&canvas, 10 + i, w, h);
+            }
+            // Read the actual device bitmap, including the offset of the thumb.
+            unsafe {
+                assert_eq!(GetPixel(canvas.dc, 282, 141), rgb(color));
+                assert_eq!(GetPixel(canvas.dc, 299, 141), rgb(BG));
+                assert_eq!(GetPixel(canvas.dc, 282, 225), rgb(INK));
+                assert_eq!(GetPixel(canvas.dc, 299, 225), rgb(0x414b60));
+            }
+            canvas.graph(10, 10, 100, 40, &[10., 10.], 20., Graph::Time(color));
+            unsafe {
+                assert_eq!(
+                    GetPixel(canvas.dc, 30, 40),
+                    rgb(crate::shape::mix(BOX, color, 12))
+                );
+            }
+        }
+        cfg.accent = 0;
+        canvas.settings(&cfg, true, "ok", "", "");
+        save_preview(&canvas, 20 + i, w, h);
+        cfg.general = true;
+        canvas.settings(&cfg, false, "ok", "", "");
+        save_preview(&canvas, 30 + i, w, h);
+        cfg.general = false;
     }
 }
 

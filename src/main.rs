@@ -16,6 +16,7 @@ mod pawn;
 mod probe;
 mod report_zip;
 mod service;
+mod shape;
 mod startup;
 mod tray;
 mod ui;

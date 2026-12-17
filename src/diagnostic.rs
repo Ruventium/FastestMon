@@ -13,6 +13,7 @@ mod pawn;
 mod probe;
 mod report_zip;
 mod service;
+mod shape;
 mod wddm;
 fn main() {
     diagnostic_ui::dispatch(true);

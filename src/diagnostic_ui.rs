@@ -426,7 +426,7 @@ fn paint(h: HWND, state: &State) {
                 ("Ошибка сохранения", "Повторить")
             }
         };
-        fill(rect(0, 0, 540, 310), 0x201815);
+        fill(rect(0, 0, 540, 310), 0x1b1110);
         text(title, rect(28, 22, 516, 64), 26, 0xfbf6f6, DT_SINGLELINE);
         text(&body, rect(28, 74, 510, 189), 16, 0xded3d1, DT_WORDBREAK);
         text(
@@ -439,7 +439,7 @@ fn paint(h: HWND, state: &State) {
         let retry = matches!(state,State::Done(r) if r.retry_admin);
         if retry {
             let alt = rect(222, 230, 512, 280);
-            fill(alt, 0x393029);
+            crate::shape::rounded(dc, alt, px(16), 0x222437, 0x10111b);
             text(
                 "Повторить от администратора",
                 alt,
@@ -461,13 +461,16 @@ fn paint(h: HWND, state: &State) {
             );
         }
         let button = rect(28, 230, if retry { 210 } else { 512 }, 280);
-        fill(
+        crate::shape::rounded(
+            dc,
             button,
+            px(16),
             if matches!(state, State::Busy(..)) {
-                0x564134
+                0x59637a
             } else {
-                0xff9abb
+                0xbb9aff
             },
+            0x10111b,
         );
         text(
             label,
