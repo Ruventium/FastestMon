@@ -87,6 +87,7 @@ pub const DONE: usize = 100;
 pub const DIAGNOSE: usize = 115;
 pub const ADMIN: usize = 116;
 pub const RECORD: usize = 117;
+pub const UPDATE: usize = 118;
 pub const SETTINGS: usize = 101;
 pub const TOGGLE: usize = 102;
 pub const EXIT: usize = 103;
@@ -250,6 +251,11 @@ impl Menu<'_> {
             ),
             Row::divider(),
             Row::new(DIAGNOSE, tr("Diagnostics", "Диагностика"), '\u{e9d9}'),
+            Row::new(
+                UPDATE,
+                tr("Check for updates", "Проверить обновления"),
+                '\u{e895}',
+            ),
         ]);
         if !self.admin {
             rows.push(
@@ -330,10 +336,28 @@ impl Tray {
             tr("Open settings", "Открыть настройки")
         ));
         self.data.szTip.fill(0);
-        self.data.szTip[..tip.len()].copy_from_slice(&tip);
+        let n = tip.len().min(self.data.szTip.len() - 1);
+        self.data.szTip[..n].copy_from_slice(&tip[..n]);
+        self.data.uFlags = NIF_TIP | NIF_ICON | NIF_MESSAGE;
         unsafe {
             Shell_NotifyIconW(NIM_MODIFY, &self.data);
         }
+    }
+    pub fn notify(&mut self, title: &str, body: &str) {
+        let copy_wide = |dst: &mut [u16], text: &str| {
+            dst.fill(0);
+            let w = wide(text);
+            let n = w.len().min(dst.len() - 1);
+            dst[..n].copy_from_slice(&w[..n]);
+        };
+        copy_wide(&mut self.data.szInfoTitle, title);
+        copy_wide(&mut self.data.szInfo, body);
+        self.data.dwInfoFlags = NIIF_INFO;
+        self.data.uFlags = NIF_TIP | NIF_ICON | NIF_MESSAGE | NIF_INFO;
+        unsafe {
+            Shell_NotifyIconW(NIM_MODIFY, &self.data);
+        }
+        self.data.uFlags = NIF_TIP | NIF_ICON | NIF_MESSAGE;
     }
     pub fn open(&mut self, menu: Menu<'_>) -> io::Result<()> {
         if self.pending.is_some() {

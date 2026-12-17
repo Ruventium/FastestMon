@@ -11,10 +11,11 @@ AppId={{A37814B1-0CF2-4D28-A74C-B9BA4652C6C9}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
-DefaultDirName={localappdata}\Programs\FastestMon
+DefaultDirName={autopf}\FastestMon
 DefaultGroupName=FastestMon
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesInstallIn64BitMode=x64compatible
 ArchitecturesAllowed=x64compatible
 OutputDir={#SourceRoot}dist
@@ -48,20 +49,23 @@ english.PawnFailed=FastestMon is installed. PawnIO could not be installed. You c
 russian.PawnDownload=Проверка и загрузка подписанного установщика PawnIO…
 english.PawnDownload=Downloading and verifying the signed PawnIO installer…
 russian.StartupTask=Запускать FastestMon при входе в Windows
+russian.StartupAdminTask=Запускать FastestMon для всех пользователей с правами администратора (без окна UAC)
 russian.StartupGroup=Дополнительные параметры:
 english.StartupTask=Start FastestMon when I sign in to Windows
+english.StartupAdminTask=Start FastestMon for all users as administrator (no UAC prompt)
 english.StartupGroup=Additional options:
 
 [Messages]
 russian.WelcomeLabel1=Добро пожаловать в FastestMon
-russian.WelcomeLabel2=Следите за FPS, временем кадра и памятью процессов в игре.%n%nПосле установки нажмите F10 для настройки оверлея. Alt + F7 переключает профили.%n%nПриложение установится для текущего пользователя.
+russian.WelcomeLabel2=Следите за FPS, временем кадра и памятью процессов в игре.%n%nПосле установки нажмите F10 для настройки оверлея. Alt + F7 переключает профили.
 english.WelcomeLabel1=Welcome to FastestMon
-english.WelcomeLabel2=Monitor FPS, frame times and per-process memory in game.%n%nUse F10 for settings and Alt + F7 to switch profiles.%n%nSetup installs FastestMon for the current user.
+english.WelcomeLabel2=Monitor FPS, frame times and per-process memory in game.%n%nUse F10 for settings and Alt + F7 to switch profiles.
 
 [Tasks]
 Name: "pawnio"; Description: "{cm:PawnTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked dontinheritcheck; Check: OfferPawnIO
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "startup"; Description: "{cm:StartupTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked
+Name: "startup"; Description: "{cm:StartupTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked; Check: not IsAdminInstallMode
+Name: "startup_admin"; Description: "{cm:StartupAdminTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked; Check: IsAdminInstallMode
 
 [Files]
 Source: "{#SourceRoot}target\release\FastestMon.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -87,7 +91,58 @@ Name: "{userstartup}\FastestMon"; Filename: "{app}\FastestMon.exe"; Tasks: start
 [Run]
 Filename: "{app}\FastestMon.exe"; Description: "{cm:LaunchProgram,FastestMon}"; Flags: postinstall nowait skipifsilent
 
+[UninstallRun]
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""FastestMon"" /F"; Flags: runhidden; RunOnceId: "RemoveFastestMonTask"; Check: IsAdminInstallMode
+
 [Code]
+function XmlEscape(const Value: String): String;
+begin
+  Result := Value;
+  StringChangeEx(Result, '&', '&amp;', True);
+  StringChangeEx(Result, '<', '&lt;', True);
+  StringChangeEx(Result, '>', '&gt;', True);
+end;
+
+procedure RegisterElevatedStartupTask;
+var
+  Code: Integer;
+  XmlPath, ExePath: String;
+  Lines: TArrayOfString;
+begin
+  if not IsAdminInstallMode or not WizardIsTaskSelected('startup_admin') then Exit;
+  ExePath := XmlEscape(ExpandConstant('{app}\FastestMon.exe'));
+  XmlPath := ExpandConstant('{tmp}\FastestMon-task.xml');
+  SetArrayLength(Lines, 21);
+  Lines[0]  := '<?xml version="1.0" encoding="UTF-8"?>';
+  Lines[1]  := '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">';
+  Lines[2]  := '  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>';
+  Lines[3]  := '  <Principals><Principal id="Author">';
+  Lines[4]  := '    <GroupId>S-1-5-32-545</GroupId>';
+  Lines[5]  := '    <RunLevel>HighestAvailable</RunLevel>';
+  Lines[6]  := '  </Principal></Principals>';
+  Lines[7]  := '  <Settings>';
+  Lines[8]  := '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>';
+  Lines[9]  := '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>';
+  Lines[10] := '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>';
+  Lines[11] := '    <AllowHardTerminate>false</AllowHardTerminate>';
+  Lines[12] := '    <StartWhenAvailable>true</StartWhenAvailable>';
+  Lines[13] := '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>';
+  Lines[14] := '    <AllowStartOnDemand>true</AllowStartOnDemand>';
+  Lines[15] := '    <Enabled>true</Enabled>';
+  Lines[16] := '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>';
+  Lines[17] := '  </Settings>';
+  Lines[18] := '  <Actions Context="Author"><Exec>';
+  Lines[19] := '    <Command>"' + ExePath + '"</Command>';
+  Lines[20] := '  </Exec></Actions></Task>';
+  if SaveStringsToUTF8File(XmlPath, Lines, False) then
+  begin
+    Exec(ExpandConstant('{sys}\schtasks.exe'),
+      '/Create /TN "FastestMon" /XML "' + XmlPath + '" /F',
+      '', SW_HIDE, ewWaitUntilTerminated, Code);
+    DeleteFile(XmlPath);
+  end;
+end;
+
 // Keep the system driver independent from the per-user monitor. Never install
 // it in silent mode or inherit consent from an earlier installation.
 function OfferPawnIO: Boolean;
@@ -102,7 +157,9 @@ var
   Code: Integer;
   Exe: String;
 begin
-  if (CurStep <> ssPostInstall) or WizardSilent then Exit;
+  if CurStep <> ssPostInstall then Exit;
+  RegisterElevatedStartupTask;
+  if WizardSilent then Exit;
   if not WizardIsTaskSelected('pawnio') or not OfferPawnIO then Exit;
   try
     WizardForm.StatusLabel.Caption := CustomMessage('PawnDownload');

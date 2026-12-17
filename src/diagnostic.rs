@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod amd;
 mod chains;
 mod checks;
 mod console;
