@@ -1,5 +1,10 @@
 # Журнал измерений
 
+## 1.1.1 candidate · 2026-12-18 · Arc B580
+
+DX11 probe, Windows x64. Elevated DXGI ETW → PresentMon → DXGI ETW confirmed. Measured 115.80 FPS against 115.83 reference, maximum transition gap 324 ms, normal gap 151 ms. Compositor accounting warning remains. Standard user SDK only, 116.86 vs 116.88 FPS, maximum gap 1057 ms and p95 event age 1129 ms. Delivery check failed. Probe budget 11.08 GiB for 11.83 GiB dedicated capacity. No DX12 game capture in this run. Intel driver limit read passed, writes untested.
+
+
 Результаты относятся к указанным сборкам и стендам. Синтетический тест не доказывает совместимость с игрой. [Методика](DEVELOPMENT.md) · [План проверок](ROADMAP.md)
 
 ## Проверка поставки 0.11.0 · 17 декабря 2026

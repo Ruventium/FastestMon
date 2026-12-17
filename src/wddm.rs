@@ -95,6 +95,79 @@ pub fn sample(key: &str) -> Option<Sensors> {
     }
     Some(convert(data, node))
 }
+/// Process counters are a different scope from adapter usage. In particular
+/// the local budget is assigned to this process, not free space on the card.
+#[derive(Debug, Default, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct ProcessMemory {
+    pub local_bytes: Option<u64>,
+    pub budget_bytes: Option<u64>,
+    pub nonlocal_bytes: Option<u64>,
+    /// Cumulative counter for this process and adapter. Do not sum samples.
+    pub evicted_bytes: Option<u64>,
+}
+
+pub fn process_memory(key: &str, pid: u32) -> Option<ProcessMemory> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if pid == 0 {
+        return None;
+    }
+    let (luid, index) = parse(key)?;
+    let handle = [PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION]
+        .into_iter()
+        .find_map(|access| {
+            let h = unsafe { OpenProcess(access, 0, pid) };
+            (!h.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(h) })
+        })?;
+    let adapter = Adapter::open(luid)?;
+    let query = |group| {
+        let mut info = D3DKMT_QUERYVIDEOMEMORYINFO {
+            hProcess: handle.as_raw_handle(),
+            hAdapter: adapter.0,
+            MemorySegmentGroup: group,
+            PhysicalAdapterIndex: index,
+            ..Default::default()
+        };
+        (unsafe { D3DKMTQueryVideoMemoryInfo(&raw mut info) } == 0).then_some(info)
+    };
+    let local = query(D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL);
+    let nonlocal = query(D3DKMT_MEMORY_SEGMENT_GROUP_NON_LOCAL);
+    let mut stats = D3DKMT_QUERYSTATISTICS {
+        Type: D3DKMT_QUERYSTATISTICS_PROCESS_ADAPTER,
+        AdapterLuid: luid,
+        hProcess: handle.as_raw_handle(),
+        ..Default::default()
+    };
+    // The legacy process-adapter counter has no physical index parameter.
+    let evicted_bytes = if index == 0 && unsafe { D3DKMTQueryStatistics(&raw mut stats) } == 0 {
+        Some(unsafe {
+            stats
+                .QueryResult
+                .ProcessAdapterInformation
+                .CommitmentData
+                .TotalBytesEvictedFromProcess
+        })
+    } else {
+        None
+    };
+    if local.is_none() && nonlocal.is_none() && evicted_bytes.is_none() {
+        return None;
+    }
+    Some(ProcessMemory {
+        local_bytes: local.map(|v| v.CurrentUsage),
+        budget_bytes: local.map(|v| v.Budget).filter(|v| *v > 0),
+        nonlocal_bytes: nonlocal.map(|v| v.CurrentUsage),
+        evicted_bytes,
+    })
+}
+#[test]
+fn invalid_targets_never_fall_back_to_the_monitor_process() {
+    assert!(process_memory("luid_0x00000000_0x00000001_phys_0", 0).is_none());
+    assert!(process_memory("bad", std::process::id()).is_none());
+}
+
 /// Cross-check PDH with resident bytes in non-aperture segments of this LUID.
 /// This diagnostic is adapter-wide, never a per-process ownership estimate.
 pub fn resident_segments(key: &str) -> Option<u64> {

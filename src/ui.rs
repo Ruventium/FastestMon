@@ -524,14 +524,20 @@ impl Canvas {
                     self.text(
                         x,
                         y,
-                        if id == 0 || id == 2 { 145 } else { 244 },
+                        if matches!(id, 0 | 2 | 4) { 145 } else { 244 },
                         name,
                         if active { colors.ink } else { colors.muted },
                         0,
                     );
-                    if id == 0 || id == 2 {
+                    if matches!(id, 0 | 2 | 4) {
                         let value = if id == 0 {
                             crate::local_format!("{} ms", "{} мс", p.readout_ms)
+                        } else if id == 4 {
+                            if p.extra.gpu_memory_breakdown.unwrap_or(c.current != 1) {
+                                crate::locale::tr("+ RAM", "+ ОЗУ").to_owned()
+                            } else {
+                                "VRAM".to_owned()
+                            }
                         } else {
                             crate::local_format!("{} s", "{} с", p.graph_seconds)
                         };
@@ -2055,7 +2061,15 @@ impl Canvas {
                 (0, fps),
                 (1, ms),
                 (3, format!("GPU  {gpu}")),
-                (4, format!("VRAM  {video}")),
+                (
+                    4,
+                    if p.extra.gpu_memory_breakdown.unwrap_or(false) {
+                        let (shared, total) = gpu_memory_labels(s);
+                        format!("VRAM  {video}    {shared}    {total}")
+                    } else {
+                        format!("VRAM  {video}")
+                    },
+                ),
                 (6, format!("CPU  {cpu}")),
                 (12, format!("RAM  {ram}")),
             ] {
@@ -2103,7 +2117,18 @@ impl Canvas {
         }
         if e[0] || e[1] || e[2] {
             if e[0] {
-                self.text(12, y, 150, &fps, colors.ink, 2);
+                self.text(
+                    12,
+                    y,
+                    150,
+                    &fps,
+                    if !full && view.waiting_ms > 0 {
+                        colors.warning
+                    } else {
+                        colors.ink
+                    },
+                    2,
+                );
             }
             if e[1] {
                 self.text(w - 140, y + 5, 128, &ms, colors.memory, 4);
@@ -2133,36 +2158,71 @@ impl Canvas {
             } else {
                 status.to_owned()
             };
-            if view.waiting_ms > 0 {
-                self.text(12, y, w - 170, &status_line, colors.muted, 0);
-                self.text(
-                    w - 170,
-                    y,
-                    158,
-                    &crate::local_format!("No data for {} ms", "Нет пакета {} мс", view.waiting_ms),
-                    colors.warning,
-                    3,
-                );
-                y += 22;
-            } else if full || view.mean.is_none() || !e[0] || !e[1] {
-                self.text(12, y, w - 24, &status_line, colors.muted, 0);
+            let short = match source {
+                "DXGI ETW" => "ETW",
+                "DxgKrnl ETW" => "KMT",
+                "PresentMon SDK" => "PM SDK",
+                "PresentMon" => "PM",
+                _ => "",
+            };
+            let badge = if !api.is_empty() && !short.is_empty() {
+                format!("{api} · {short}")
+            } else if !api.is_empty() {
+                api.to_owned()
+            } else {
+                short.to_owned()
+            };
+            if full || view.mean.is_none() || !e[0] || !e[1] {
+                if view.waiting_ms > 0 {
+                    self.text(
+                        12,
+                        y,
+                        w - 170,
+                        if !badge.is_empty() {
+                            &badge
+                        } else {
+                            &status_line
+                        },
+                        colors.muted,
+                        0,
+                    );
+                    self.text(
+                        w - 170,
+                        y,
+                        158,
+                        &crate::local_format!(
+                            "No data for {} ms",
+                            "Нет пакета {} мс",
+                            view.waiting_ms
+                        ),
+                        colors.warning,
+                        3,
+                    );
+                } else {
+                    self.text(12, y, w - 24, &status_line, colors.muted, 0);
+                }
                 y += 22;
             } else {
-                let short = match source {
-                    "DXGI ETW" => "ETW",
-                    "DxgKrnl ETW" => "KMT",
-                    "PresentMon SDK" => "PM SDK",
-                    "PresentMon" => "PM",
-                    _ => "",
-                };
-                let badge = if !api.is_empty() && !short.is_empty() {
-                    format!("{api} · {short}")
-                } else if !api.is_empty() {
-                    api.to_owned()
-                } else {
-                    short.to_owned()
-                };
-                self.text(122, y - 27, w - 216, &badge, colors.muted, 0);
+                self.text(
+                    122,
+                    y - 27,
+                    w - 216,
+                    &if view.waiting_ms > 0 {
+                        crate::local_format!(
+                            "Wait {:.1}s",
+                            "Пауза {:.1}с",
+                            view.waiting_ms as f64 / 1000.
+                        )
+                    } else {
+                        badge
+                    },
+                    if view.waiting_ms > 0 {
+                        colors.warning
+                    } else {
+                        colors.muted
+                    },
+                    0,
+                );
             }
         }
         y = extras(y);
@@ -2601,6 +2661,43 @@ impl Canvas {
                         y += 23;
                         meter(s.video, s.capacity, y, colors.gpu);
                         y += 2;
+                        if p.extra.gpu_memory_breakdown.unwrap_or(true) {
+                            let (shared, total) = gpu_memory_labels(s);
+                            self.text(12, y, w / 2 - 12, &shared, colors.muted, 0);
+                            self.text(w / 2, y, w / 2 - 12, &total, colors.gpu, 3);
+                            y += 20;
+                            let game = s.game_memory;
+                            let over = game
+                                .local_bytes
+                                .zip(game.budget_bytes)
+                                .is_some_and(|(used, limit)| used > limit);
+                            let usage = match (game.local_bytes, game.budget_bytes) {
+                                (Some(used), Some(limit)) => crate::local_format!(
+                                    "{:.2} / {:.2} GiB",
+                                    "{:.2} / {:.2} ГиБ",
+                                    used as f64 / 1073741824.,
+                                    limit as f64 / 1073741824.
+                                ),
+                                _ => "—".to_owned(),
+                            };
+                            self.text(
+                                12,
+                                y,
+                                115,
+                                crate::locale::tr("App / budget", "Игра / бюджет"),
+                                colors.muted,
+                                0,
+                            );
+                            self.text(
+                                128,
+                                y,
+                                w - 140,
+                                &usage,
+                                if over { colors.warning } else { colors.ink },
+                                3,
+                            );
+                            y += 22;
+                        }
                     }
                     y = table(true, y);
                     if y > before {
@@ -2826,6 +2923,26 @@ impl Drop for Canvas {
             DeleteDC(self.dc);
         }
     }
+}
+// Compare like units. The combined value can legitimately exceed the
+// dedicated capacity; only dedicated usage belongs on the VRAM meter.
+fn gpu_memory_labels(s: &Snapshot) -> (String, String) {
+    let amount = |bytes: Option<u64>| {
+        bytes.map_or_else(
+            || "—".into(),
+            |n| {
+                if n > 0 && n < 1073741824 {
+                    size(n)
+                } else {
+                    crate::local_format!("{:.1} GiB", "{:.1} ГиБ", n as f64 / 1073741824.)
+                }
+            },
+        )
+    };
+    (
+        crate::local_format!("Shared {}", "Из ОЗУ {}", amount(s.gpu_shared)),
+        crate::local_format!("Total {}", "Всего {}", amount(s.gpu_memory_total())),
+    )
 }
 fn size(b: u64) -> String {
     if b >= 1 << 30 {
@@ -3338,6 +3455,10 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
             2 if (170..262).contains(&x) => {
                 p.graph_seconds = next_value(&GRAPH_SECONDS, p.graph_seconds)
             }
+            4 if (170..262).contains(&x) => {
+                p.extra.gpu_memory_breakdown =
+                    Some(!p.extra.gpu_memory_breakdown.unwrap_or(c.current != 1));
+            }
             14 => p.lows = !p.lows,
             15 => p.sensors = !p.sensors,
             _ => p.enabled[id] = !p.enabled[id],
@@ -3489,6 +3610,12 @@ fn example_data() -> Snapshot {
         cpu: Some(27.),
         gpu_busy: Some(93.),
         video: Some(3 << 30),
+        gpu_shared: Some(512 << 20),
+        game_memory: crate::wddm::ProcessMemory {
+            local_bytes: Some(2 << 30),
+            budget_bytes: Some(10 << 30),
+            ..Default::default()
+        },
         capacity: Some(12 << 30),
         used: 16 << 30,
         total: 64 << 30,
@@ -4069,4 +4196,50 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
     benchmarks_click(&mut state, 70, 26);
     assert!(!state.active);
     crate::locale::Language::Auto.activate();
+}
+
+#[test]
+fn overlay_waiting_warning_keeps_stable_height() {
+    let canvas = Canvas::new(null_mut()).unwrap();
+    let mut cfg = Config::default();
+    let snap = Snapshot::default();
+    let mut view_ok = crate::frame_view::FrameView::new();
+    view_ok.mean = Some(4.37);
+    let mut view_wait = view_ok.clone();
+    view_wait.waiting_ms = 1000;
+    for current in [0, 1, 2] {
+        cfg.current = current;
+        let ok = canvas.overlay_with_api(&cfg, &snap, 1, ("DX12", "PresentMon SDK"), &view_ok, "");
+        let wait =
+            canvas.overlay_with_api(&cfg, &snap, 1, ("DX12", "PresentMon SDK"), &view_wait, "");
+        assert_eq!(wait, ok);
+        assert!(ok.1 > 0);
+    }
+}
+
+#[test]
+fn gpu_breakdown_rounds_after_addition_and_has_a_separate_switch() {
+    let mut cfg = Config::default();
+    let data = Snapshot {
+        video: Some(12348030976),
+        gpu_shared: Some(1717986918),
+        ..Snapshot::default()
+    };
+    crate::locale::Language::English.activate();
+    assert_eq!(
+        gpu_memory_labels(&data),
+        ("Shared 1.6 GiB".into(), "Total 13.1 GiB".into())
+    );
+    let original = cfg.clone();
+    click(&mut cfg, 205, 309);
+    assert_eq!(cfg.layouts[0].extra.gpu_memory_breakdown, Some(false));
+    assert_eq!(cfg.layouts[0].enabled, original.layouts[0].enabled);
+    assert_eq!(cfg.layouts[1..], original.layouts[1..]);
+    assert_eq!(cfg.layouts[0].extra.shared, None);
+    let saved: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(cfg, saved);
+    assert_eq!(
+        gpu_memory_labels(&Snapshot::default()),
+        ("Shared —".into(), "Total —".into())
+    );
 }

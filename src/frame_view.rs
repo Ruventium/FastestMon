@@ -2,6 +2,8 @@
 use crate::config::{Layout, default_graph, default_readout};
 
 pub const COLUMNS: usize = 150;
+// Brief 500-900 ms PresentMon/ETW batch flushes are normal on smooth streams; keep benchmark::LATE_MS (500 ms) for CSV/diagnostic gap reporting.
+pub const WAIT_WARN_MS: u128 = 1000;
 
 #[derive(Clone, PartialEq)]
 pub struct FrameView {
@@ -70,7 +72,7 @@ impl FrameView {
         // warning separately so an idle stream cannot redraw on every tick.
         self.waiting_ms = if self.mean.is_some() && fresh.is_empty() {
             let gap = at.saturating_sub(self.last_data).min(60000) as u16;
-            if u128::from(gap) >= crate::benchmark::LATE_MS {
+            if u128::from(gap) >= WAIT_WARN_MS {
                 gap / 250 * 250
             } else {
                 0
@@ -138,20 +140,20 @@ mod tests {
         let mut view = FrameView::new();
         let mut layout = Config::default().layouts[0].clone();
         layout.graph_seconds = 6;
-        layout.readout_ms = 1000;
+        layout.readout_ms = 1500;
         view.configure(&layout);
         view.update(7, 0, &[5.; 40], &[5.; 40], true);
         assert_eq!(view.bars.iter().filter(|v| **v > 0.).count(), 5);
         let bars = view.bars;
-        view.update(7, 499, &[5.], &[], false);
+        view.update(7, 999, &[5.], &[], false);
         assert_eq!(view.waiting_ms, 0);
-        view.update(7, 897, &[5.], &[], false);
-        assert_eq!(view.waiting_ms, 750);
+        view.update(7, 1297, &[5.], &[], false);
+        assert_eq!(view.waiting_ms, 1250);
         assert_eq!(bars, view.bars);
-        view.update(7, 900, &[10.], &[10.; 90], false);
+        view.update(7, 1300, &[10.], &[10.; 90], false);
         assert_eq!(view.waiting_ms, 0);
         assert_eq!(view.mean, Some(5.));
-        view.update(7, 1001, &[10.], &[10.; 10], false);
+        view.update(7, 1501, &[10.], &[10.; 10], false);
         assert_eq!(view.mean, Some(10.));
         view.update(8, 2000, &[], &[], true);
         assert_eq!(view.waiting_ms, 0);

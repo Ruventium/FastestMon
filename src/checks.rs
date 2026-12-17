@@ -158,6 +158,7 @@ fn usage(seconds: f64) -> Value {
 // second GPU growing its allocations must not change the device mid-test.
 #[derive(Default)]
 struct Target {
+    probe_pid: u32,
     name: String,
     key: Option<String>,
 }
@@ -171,6 +172,11 @@ fn hardware(sampler: Option<&mut Sampler>, drivers: &mut Drivers, target: &mut T
     } else if target.key.is_some() && s.adapter_key != target.key {
         return Value::Null;
     }
+    if target.probe_pid != 0
+        && let Some(key) = target.key.as_deref()
+    {
+        s.game_memory = crate::wddm::process_memory(key, target.probe_pid).unwrap_or_default();
+    }
     s.read_sensors(drivers, 0);
     s.package = drivers.package.sample();
     let d = &s.sensors;
@@ -183,10 +189,14 @@ fn hardware(sampler: Option<&mut Sampler>, drivers: &mut Drivers, target: &mut T
         .map(|r| json!({"dedicated_bytes":r.bytes,"shared_system_bytes":r.extra,"above_adapter_total":r.bytes.zip(s.video).map(|(v,n)|v>n)}))
         .collect();
     let (igcl, nvml) = drivers.backend_status();
-    json!({"wddm_resident_non_aperture_bytes":s.adapter_key.as_deref().and_then(crate::wddm::resident_segments),"desktop_compositors":desktop,"gpu":s.gpu,"vram_bytes":s.capacity,"vram_used_bytes":s.video,"gpu_load":s.gpu_busy,
+    let mut report = json!({"wddm_resident_non_aperture_bytes":s.adapter_key.as_deref().and_then(crate::wddm::resident_segments),"desktop_compositors":desktop,"gpu":s.gpu,"vram_bytes":s.capacity,"vram_used_bytes":s.video,"gpu_load":s.gpu_busy,
  "source":s.telemetry,"backends":{"igcl":igcl,"nvml":nvml},"power_percent":d.power_percent,"node0_mv":d.voltage_mv,"gpu_c":d.core_c,"vram_c":d.memory_c,"gpu_mhz":d.core_mhz,"vram_mhz":d.memory_mhz,"gpu_w":d.gpu_watts,"fans_rpm":d.fans,"fan_percent":d.fan_percent,
  "ram_configured_mt_s":s.ram_rates,"ram_bytes":s.total,"ram_used_bytes":s.used,"commit_limit_bytes":(s.commit_total>0).then_some(s.commit_total),"commit_used_bytes":(s.commit_total>0).then_some(s.commit_used),"cpu_load":s.cpu,"cpu_c":s.package.celsius,"cpu_w":s.package.watts,"cpu_throttling":s.package.throttling,"pawnio":s.package.status,"pawnio_error":s.package.error,"amd_tctl":s.package.amd,"cpu_mhz":s.clocks,"effective_mhz":s.effective,
- "core_mhz":s.core_mhz,"battery":s.battery,"thread_count_sampled":s.loads.len(),"ram_top_named":crate::metrics::top(&s.ram_rows,0,10).iter().filter(|r|!r.name.is_empty()).count(),"commit_rows":s.ram_rows.iter().filter(|r|r.extra.is_some()).count(),"shared_rows":s.gpu_rows.iter().filter(|r|r.extra.is_some()).count(),"ram_rows":s.ram_rows.len(),"vram_rows":s.gpu_rows.len()})
+ "core_mhz":s.core_mhz,"battery":s.battery,"thread_count_sampled":s.loads.len(),"ram_top_named":crate::metrics::top(&s.ram_rows,0,10).iter().filter(|r|!r.name.is_empty()).count(),"commit_rows":s.ram_rows.iter().filter(|r|r.extra.is_some()).count(),"shared_rows":s.gpu_rows.iter().filter(|r|r.extra.is_some()).count(),"ram_rows":s.ram_rows.len(),"vram_rows":s.gpu_rows.len()});
+    report["gpu_shared_bytes"] = json!(s.gpu_shared);
+    report["gpu_total_used_bytes"] = json!(s.gpu_memory_total());
+    report["probe_gpu_memory"] = json!(s.game_memory);
+    report
 }
 fn display_evidence(text: &str) -> Value {
     let token = |key: &str| {
@@ -678,6 +688,8 @@ pub fn run() -> Value {
     report["wddm"] = adapter_inventory();
     // Match the main monitor: a slow PDH or driver read must not delay frame polling.
     let (phase_tx, phase_rx) = std::sync::mpsc::channel::<bool>();
+    let probe_pid = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let sample_pid = probe_pid.clone();
     let sensors = std::thread::spawn(move || {
         let mut sampler = Sampler::new().ok();
         let mut target = Target::default();
@@ -688,6 +700,7 @@ pub fn run() -> Value {
         let mut sample_ms_max = 0u64;
         let run_load = loop {
             let t0 = Instant::now();
+            target.probe_pid = sample_pid.load(std::sync::atomic::Ordering::Relaxed);
             let snapshot = hardware(sampler.as_mut(), &mut drivers, &mut target);
             let elapsed_ms = t0.elapsed().as_millis() as u64;
             if !snapshot.is_null() {
@@ -709,6 +722,7 @@ pub fn run() -> Value {
             obj.insert("sample_count".into(), json!(sample_count));
             obj.insert("sample_ms_max".into(), json!(sample_ms_max));
         }
+        target.probe_pid = 0;
         let load = if run_load {
             run_load_test(sampler.as_mut(), &mut drivers, &mut target)
         } else {
@@ -728,6 +742,7 @@ pub fn run() -> Value {
         report["hardware"] = hw;
         return report;
     };
+    probe_pid.store(child.id(), std::sync::atomic::Ordering::Relaxed);
     let start = Instant::now();
     let mut count = 0;
     let mut sum = 0.;

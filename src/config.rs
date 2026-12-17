@@ -81,6 +81,8 @@ pub struct Extra {
     pub graph_height: u16,
     pub gpu_rows: usize,
     pub ram_rows: usize,
+    // The adapter summary is independent of the per-process shared column.
+    pub gpu_memory_breakdown: Option<bool>,
     pub shared: Option<bool>,
     pub commit: Option<bool>,
     pub gpu_percent: Option<bool>,

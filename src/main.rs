@@ -160,19 +160,24 @@ fn run() -> Result<(), String> {
     let mut active_language = cfg.language;
     let mut limiter = limiter::Limiter::new(path.parent().unwrap());
     if !smoke {
-        limiter.restore_leftover();
-        if cfg.fps_limit > 0
-            && let Err(e) = limiter.apply(cfg.fps_limit)
-            && error.is_empty()
-        {
-            error = e;
-        }
         if cfg.elevate && args.len() == 1 && !admin {
             match startup::request_admin() {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(e) if error.is_empty() => error = startup::consent_message(Err(e)),
                 Err(_) => {}
+            }
+        }
+        if let Err(e) = limiter.apply(0).and_then(|()| {
+            if cfg.fps_limit == 0 {
+                Ok(())
+            } else {
+                limiter.apply(cfg.fps_limit)
+            }
+        }) {
+            cfg.fps_limit = 0;
+            if error.is_empty() {
+                error = e;
             }
         }
         cfg.startup = startup::enabled().unwrap_or(false);
@@ -186,18 +191,26 @@ fn run() -> Result<(), String> {
     let allowed = !args.iter().any(|v| v == "--no-sensors");
     let mut package_status = if allowed { "" } else { "disabled" };
     let (tx, rx) = mpsc::sync_channel(1);
-    let (control, requests) = mpsc::channel::<Option<(bool, String, u8, bool, bool, bool)>>();
+    let (control, requests) = mpsc::channel::<Option<(bool, String, u8, bool, bool, bool, u32)>>();
     let mut last_request = None;
     let worker = thread::spawn(move || {
         let mut drivers = metrics::Drivers::default();
         let mut sampler: Option<Result<Sampler, String>> = None;
         let mut idle_since: Option<std::time::Instant> = None;
-        let mut request: Option<(bool, String, u8, bool, bool, bool)> = None;
+        let mut request: Option<(bool, String, u8, bool, bool, bool, u32)> = None;
         loop {
             while let Ok(newer) = requests.try_recv() {
                 request = newer;
             }
-            if let Some((sensors, ref gpu, driver, package, want_gpu_rows, want_ram_rows)) = request
+            if let Some((
+                sensors,
+                ref gpu,
+                driver,
+                package,
+                want_gpu_rows,
+                want_ram_rows,
+                game_pid,
+            )) = request
             {
                 if idle_since
                     .take()
@@ -223,6 +236,12 @@ fn run() -> Result<(), String> {
                     .as_mut()
                     .map_err(|e| e.clone())
                     .and_then(|sampler| sampler.sample_with(gpu, want_gpu_rows, want_ram_rows));
+                if game_pid != 0
+                    && let Ok(s) = &mut result
+                    && let Some(key) = s.adapter_key.as_deref()
+                {
+                    s.game_memory = wddm::process_memory(key, game_pid).unwrap_or_default();
+                }
                 if sensors && let Ok(s) = &mut result {
                     s.read_sensors(&mut drivers, driver);
                 }
@@ -241,6 +260,7 @@ fn run() -> Result<(), String> {
                             package,
                             want_gpu_rows,
                             want_ram_rows,
+                            game_pid,
                         ),
                         result,
                     ))
@@ -734,6 +754,17 @@ fn run() -> Result<(), String> {
                             }
                         }
                     };
+                    let limit_changed = !smoke && cfg.fps_limit != candidate.fps_limit;
+                    if limit_changed && let Err(msg) = limiter.apply(candidate.fps_limit) {
+                        error = msg;
+                        if cfg.fps_limit != 0
+                            && let Err(e) = limiter.apply(cfg.fps_limit)
+                        {
+                            error.push_str(&format!(" • {e}"));
+                        }
+                        settings = true;
+                        continue;
+                    }
                     let startup_changed = cfg.startup != draft.startup;
                     let result = if startup_changed {
                         startup::set(draft.startup).map(|_| ())
@@ -749,7 +780,7 @@ fn run() -> Result<(), String> {
                     }) {
                         Ok(()) => {
                             keys = staged;
-                            let limit_changed = cfg.fps_limit != candidate.fps_limit;
+
                             let prompt = !smoke
                                 && !admin
                                 && !cfg.elevate
@@ -769,19 +800,14 @@ fn run() -> Result<(), String> {
                                         error = startup::consent_message(result);
                                     }
                                 }
-                            } else if !smoke
-                                && (limit_changed || cfg.fps_limit > 0)
-                                && let Err(msg) = limiter.apply(cfg.fps_limit)
-                            {
-                                draft = cfg.edit_for(&focus.recent);
-                                draft.general = true;
-                                settings = true;
-                                error = msg;
                             }
                         }
                         Err(e) => {
                             settings = true;
                             error = e.to_string();
+                            if limit_changed && let Err(msg) = limiter.apply(cfg.fps_limit) {
+                                error.push_str(&format!(" • {msg}"));
+                            }
                         }
                     }
                 }
@@ -918,14 +944,29 @@ fn run() -> Result<(), String> {
                                     && profile.extra.cpu_sensors.unwrap_or(mode != 1))),
                         smoke || profile.enabled[5],
                         smoke || profile.enabled[13],
+                        if smoke
+                            || recording.is_some()
+                            || (profile.enabled[4]
+                                && profile.extra.gpu_memory_breakdown.unwrap_or(mode != 1))
+                        {
+                            target
+                        } else {
+                            0
+                        },
                     )
                 });
             if last_request != request {
                 let _ = control.send(request.clone());
-                last_request = request.clone();
-                if request.is_none() {
+                // A previous game's readings must never appear in the new game's CSV.
+                if request.is_none()
+                    || last_request
+                        .as_ref()
+                        .zip(request.as_ref())
+                        .is_some_and(|(a, b)| a.6 != b.6 || a.1 != b.1)
+                {
                     data = Snapshot::default();
                 }
+                last_request = request.clone();
             }
             let active = smoke
                 || recording.is_some()
@@ -979,6 +1020,9 @@ fn run() -> Result<(), String> {
                     gpu_mhz: data.sensors.core_mhz,
                     ram_mb: (data.used > 0).then_some(data.used >> 20),
                     vram_mb: data.video.map(|b| b >> 20),
+                    gpu_shared_mib: data.gpu_shared.map(|b| b >> 20),
+                    gpu_total_mib: data.gpu_memory_total().map(|b| b >> 20),
+                    game_memory: data.game_memory,
                     throttling: data.package.throttling,
                     cpu_w: data.package.watts,
                     gpu_w: data.sensors.gpu_watts,
@@ -1058,7 +1102,7 @@ fn run() -> Result<(), String> {
                     use std::fmt::Write;
                     let _ = writeln!(
                         log,
-                        "{:?} pid={target} source={source} frames={} cpu={:?} clocks={:?} gpu={} gpu_busy={:?} video={:?}/{:?} RAM={}/{} processes={}/{} sensors={:?} error={error}",
+                        "{:?} pid={target} source={source} frames={} cpu={:?} clocks={:?} gpu={} gpu_busy={:?} video={:?}/{:?} gpu_shared={:?} game_memory={:?} RAM={}/{} processes={}/{} sensors={:?} error={error}",
                         start.elapsed(),
                         frames.len(),
                         data.cpu,
@@ -1067,6 +1111,8 @@ fn run() -> Result<(), String> {
                         data.gpu_busy,
                         data.video,
                         data.capacity,
+                        data.gpu_shared,
+                        data.game_memory,
                         data.used,
                         data.total,
                         data.gpu_rows.len(),
