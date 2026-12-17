@@ -15,6 +15,32 @@ fn rgb(v: u32) -> u32 {
 // touching that column so brief stalls stay visible even at high FPS.
 const COLUMNS: usize = 150;
 const WAIT_COLOR: u32 = 0xffc47e;
+const WARN_COLOR: u32 = 0xff6b6b;
+fn accent_color(id: u8) -> u32 {
+    match id {
+        1 => 0x5eead4,
+        2 => 0xfbbf24,
+        3 => 0x4ade80,
+        4 => 0xf0f4fb,
+        _ => ACCENT,
+    }
+}
+fn accent_name(id: u8) -> &'static str {
+    match id {
+        1 => "Бирюза",
+        2 => "Янтарь",
+        3 => "Зелёный",
+        4 => "Белый",
+        _ => "Фиолет",
+    }
+}
+fn block_order_name(id: u8) -> &'static str {
+    match id {
+        1 => "CPU·GPU",
+        2 => "RAM·CPU",
+        _ => "GPU·CPU",
+    }
+}
 #[derive(Clone, PartialEq)]
 pub struct FrameView {
     pub bars: [f64; COLUMNS],
@@ -364,9 +390,28 @@ impl Canvas {
                 self.text(428, y + 14, 160, value, ACCENT, 1);
                 self.text(36, y + 51, 568, note, DIM, 0);
             }
+            let warn = if c.temp_warn_c == 0 {
+                "Порог: Выкл".into()
+            } else {
+                format!("Порог: ≥ {} °C", c.temp_warn_c)
+            };
+            let accent = accent_color(c.accent);
+            for (x, title, col) in [
+                (20, format!("Акцент: {}", accent_name(c.accent)), accent),
+                (223, warn, if c.temp_warn_c > 0 { WARN_COLOR } else { INK }),
+                (
+                    426,
+                    format!("Блоки: {}", block_order_name(c.block_order)),
+                    INK,
+                ),
+            ] {
+                self.pill(x, 494, 194, 32, 8, BOX);
+                self.text(x + 10, 499, 160, &title, col, 0);
+                self.text(x + 174, 499, 14, "›", ACCENT, 1);
+            }
             self.text(
                 20,
-                506,
+                536,
                 600,
                 &format!(
                     "Правил приложений — {}     ·     CPU — {}",
@@ -385,7 +430,7 @@ impl Canvas {
             );
             self.text(
                 20,
-                548,
+                560,
                 600,
                 if error.is_empty() {
                     "Нажмите на строку для выбора. Сохраните изменения кнопкой «Применить»."
@@ -1123,6 +1168,9 @@ impl Canvas {
                 );
             }
         };
+        let accent = accent_color(c.accent);
+        let warn = (c.temp_warn_c > 0).then_some(f64::from(c.temp_warn_c));
+        let is_hot = |v: Option<f64>| warn.zip(v).is_some_and(|(limit, val)| val >= limit);
         if e[2] {
             let height = if p.extra.graph_height == 0 {
                 if full { 44 } else { 34 }
@@ -1134,256 +1182,319 @@ impl Canvas {
             } else {
                 p.extra.graph_max as f64
             };
-            self.graph(12, y + 4, w - 24, height, frames, max, ACCENT);
+            self.graph(12, y + 4, w - 24, height, frames, max, accent);
             y += height + 10;
         }
-        if !strip && e[3] {
-            y += 4;
-            self.text(12, y, 90, "GPU", BLUE, 1);
-            self.text(104, y, w - 116, &pct(s.gpu_busy), INK, 4);
-            y += 23;
-        }
-        if p.sensors {
-            let t = &s.sensors;
-            let value = |v: Option<f64>| v.map_or("—".into(), |x| format!("{x:.0}"));
-            if full || !p.extra.gpu.is_empty() {
-                self.text(
-                    12,
-                    y,
-                    w - 24,
-                    if s.gpu.is_empty() {
-                        "GPU · нет данных"
-                    } else {
-                        &s.gpu
-                    },
-                    BLUE,
-                    0,
-                );
-                y += 22;
+        let order = match c.block_order {
+            1 => [1usize, 0, 2],
+            2 => [2, 1, 0],
+            _ => [0, 1, 2],
+        };
+        let mut drew_section = false;
+        for block in order {
+            match block {
+                0 => {
+                    if drew_section && !strip && (e[3] || p.sensors || e[4]) && y > 8 {
+                        self.rect(12, y + 4, w - 24, 1, BOX);
+                        y += 7;
+                    }
+                    let before = y;
+                    if !strip && e[3] {
+                        y += 4;
+                        self.text(12, y, 90, "GPU", BLUE, 1);
+                        self.text(104, y, w - 116, &pct(s.gpu_busy), INK, 4);
+                        y += 23;
+                    }
+                    if p.sensors {
+                        let t = &s.sensors;
+                        let value = |v: Option<f64>| v.map_or("—".into(), |x| format!("{x:.0}"));
+                        if full || !p.extra.gpu.is_empty() {
+                            self.text(
+                                12,
+                                y,
+                                w - 24,
+                                if s.gpu.is_empty() {
+                                    "GPU · нет данных"
+                                } else {
+                                    &s.gpu
+                                },
+                                BLUE,
+                                0,
+                            );
+                            y += 22;
+                        }
+                        if s.telemetry == "WDDM" {
+                            let mut lines: Vec<(String, u32)> = Vec::new();
+                            if let Some(temp) = t.core_c {
+                                let hot = is_hot(Some(temp));
+                                lines.push((
+                                    format!("GPU    {temp:.1} °C{}", if hot { "  !" } else { "" }),
+                                    if hot { WARN_COLOR } else { DIM },
+                                ));
+                            }
+                            if let Some(f) = t.memory_mhz {
+                                lines.push((format!("VRAM    {f:.0} МГц"), DIM));
+                            }
+                            if t.core_mhz.is_some() || t.voltage_mv.is_some() {
+                                let v = t.voltage_mv.map_or("—".into(), |v| format!("{v}"));
+                                lines.push((
+                                    format!("Узел 0    {} МГц    {v} мВ", value(t.core_mhz)),
+                                    DIM,
+                                ));
+                            }
+                            if let Some(rpm) = t.fans.first() {
+                                lines.push((format!("Вентилятор    {rpm} об/мин"), DIM));
+                            } else if let Some(pct) = t.fan_percent {
+                                lines.push((format!("Вентилятор    {pct}%"), DIM));
+                            }
+                            if let Some(power) = t.power_percent {
+                                lines.push((format!("Мощность    {power:.1}%"), DIM));
+                            }
+                            if lines.is_empty() {
+                                lines.push(("WDDM    нет показаний".into(), DIM));
+                            }
+                            for (line, col) in lines {
+                                self.text(12, y, w - 24, &line, col, 0);
+                                y += 19;
+                            }
+                        } else if s.telemetry.is_empty() {
+                            self.text(12, y, w - 24, "Датчики GPU недоступны", DIM, 0);
+                            y += 22;
+                        } else {
+                            let hot_gpu = is_hot(t.core_c);
+                            let hot_vram = is_hot(t.memory_c);
+                            let lines = [
+                                (
+                                    format!(
+                                        "{} °C    {} МГц    {} Вт{}",
+                                        value(t.core_c),
+                                        value(t.core_mhz),
+                                        value(t.gpu_watts),
+                                        if hot_gpu { "  !" } else { "" }
+                                    ),
+                                    if hot_gpu { WARN_COLOR } else { DIM },
+                                ),
+                                (
+                                    format!(
+                                        "VRAM    {} °C    {} МГц{}",
+                                        value(t.memory_c),
+                                        value(t.memory_mhz),
+                                        if hot_vram { "  !" } else { "" }
+                                    ),
+                                    if hot_vram { WARN_COLOR } else { DIM },
+                                ),
+                                (
+                                    if !t.fans.is_empty() {
+                                        format!(
+                                            "{} об/мин",
+                                            t.fans
+                                                .iter()
+                                                .map(u32::to_string)
+                                                .collect::<Vec<_>>()
+                                                .join("  /  ")
+                                        )
+                                    } else if let Some(pct) = t.fan_percent {
+                                        format!("Вентилятор    {pct}%")
+                                    } else {
+                                        "Вентиляторы    —".into()
+                                    },
+                                    DIM,
+                                ),
+                            ];
+                            for (line, col) in lines {
+                                self.text(12, y, w - 24, &line, col, 0);
+                                y += 19;
+                            }
+                        }
+                    }
+                    if !strip && e[4] {
+                        y += 4;
+                        self.text(12, y, 90, "VRAM", BLUE, 1);
+                        self.text(104, y, w - 116, &memory(s.video, s.capacity), INK, 4);
+                        y += 23;
+                        meter(s.video, s.capacity, y, BLUE);
+                        y += 2;
+                    }
+                    y = table(true, y);
+                    if y > before {
+                        drew_section = true;
+                    }
+                }
+                1 => {
+                    if drew_section && !strip && e[6] && y > 8 {
+                        self.rect(12, y + 4, w - 24, 1, BOX);
+                        y += 7;
+                    }
+                    let before = y;
+                    if !strip && e[6] {
+                        y += 4;
+                        self.text(12, y, 90, "CPU", accent, 1);
+                        self.text(104, y, w - 116, &pct(s.cpu), INK, 4);
+                        y += 23;
+                    }
+                    if e[6]
+                        && p.extra.cpu_sensors.unwrap_or(c.current != 1)
+                        && (s.package.celsius.is_some()
+                            || s.package.watts.is_some()
+                            || s.package.throttling)
+                    {
+                        let name = if s.package.amd { "Tctl   " } else { "" };
+                        let temp = s.package.celsius.map_or("—".into(), |t| format!("{t:.0}"));
+                        let watts = s.package.watts.map_or("—".into(), |w| format!("{w:.1}"));
+                        let hot_cpu = is_hot(s.package.celsius);
+                        let tag = match (s.package.throttling, hot_cpu) {
+                            (true, true) => "  ·  THROT !",
+                            (true, false) => "  ·  THROT",
+                            (false, true) => "  !",
+                            (false, false) => "",
+                        };
+                        let col = if hot_cpu {
+                            WARN_COLOR
+                        } else if s.package.throttling {
+                            0xffaf89
+                        } else {
+                            DIM
+                        };
+                        self.text(
+                            12,
+                            y,
+                            w - 24,
+                            &format!("{name}{temp} °C    {watts} Вт{tag}"),
+                            col,
+                            0,
+                        );
+                        y += 19;
+                    }
+                    if !clocks.is_empty() {
+                        self.text(
+                            12,
+                            y,
+                            w - 24,
+                            &format!("{} МГц", clocks.join("    ")),
+                            DIM,
+                            0,
+                        );
+                        y += 22;
+                    }
+                    if e[10] {
+                        self.text(
+                            12,
+                            y,
+                            w - 24,
+                            &s.effective
+                                .map_or("Эфф. —".into(), |v| format!("Эфф. ≈ {v:.0} МГц")),
+                            DIM,
+                            0,
+                        );
+                        y += 22;
+                    }
+                    if e[11] {
+                        self.graph(12, y + 3, w - 24, 24, &s.loads, 100., BLUE);
+                        y += 32;
+                        if p.extra.thread_labels && !s.loads.is_empty() {
+                            let step = s.loads.len().div_ceil(((w - 24) / 34) as usize);
+                            for n in (0..s.loads.len()).step_by(step) {
+                                self.text(
+                                    12 + n as i32 * (w - 24) / s.loads.len() as i32,
+                                    y,
+                                    36,
+                                    &n.to_string(),
+                                    DIM,
+                                    0,
+                                );
+                            }
+                            y += 20;
+                        }
+                    }
+                    if p.extra.core_clocks {
+                        self.text(12, y, w - 24, "Ядра   ·   МГц", accent, 0);
+                        y += 22;
+                        let columns = ((w - 24) / 92) as usize;
+                        for row in s.core_mhz.chunks(columns) {
+                            for (col, (core, mhz)) in row.iter().enumerate() {
+                                self.text(
+                                    12 + 92 * col as i32,
+                                    y,
+                                    88,
+                                    &format!("{core:02}  {mhz}"),
+                                    INK,
+                                    0,
+                                );
+                            }
+                            y += 20;
+                        }
+                        if s.core_mhz.is_empty() {
+                            self.text(12, y, w - 24, "Нет данных", DIM, 0);
+                            y += 22;
+                        }
+                    }
+                    if y > before {
+                        drew_section = true;
+                    }
+                }
+                _ => {
+                    if drew_section && !strip && e[12] && y > 8 {
+                        self.rect(12, y + 4, w - 24, 1, BOX);
+                        y += 7;
+                    }
+                    let before = y;
+                    if !strip && e[12] {
+                        y += 4;
+                        self.text(12, y, 90, "RAM", LILAC, 1);
+                        self.text(
+                            104,
+                            y,
+                            w - 116,
+                            &memory(Some(s.used), Some(s.total)),
+                            INK,
+                            4,
+                        );
+                        y += 23;
+                        meter(Some(s.used), Some(s.total), y, LILAC);
+                        y += 2;
+                        if s.commit_total > 0 {
+                            self.text(
+                                12,
+                                y + 4,
+                                w - 24,
+                                &format!(
+                                    "Commit    {}",
+                                    memory(Some(s.commit_used), Some(s.commit_total))
+                                ),
+                                DIM,
+                                0,
+                            );
+                            y += 22;
+                        }
+                    }
+                    if p.extra.ram_speed {
+                        let rates = s
+                            .ram_rates
+                            .iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(" / ");
+                        self.text(
+                            12,
+                            y,
+                            w - 24,
+                            &if rates.is_empty() {
+                                "RAM    — МТ/с".to_string()
+                            } else {
+                                format!("RAM    {rates} МТ/с")
+                            },
+                            LILAC,
+                            0,
+                        );
+                        y += 22;
+                    }
+                    y = table(false, y);
+                    if y > before {
+                        drew_section = true;
+                    }
+                }
             }
-            if s.telemetry == "WDDM" {
-                let mut lines = Vec::new();
-                if let Some(t) = t.core_c {
-                    lines.push(format!("GPU    {t:.1} °C"));
-                }
-                if let Some(f) = t.memory_mhz {
-                    lines.push(format!("VRAM    {f:.0} МГц"));
-                }
-                if t.core_mhz.is_some() || t.voltage_mv.is_some() {
-                    let v = t.voltage_mv.map_or("—".into(), |v| format!("{v}"));
-                    lines.push(format!("Узел 0    {} МГц    {v} мВ", value(t.core_mhz)));
-                }
-                if let Some(rpm) = t.fans.first() {
-                    lines.push(format!("Вентилятор    {rpm} об/мин"));
-                } else if let Some(pct) = t.fan_percent {
-                    lines.push(format!("Вентилятор    {pct}%"));
-                }
-                if let Some(power) = t.power_percent {
-                    lines.push(format!("Мощность    {power:.1}%"));
-                }
-                if lines.is_empty() {
-                    lines.push("WDDM    нет показаний".into());
-                }
-                for line in lines {
-                    self.text(12, y, w - 24, &line, DIM, 0);
-                    y += 19;
-                }
-            } else if s.telemetry.is_empty() {
-                self.text(12, y, w - 24, "Датчики GPU недоступны", DIM, 0);
-                y += 22;
-            } else {
-                let lines = [
-                    format!(
-                        "{} °C    {} МГц    {} Вт",
-                        value(t.core_c),
-                        value(t.core_mhz),
-                        value(t.gpu_watts)
-                    ),
-                    format!(
-                        "VRAM    {} °C    {} МГц",
-                        value(t.memory_c),
-                        value(t.memory_mhz)
-                    ),
-                    if !t.fans.is_empty() {
-                        format!(
-                            "{} об/мин",
-                            t.fans
-                                .iter()
-                                .map(u32::to_string)
-                                .collect::<Vec<_>>()
-                                .join("  /  ")
-                        )
-                    } else if let Some(pct) = t.fan_percent {
-                        format!("Вентилятор    {pct}%")
-                    } else {
-                        "Вентиляторы    —".into()
-                    },
-                ];
-                for line in lines {
-                    self.text(12, y, w - 24, &line, DIM, 0);
-                    y += 19;
-                }
-            }
         }
-        if !strip && e[4] {
-            y += 4;
-            self.text(12, y, 90, "VRAM", BLUE, 1);
-            self.text(104, y, w - 116, &memory(s.video, s.capacity), INK, 4);
-            y += 23;
-            meter(s.video, s.capacity, y, BLUE);
-            y += 2;
-        }
-        y = table(true, y);
-        if !strip && e[6] {
-            if y > 8 {
-                self.rect(12, y + 4, w - 24, 1, BOX);
-                y += 7;
-            }
-            y += 4;
-            self.text(12, y, 90, "CPU", ACCENT, 1);
-            self.text(104, y, w - 116, &pct(s.cpu), INK, 4);
-            y += 23;
-        }
-        if e[6]
-            && p.extra.cpu_sensors.unwrap_or(c.current != 1)
-            && (s.package.celsius.is_some() || s.package.watts.is_some() || s.package.throttling)
-        {
-            let name = if s.package.amd { "Tctl   " } else { "" };
-            let temp = s.package.celsius.map_or("—".into(), |t| format!("{t:.0}"));
-            let watts = s.package.watts.map_or("—".into(), |w| format!("{w:.1}"));
-            let throt = if s.package.throttling {
-                "  ·  THROT"
-            } else {
-                ""
-            };
-            self.text(
-                12,
-                y,
-                w - 24,
-                &format!("{name}{temp} °C    {watts} Вт{throt}"),
-                if s.package.throttling { 0xffaf89 } else { DIM },
-                0,
-            );
-            y += 19;
-        }
-        if !clocks.is_empty() {
-            self.text(
-                12,
-                y,
-                w - 24,
-                &format!("{} МГц", clocks.join("    ")),
-                DIM,
-                0,
-            );
-            y += 22;
-        }
-        if e[10] {
-            self.text(
-                12,
-                y,
-                w - 24,
-                &s.effective
-                    .map_or("Эфф. —".into(), |v| format!("Эфф. ≈ {v:.0} МГц")),
-                DIM,
-                0,
-            );
-            y += 22;
-        }
-        if e[11] {
-            self.graph(12, y + 3, w - 24, 24, &s.loads, 100., BLUE);
-            y += 32;
-            if p.extra.thread_labels && !s.loads.is_empty() {
-                let step = s.loads.len().div_ceil(((w - 24) / 34) as usize);
-                for n in (0..s.loads.len()).step_by(step) {
-                    self.text(
-                        12 + n as i32 * (w - 24) / s.loads.len() as i32,
-                        y,
-                        36,
-                        &n.to_string(),
-                        DIM,
-                        0,
-                    );
-                }
-                y += 20;
-            }
-        }
-        if p.extra.core_clocks {
-            self.text(12, y, w - 24, "Ядра   ·   МГц", ACCENT, 0);
-            y += 22;
-            let columns = ((w - 24) / 92) as usize;
-            for row in s.core_mhz.chunks(columns) {
-                for (col, (core, mhz)) in row.iter().enumerate() {
-                    self.text(
-                        12 + 92 * col as i32,
-                        y,
-                        88,
-                        &format!("{core:02}  {mhz}"),
-                        INK,
-                        0,
-                    );
-                }
-                y += 20;
-            }
-            if s.core_mhz.is_empty() {
-                self.text(12, y, w - 24, "Нет данных", DIM, 0);
-                y += 22;
-            }
-        }
-        if !strip && e[12] {
-            if y > 8 {
-                self.rect(12, y + 4, w - 24, 1, BOX);
-                y += 7;
-            }
-            y += 4;
-            self.text(12, y, 90, "RAM", LILAC, 1);
-            self.text(
-                104,
-                y,
-                w - 116,
-                &memory(Some(s.used), Some(s.total)),
-                INK,
-                4,
-            );
-            y += 23;
-            meter(Some(s.used), Some(s.total), y, LILAC);
-            y += 2;
-            if s.commit_total > 0 {
-                self.text(
-                    12,
-                    y + 4,
-                    w - 24,
-                    &format!(
-                        "Commit    {}",
-                        memory(Some(s.commit_used), Some(s.commit_total))
-                    ),
-                    DIM,
-                    0,
-                );
-                y += 22;
-            }
-        }
-        if p.extra.ram_speed {
-            let rates = s
-                .ram_rates
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(" / ");
-            self.text(
-                12,
-                y,
-                w - 24,
-                &if rates.is_empty() {
-                    "RAM    — МТ/с".to_string()
-                } else {
-                    format!("RAM    {rates} МТ/с")
-                },
-                LILAC,
-                0,
-            );
-            y += 22;
-        }
-        y = table(false, y);
         if y == 8 {
             self.text(12, y, w - 24, "Нет выбранных показателей", DIM, 0);
             y += 24;
@@ -1587,6 +1698,14 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
                 1 => c.hide_key = (c.hide_key + 1) % 3,
                 2 => c.startup = !c.startup,
                 _ => c.elevate = !c.elevate,
+            }
+        }
+        if (494..526).contains(&y) {
+            match x {
+                20..214 => c.accent = (c.accent + 1) % 5,
+                223..417 => c.temp_warn_c = next_value(&TEMP_WARNS, c.temp_warn_c),
+                426..620 => c.block_order = (c.block_order + 1) % 3,
+                _ => {}
             }
         }
         return Action::None;
@@ -2023,6 +2142,32 @@ fn monitor_preference_cycles_and_persists() {
     assert_eq!(roundtrip.layouts[0].extra.monitor, 1);
     let legacy: Config = serde_json::from_str("{}").unwrap();
     assert_eq!(legacy.layouts[0].extra.monitor, 0);
+}
+
+#[test]
+fn appearance_thermal_and_order_controls_cycle_and_persist() {
+    let mut c = Config {
+        general: true,
+        ..Default::default()
+    };
+    menu_click(&mut c, 100, 510, false);
+    menu_click(&mut c, 320, 510, false);
+    menu_click(&mut c, 520, 510, false);
+    assert_eq!((c.accent, c.temp_warn_c, c.block_order), (1, 75, 1));
+    let mut data = example_data();
+    data.sensors.core_c = Some(82.);
+    data.package.celsius = Some(86.);
+    let canvas = Canvas::new(null_mut()).unwrap();
+    let (_, h1) = canvas.overlay(&c, &data, 1, "DXGI ETW", &FrameView::new(), "");
+    c.block_order = 2;
+    let (_, h2) = canvas.overlay(&c, &data, 1, "DXGI ETW", &FrameView::new(), "");
+    assert!(h1 > 200 && h2 > 200);
+    let saved = serde_json::to_string(&c).unwrap();
+    let loaded: Config = serde_json::from_str(&saved).unwrap();
+    assert_eq!(
+        (loaded.accent, loaded.temp_warn_c, loaded.block_order),
+        (1, 75, 2)
+    );
 }
 
 #[test]

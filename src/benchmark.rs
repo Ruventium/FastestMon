@@ -281,6 +281,161 @@ fn write_summary(path: &Path, pid: u32, count: u64, delivery: &Delivery) -> io::
     }
     report.sync_all()
 }
+
+#[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)]
+pub struct CsvSummary {
+    pub count: usize,
+    pub avg_fps: f64,
+    pub avg_ms: f64,
+    pub low_1_fps: Option<f64>,
+    pub low_01_fps: Option<f64>,
+    pub max_ms: f64,
+    pub stutters_25ms: usize,
+    pub switches: usize,
+}
+
+#[allow(dead_code)]
+pub fn summarize_csv(path: &Path) -> io::Result<CsvSummary> {
+    let mut rdr = csv::Reader::from_path(path)?;
+    let headers = rdr.headers()?.clone();
+    let ms_col = headers
+        .iter()
+        .position(|h| {
+            matches!(
+                h.trim().to_ascii_lowercase().as_str(),
+                "frame_ms" | "msbetweenpresents" | "frametime"
+            )
+        })
+        .or_else(|| (headers.len() >= 4).then_some(3))
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let src_col = headers
+        .iter()
+        .position(|h| h.trim().eq_ignore_ascii_case("source"))
+        .or_else(|| (headers.len() >= 2).then_some(1));
+    let mut times = Vec::new();
+    let mut previous = String::new();
+    let mut switches = 0usize;
+    let mut stutters_25ms = 0usize;
+    let mut total = 0.0;
+    let mut row = csv::StringRecord::new();
+    while rdr.read_record(&mut row)? {
+        let Some(ms) = row
+            .get(ms_col)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.)
+        else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        if let Some(col) = src_col
+            && let Some(src) = row.get(col)
+        {
+            if !times.is_empty() && src != previous {
+                switches += 1;
+            }
+            previous.clear();
+            previous.push_str(src);
+        }
+        if ms >= 25.0 {
+            stutters_25ms += 1;
+        }
+        total += ms;
+        times.push(ms);
+    }
+    if times.is_empty() || total <= 0. {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    times.sort_unstable_by(|a, b| b.total_cmp(a));
+    let count = times.len();
+    let fps = |slice: &[f64]| 1000. * slice.len() as f64 / slice.iter().sum::<f64>();
+    let low = |div: usize| (count >= div).then(|| fps(&times[..count.div_ceil(div)]));
+    Ok(CsvSummary {
+        count,
+        avg_fps: 1000. * count as f64 / total,
+        avg_ms: total / count as f64,
+        low_1_fps: low(100),
+        low_01_fps: low(1000),
+        max_ms: times[0],
+        stutters_25ms,
+        switches,
+    })
+}
+
+#[allow(dead_code)]
+pub fn compare_csv(a: &Path, b: &Path) -> io::Result<String> {
+    use std::fmt::Write;
+    let sa = summarize_csv(a)?;
+    let sb = summarize_csv(b)?;
+    let name = |p: &Path| {
+        p.file_name().map_or_else(
+            || p.display().to_string(),
+            |s| s.to_string_lossy().into_owned(),
+        )
+    };
+    let opt = |v: Option<f64>| v.map_or("—".into(), |x| format!("{x:.2}"));
+    let delta_opt = |x: Option<f64>, y: Option<f64>| match (x, y) {
+        (Some(va), Some(vb)) if va > 0. => {
+            format!("{:+.2}, {:+.1}%", vb - va, (vb - va) / va * 100.)
+        }
+        _ => "—".into(),
+    };
+    let mut out = String::new();
+    let _ = writeln!(out, "Сравнение замеров FastestMon");
+    let _ = writeln!(out, "A: {}", name(a));
+    let _ = writeln!(out, "B: {}", name(b));
+    let _ = writeln!(
+        out,
+        "Кадров: {} -> {} ({:+})",
+        sa.count,
+        sb.count,
+        sb.count as isize - sa.count as isize
+    );
+    let _ = writeln!(
+        out,
+        "AVG FPS: {:.2} -> {:.2} ({:+.2}, {:+.1}%)",
+        sa.avg_fps,
+        sb.avg_fps,
+        sb.avg_fps - sa.avg_fps,
+        (sb.avg_fps - sa.avg_fps) / sa.avg_fps * 100.
+    );
+    let _ = writeln!(
+        out,
+        "1% Low FPS: {} -> {} ({})",
+        opt(sa.low_1_fps),
+        opt(sb.low_1_fps),
+        delta_opt(sa.low_1_fps, sb.low_1_fps)
+    );
+    let _ = writeln!(
+        out,
+        "0,1% Low FPS: {} -> {} ({})",
+        opt(sa.low_01_fps),
+        opt(sb.low_01_fps),
+        delta_opt(sa.low_01_fps, sb.low_01_fps)
+    );
+    let _ = writeln!(
+        out,
+        "Среднее время кадра: {:.3} -> {:.3} мс ({:+.3} мс)",
+        sa.avg_ms,
+        sb.avg_ms,
+        sb.avg_ms - sa.avg_ms
+    );
+    let _ = writeln!(
+        out,
+        "Макс. время кадра: {:.3} -> {:.3} мс ({:+.3} мс)",
+        sa.max_ms,
+        sb.max_ms,
+        sb.max_ms - sa.max_ms
+    );
+    let _ = writeln!(
+        out,
+        "Статтеры >= 25 мс: {} -> {} ({:+})",
+        sa.stutters_25ms,
+        sb.stutters_25ms,
+        sb.stutters_25ms as isize - sa.stutters_25ms as isize
+    );
+    let _ = writeln!(out, "Смен источника: {} -> {}", sa.switches, sb.switches);
+    Ok(out)
+}
 #[cfg(test)]
 mod report_tests {
     use super::*;
@@ -407,5 +562,32 @@ mod tests {
         fs::remove_file(path).unwrap();
         fs::remove_dir(root.join("benchmarks")).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn compare_csv_computes_accurate_deltas_and_rejects_empty() {
+        let dir = std::env::temp_dir().join(format!("FastestMon-cmp-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.csv");
+        let b = dir.join("b.csv");
+        let empty = dir.join("empty.csv");
+        let mut s_a = String::from("pid,source,frame,frame_ms\n");
+        let mut s_b = String::from("pid,source,frame,frame_ms\n");
+        for i in 1..=100 {
+            let ms_a = if i == 100 { 25.0 } else { 10.0 };
+            s_a.push_str(&format!("1,DXGI ETW,{i},{ms_a}\n"));
+            let ms_b = if i == 100 { 20.0 } else { 8.0 };
+            let src_b = if i > 50 { "PresentMon" } else { "DXGI ETW" };
+            s_b.push_str(&format!("1,{src_b},{i},{ms_b}\n"));
+        }
+        fs::write(&a, s_a).unwrap();
+        fs::write(&b, s_b).unwrap();
+        fs::write(&empty, "pid,source,frame,frame_ms\n").unwrap();
+        assert!(summarize_csv(&empty).is_err());
+        let report = compare_csv(&a, &b).unwrap();
+        assert!(report.contains("1% Low FPS: 40.00 -> 50.00 (+10.00, +25.0%)"));
+        assert!(report.contains("Статтеры >= 25 мс: 1 -> 0 (-1)"));
+        assert!(report.contains("Смен источника: 0 -> 1"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

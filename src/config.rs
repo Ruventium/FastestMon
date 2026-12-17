@@ -85,6 +85,7 @@ pub struct Extra {
 pub const THRESHOLDS: [u16; 6] = [0, 25, 33, 50, 75, 100];
 pub const LIMITS: [u16; 6] = [0, 8, 16, 33, 50, 100];
 pub const HEIGHTS: [u16; 4] = [0, 24, 64, 88];
+pub const TEMP_WARNS: [u8; 6] = [0, 75, 80, 85, 90, 95];
 impl Extra {
     fn valid(&self) -> bool {
         self.driver <= 3
@@ -102,6 +103,9 @@ impl Extra {
 pub struct Config {
     pub everywhere: bool,
     pub system_font: bool,
+    pub accent: u8,
+    pub temp_warn_c: u8,
+    pub block_order: u8,
     pub rules: std::collections::BTreeMap<String, bool>,
     pub hide_key: u8,
     pub elevate: bool,
@@ -141,6 +145,9 @@ impl Default for Config {
             current: 0,
             everywhere: false,
             system_font: false,
+            accent: 0,
+            temp_warn_c: 0,
+            block_order: 0,
             rules: Default::default(),
             hide_key: 0,
             elevate: false,
@@ -172,6 +179,9 @@ impl Config {
             serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         if c.hide_key > 2
+            || c.accent > 4
+            || !TEMP_WARNS.contains(&c.temp_warn_c)
+            || c.block_order > 2
             || c.current >= MODES.len()
             || c.layouts.iter().any(|p| {
                 !p.extra.valid()

@@ -48,7 +48,7 @@ fn main() {
         return;
     }
     if let Err(e) = run() {
-        if std::env::args_os().any(|a| a == "--smoke") {
+        if std::env::args_os().any(|a| a == "--smoke" || a == "--compare") {
             eprintln!("{e}");
             std::process::exit(1)
         }
@@ -64,6 +64,21 @@ fn main() {
 }
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--compare") {
+        let a = args
+            .get(pos + 1)
+            .ok_or_else(|| "Использование: --compare <a.csv> <b.csv> [out.txt]".to_owned())?;
+        let b = args
+            .get(pos + 2)
+            .ok_or_else(|| "Использование: --compare <a.csv> <b.csv> [out.txt]".to_owned())?;
+        let report = benchmark::compare_csv(std::path::Path::new(a), std::path::Path::new(b))
+            .map_err(|e| format!("Ошибка сравнения CSV: {e}"))?;
+        if let Some(out) = args.get(pos + 3) {
+            std::fs::write(out, &report).map_err(|e| e.to_string())?;
+        }
+        print!("{report}");
+        return Ok(());
+    }
     let value = |key: &str| args.windows(2).find(|w| w[0] == key).map(|w| &w[1]);
     let number = |k: &str| value(k).and_then(|a| a.to_str()?.parse::<u32>().ok());
     let report = value("--smoke");
