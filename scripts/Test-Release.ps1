@@ -20,7 +20,7 @@ if (Test-Path "$stage/portable/profiles.json") { throw 'Personal settings in ZIP
 function Test-FastestMonPackage([string]$Directory){
     $exe=Join-Path $Directory 'FastestMon.exe'
     if ((Get-FileHash $exe).Hash -ne $exeHash -or (Get-Item $exe).VersionInfo.ProductVersion -ne $version) { throw 'Binary mismatch' }
-    foreach($item in 'LICENSE','CHANGELOG.md','README.md','ROADMAP.md','CONTRIBUTING.md','THIRD-PARTY-NOTICES.txt'){
+    foreach($item in 'LICENSE','CHANGELOG.md','README.md','GUIDE.md','TESTING.md','RESULTS.md','DEVELOPMENT.md','ROADMAP.md','CONTRIBUTING.md','THIRD-PARTY-NOTICES.txt'){
         if((Get-FileHash "$Directory/$item").Hash -ne (Get-FileHash "$root/$item").Hash){throw "Different $item"}
     }
     $info=[Diagnostics.ProcessStartInfo]::new($exe)

@@ -35,6 +35,8 @@ jobs:
         run: ./scripts/Test-Panel.ps1
       - name: Archive sources
         run: ./scripts/Package-Source.ps1
+      - name: Check documentation links and packaged files
+        run: ./scripts/Test-Docs.ps1 -Archives
       - name: Keep build outputs for review
         uses: actions/upload-artifact@v7.0.2
         with:

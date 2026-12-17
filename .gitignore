@@ -16,3 +16,5 @@ FastestMon-report-*.zip
 *.pfx
 *.pem
 *.key
+
+/graphify-out/

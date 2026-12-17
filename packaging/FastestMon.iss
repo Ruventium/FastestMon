@@ -67,6 +67,10 @@ Name: "startup"; Description: "{cm:StartupTask}"; GroupDescription: "{cm:Startup
 Source: "{#SourceRoot}target\release\FastestMon.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}GUIDE.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}TESTING.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}RESULTS.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}DEVELOPMENT.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}ROADMAP.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}CONTRIBUTING.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}LICENSE"; DestDir: "{app}"; Flags: ignoreversion
