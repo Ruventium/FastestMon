@@ -7,6 +7,13 @@ use std::{
 
 const MAX_BINS: usize = 120;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChartMode {
+    #[default]
+    Thermal,
+    Power,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bin {
     pub t_s: f64,
@@ -20,6 +27,9 @@ pub struct Bin {
     pub gpu_mhz: Option<f64>,
     pub ram_mb: Option<u64>,
     pub vram_mb: Option<u64>,
+    pub power_w: Option<f64>,
+    pub bat_w: Option<f64>,
+    pub bat_pct: Option<f64>,
     pub stutter: bool,
     pub source_change: bool,
     pub throttling: bool,
@@ -84,6 +94,14 @@ pub struct SessionData {
     pub cpu_load_avg: Option<f64>,
     pub vram_peak_mb: Option<u64>,
     pub ram_peak_mb: Option<u64>,
+    pub power_is_battery: bool,
+    pub power_w_avg: Option<f64>,
+    pub power_w_peak: Option<f64>,
+    pub fps_per_watt: Option<f64>,
+    pub bat_start_pct: Option<u8>,
+    pub bat_end_pct: Option<u8>,
+    pub bat_drain_pct_hr: Option<f64>,
+    pub est_battery_h: Option<f64>,
     pub stutters: usize,
     pub skipped_rows: usize,
     pub source_changes: usize,
@@ -187,6 +205,11 @@ struct FrameRow {
     gpu_mhz: Option<f64>,
     ram_mb: Option<u64>,
     vram_mb: Option<u64>,
+    power_w: Option<f64>,
+    bat_w: Option<f64>,
+    bat_pct: Option<u8>,
+    bat_wh: Option<f64>,
+    bat_rem_s: Option<u32>,
     throttling: bool,
 }
 
@@ -240,6 +263,12 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
     let ram_mb_col = find(&["ram_mb"]);
     let vram_mb_col = find(&["vram_mb"]);
     let throt_col = find(&["throttling"]);
+    let cpu_w_col = find(&["cpu_w"]);
+    let gpu_w_col = find(&["gpu_w"]);
+    let bat_pct_col = find(&["bat_pct"]);
+    let bat_w_col = find(&["bat_w"]);
+    let bat_wh_col = find(&["bat_wh"]);
+    let bat_rem_s_col = find(&["bat_rem_s"]);
 
     let mut rows = Vec::new();
     let mut times = Vec::new();
@@ -289,6 +318,22 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
         if throttling {
             throttle_frames += 1;
         }
+        let cpu_w = col_opt_f64(&rec, cpu_w_col).filter(|&w| w >= 0.0);
+        let gpu_w = col_opt_f64(&rec, gpu_w_col).filter(|&w| w >= 0.0);
+        let bat_w = col_opt_f64(&rec, bat_w_col).filter(|&w| w > 0.0);
+        let power_w = bat_w.or(match (cpu_w, gpu_w) {
+            (Some(c), Some(g)) => Some(c + g),
+            (Some(c), None) => Some(c),
+            (None, Some(g)) => Some(g),
+            (None, None) => None,
+        });
+        let bat_pct = col_opt_u64(&rec, bat_pct_col)
+            .filter(|&p| p <= 100)
+            .map(|p| p as u8);
+        let bat_wh = col_opt_f64(&rec, bat_wh_col).filter(|&v| v > 0.0);
+        let bat_rem_s = col_opt_u64(&rec, bat_rem_s_col)
+            .filter(|&v| v > 0)
+            .and_then(|v| u32::try_from(v).ok());
         total_ms += ms;
         times.push(ms);
         rows.push(FrameRow {
@@ -304,6 +349,11 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
             gpu_mhz: col_opt_f64(&rec, gpu_mhz_col),
             ram_mb: col_opt_u64(&rec, ram_mb_col),
             vram_mb: col_opt_u64(&rec, vram_mb_col),
+            power_w,
+            bat_w,
+            bat_pct,
+            bat_wh,
+            bat_rem_s,
             throttling,
         });
     }
@@ -328,6 +378,42 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
     let cpu_load_avg = avg_opt(rows.iter().filter_map(|r| r.cpu_load));
     let vram_peak_mb = rows.iter().filter_map(|r| r.vram_mb).max();
     let ram_peak_mb = rows.iter().filter_map(|r| r.ram_mb).max();
+    let power_is_battery = rows.iter().any(|r| r.bat_w.is_some());
+    let bat_w_avg = avg_opt(rows.iter().filter_map(|r| r.bat_w));
+    let (power_w_avg, power_w_peak) = if power_is_battery {
+        (
+            bat_w_avg,
+            rows.iter().filter_map(|r| r.bat_w).reduce(f64::max),
+        )
+    } else {
+        (
+            avg_opt(rows.iter().filter_map(|r| r.power_w)),
+            rows.iter().filter_map(|r| r.power_w).reduce(f64::max),
+        )
+    };
+    let fps_per_watt = power_w_avg.filter(|&w| w >= 0.5).map(|w| avg_fps / w);
+    let bat_start_pct = rows.iter().find_map(|r| r.bat_pct);
+    let bat_end_pct = rows.iter().rev().find_map(|r| r.bat_pct);
+    let bat_drain_pct_hr = bat_start_pct.zip(bat_end_pct).and_then(|(s, e)| {
+        (duration_s >= 30.0 && s > e).then(|| f64::from(s - e) / (duration_s / 3600.0))
+    });
+    let est_battery_h = rows
+        .iter()
+        .rev()
+        .find_map(|r| r.bat_wh)
+        .zip(bat_w_avg.filter(|&w| w >= 0.5))
+        .map(|(wh, w)| wh / w)
+        .or_else(|| {
+            bat_end_pct
+                .zip(bat_drain_pct_hr.filter(|&d| d >= 0.5))
+                .map(|(pct, drain)| f64::from(pct) / drain)
+        })
+        .or_else(|| {
+            rows.iter()
+                .rev()
+                .find_map(|r| r.bat_rem_s)
+                .map(|sec| f64::from(sec) / 3600.0)
+        });
 
     let n_low_1 = count.div_ceil(100);
     let k_1 = count - n_low_1;
@@ -371,6 +457,9 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
             gpu_mhz: avg_opt(slice.iter().filter_map(|r| r.gpu_mhz)),
             ram_mb: avg_opt_u64(slice.iter().filter_map(|r| r.ram_mb)),
             vram_mb: avg_opt_u64(slice.iter().filter_map(|r| r.vram_mb)),
+            power_w: avg_opt(slice.iter().filter_map(|r| r.power_w)),
+            bat_w: avg_opt(slice.iter().filter_map(|r| r.bat_w)),
+            bat_pct: avg_opt(slice.iter().filter_map(|r| r.bat_pct.map(f64::from))),
             stutter: max_bin_ms >= stutter_limit,
             source_change: slice.iter().any(|r| r.source_change),
             throttling: slice.iter().any(|r| r.throttling),
@@ -443,6 +532,14 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
         cpu_load_avg,
         vram_peak_mb,
         ram_peak_mb,
+        power_is_battery,
+        power_w_avg,
+        power_w_peak,
+        fps_per_watt,
+        bat_start_pct,
+        bat_end_pct,
+        bat_drain_pct_hr,
+        est_battery_h,
         stutters,
         skipped_rows,
         source_changes,
@@ -461,6 +558,7 @@ pub struct AnalyzerState {
     pub session: Option<SessionData>,
     pub other: Option<SessionData>,
     pub cursor: usize,
+    pub chart_mode: ChartMode,
     pub revision: u64,
 }
 
@@ -516,6 +614,14 @@ impl AnalyzerState {
         let len = self.files.len() as isize;
         let next = (self.selected as isize + delta).rem_euclid(len) as usize;
         self.select(next);
+    }
+
+    pub fn toggle_chart_mode(&mut self) {
+        self.chart_mode = match self.chart_mode {
+            ChartMode::Thermal => ChartMode::Power,
+            ChartMode::Power => ChartMode::Thermal,
+        };
+        self.revision = self.revision.wrapping_add(1);
     }
 
     fn reload(&mut self) {
@@ -633,6 +739,9 @@ mod tests {
             gpu_mhz: Some(2400.0),
             ram_mb: Some(8000),
             vram_mb: Some(3000),
+            power_w: Some(45.0),
+            bat_w: None,
+            bat_pct: None,
             stutter: false,
             source_change: false,
             throttling: false,
@@ -690,6 +799,42 @@ mod tests {
         assert_eq!(loaded.skipped_rows, 3);
         assert_eq!(loaded.stutters, 1);
         assert_eq!(loaded.bins.iter().filter(|b| b.stutter).count(), 1);
+        assert!(!loaded.power_is_battery);
+        assert_eq!(loaded.power_w_avg, None);
+        assert_eq!(loaded.est_battery_h, None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn battery_and_power_columns_aggregate_efficiency_and_runtime() {
+        let dir =
+            std::env::temp_dir().join(format!("FastestMon-bat-analysis-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("frames-3000-77.csv");
+        let mut body = String::from(
+            "pid,source,frame,frame_ms,cpu_load,gpu_load,cpu_c,gpu_c,cpu_mhz,gpu_mhz,ram_mb,vram_mb,throttling,cpu_w,gpu_w,bat_pct,bat_w,bat_wh,bat_rem_s\n",
+        );
+        // 3600 frames * 10 ms = 36 s, 100 FPS average; bat drops 80 -> 78%, 25 W draw, 50 Wh left
+        for i in 1..=3600 {
+            let pct = if i <= 1800 { 80 } else { 78 };
+            let bw = if i == 100 { 30.0 } else { 25.0 };
+            body.push_str(&format!(
+                "77,DXGI ETW,{i},10.0,30.0,85.0,62.0,68.0,3800,2100,10000,4000,0,10.0,11.0,{pct},{bw},50.0,7100\n"
+            ));
+        }
+        fs::write(&file, body).unwrap();
+
+        let s = load_session(&file).unwrap();
+        assert!(s.power_is_battery);
+        assert!((s.avg_fps - 100.0).abs() < 0.01);
+        assert!((s.power_w_peak.unwrap() - 30.0).abs() < 0.01);
+        assert!((s.power_w_avg.unwrap() - 25.0).abs() < 0.05);
+        assert!((s.fps_per_watt.unwrap() - 4.0).abs() < 0.05);
+        assert_eq!(s.bat_start_pct, Some(80));
+        assert_eq!(s.bat_end_pct, Some(78));
+        assert!((s.bat_drain_pct_hr.unwrap() - 200.0).abs() < 1.0);
+        // Prefers remaining_wh / bat_w_avg (~50.0 / 25.0 = ~2.0h)
+        assert!((s.est_battery_h.unwrap() - 2.0).abs() < 0.02);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

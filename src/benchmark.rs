@@ -156,6 +156,12 @@ pub struct TelemetryRow {
     pub ram_mb: Option<u64>,
     pub vram_mb: Option<u64>,
     pub throttling: Option<bool>,
+    pub cpu_w: Option<f64>,
+    pub gpu_w: Option<f64>,
+    pub bat_pct: Option<u8>,
+    pub bat_w: Option<f64>,
+    pub bat_wh: Option<f64>,
+    pub bat_rem_s: Option<u32>,
 }
 pub struct Recording {
     start: Instant,
@@ -201,6 +207,12 @@ impl Recording {
             "ram_mb",
             "vram_mb",
             "throttling",
+            "cpu_w",
+            "gpu_w",
+            "bat_pct",
+            "bat_w",
+            "bat_wh",
+            "bat_rem_s",
         ])?;
         writer.flush()?;
         Ok(Self {
@@ -245,10 +257,21 @@ impl Recording {
             .map(|v| v.to_string())
             .unwrap_or_default();
         let vram_mb = t.vram_mb.map(|v| v.to_string()).unwrap_or_default();
+        let f2 = |v: Option<f64>| {
+            v.filter(|x| x.is_finite())
+                .map(|x| format!("{x:.2}"))
+                .unwrap_or_default()
+        };
         let throttling = t
             .throttling
             .map(|v| if v { "1" } else { "0" })
             .unwrap_or_default();
+        let cpu_w = f1(t.cpu_w);
+        let gpu_w = f1(t.gpu_w);
+        let bat_pct = t.bat_pct.map(|v| v.to_string()).unwrap_or_default();
+        let bat_w = f1(t.bat_w);
+        let bat_wh = f2(t.bat_wh);
+        let bat_rem_s = t.bat_rem_s.map(|v| v.to_string()).unwrap_or_default();
         let pid = self.pid.to_string();
         for &ms in fresh {
             let idx = (self.count + 1).to_string();
@@ -267,6 +290,12 @@ impl Recording {
                 ram_mb.as_str(),
                 vram_mb.as_str(),
                 throttling,
+                cpu_w.as_str(),
+                gpu_w.as_str(),
+                bat_pct.as_str(),
+                bat_w.as_str(),
+                bat_wh.as_str(),
+                bat_rem_s.as_str(),
             ])?;
             self.count += 1;
         }
@@ -706,6 +735,12 @@ mod tests {
             ram_mb: Some(12400),
             vram_mb: Some(4200),
             throttling: Some(false),
+            cpu_w: Some(28.4),
+            gpu_w: Some(64.2),
+            bat_pct: Some(74),
+            bat_w: Some(98.6),
+            bat_wh: Some(44.4),
+            bat_rem_s: Some(1620),
         };
         r.append("PresentMon", &[8.25], telemetry).unwrap();
         r.finish().unwrap();
@@ -720,10 +755,10 @@ mod tests {
         assert_eq!(
             text.lines().collect::<Vec<_>>(),
             [
-                "pid,source,frame,frame_ms,cpu_load,gpu_load,cpu_c,gpu_c,cpu_mhz,gpu_mhz,ram_mb,vram_mb,throttling",
-                "42,DXGI ETW,1,5,,,,,,,,,",
-                "42,DXGI ETW,2,5,,,,,,,,,",
-                "42,PresentMon,3,8.25,32.5,88.0,61.2,67.4,4650,2550,12400,4200,0"
+                "pid,source,frame,frame_ms,cpu_load,gpu_load,cpu_c,gpu_c,cpu_mhz,gpu_mhz,ram_mb,vram_mb,throttling,cpu_w,gpu_w,bat_pct,bat_w,bat_wh,bat_rem_s",
+                "42,DXGI ETW,1,5,,,,,,,,,,,,,,,",
+                "42,DXGI ETW,2,5,,,,,,,,,,,,,,,",
+                "42,PresentMon,3,8.25,32.5,88.0,61.2,67.4,4650,2550,12400,4200,0,28.4,64.2,74,98.6,44.40,1620"
             ]
         );
         let sum = summarize_csv(&path).unwrap();

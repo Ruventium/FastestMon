@@ -1417,33 +1417,93 @@ impl Canvas {
             draw_callout(&mut drawn_callouts, best_idx, false, colors.gpu, &msg);
         }
 
-        // Chart 2: Temperature (°C) & Load (%)
+        // Chart 2: Temperature/Load OR Power/Battery
         self.rect(34, 398, 598, 1, colors.tile);
-        self.text(
-            34,
-            408,
-            230,
-            crate::locale::tr("TEMP (°C) & LOAD (%)", "НАГРЕВ (°C) И НАГРУЗКА (%)"),
-            colors.muted,
-            1,
-        );
-        self.text(270, 408, 76, "— GPU °C", colors.danger, 3);
-        self.text(350, 408, 76, "— CPU °C", colors.warning, 3);
-        self.text(430, 408, 72, "— GPU%", colors.gpu, 3);
-        self.text(508, 408, 72, "— CPU%", accent, 3);
-
-        for (ly, label) in [(434, "100"), (503, "50"), (574, "0")] {
-            self.text(24, ly, 40, label, colors.muted, 3);
-        }
-        self.rect(68, 438, 566, 154, colors.bg);
-
         let gpu_c: Vec<Option<f64>> = s.bins.iter().map(|b| b.gpu_c).collect();
         let cpu_c: Vec<Option<f64>> = s.bins.iter().map(|b| b.cpu_c).collect();
         let gpu_loads: Vec<Option<f64>> = s.bins.iter().map(|b| b.gpu_load).collect();
         let cpu_loads: Vec<Option<f64>> = s.bins.iter().map(|b| b.cpu_load).collect();
+        let power_vals: Vec<Option<f64>> = s.bins.iter().map(|b| b.power_w).collect();
+        let bat_pcts: Vec<Option<f64>> = s.bins.iter().map(|b| b.bat_pct).collect();
         let has_telem = [&gpu_c, &cpu_c, &gpu_loads, &cpu_loads]
             .into_iter()
             .any(|v| v.iter().any(Option::is_some));
+        let has_power = power_vals.iter().any(Option::is_some);
+        let has_bat_pct = bat_pcts.iter().any(Option::is_some);
+        let has_gpu_c = gpu_c.iter().any(Option::is_some);
+        let power_mode = state.chart_mode == crate::analysis::ChartMode::Power;
+        let power_max = {
+            let raw_w = power_vals.iter().flatten().copied().fold(0.0_f64, f64::max);
+            ((raw_w * 1.15 / 5.0).ceil() * 5.0).clamp(10.0, 1000.0)
+        };
+
+        if power_mode {
+            self.text(
+                34,
+                404,
+                188,
+                crate::locale::tr("POWER & BATTERY", "МОЩНОСТЬ И БАТ."),
+                colors.muted,
+                1,
+            );
+            let pw_lbl = if s.power_is_battery {
+                crate::locale::tr("— Battery W", "— Вт бат.")
+            } else {
+                crate::locale::tr("— Power W", "— Мощн. Вт")
+            };
+            self.text(230, 404, 134, pw_lbl, colors.warning, 3);
+            if has_bat_pct {
+                self.text(
+                    372,
+                    404,
+                    140,
+                    crate::locale::tr("— Charge %", "— Заряд %"),
+                    colors.memory,
+                    3,
+                );
+            } else if has_gpu_c {
+                self.text(372, 404, 140, "— GPU °C", colors.danger, 3);
+            }
+            let unit = crate::locale::tr("W", "Вт");
+            for (ly, label) in [
+                (434, format!("{:.0}{unit}", power_max)),
+                (503, format!("{:.0}{unit}", power_max * 0.5)),
+                (574, "0".to_owned()),
+            ] {
+                self.text(24, ly, 40, &label, colors.muted, 3);
+            }
+        } else {
+            self.text(
+                34,
+                404,
+                184,
+                crate::locale::tr("TEMP & LOAD", "НАГРЕВ И НАГР."),
+                colors.muted,
+                1,
+            );
+            self.text(222, 404, 70, "— GPU °C", colors.danger, 3);
+            self.text(296, 404, 70, "— CPU °C", colors.warning, 3);
+            self.text(370, 404, 68, "— GPU%", colors.gpu, 3);
+            self.text(442, 404, 70, "— CPU%", accent, 3);
+            for (ly, label) in [(434, "100"), (503, "50"), (574, "0")] {
+                self.text(24, ly, 40, label, colors.muted, 3);
+            }
+        }
+
+        let mode_bg = if power_mode { accent } else { colors.tile };
+        let mode_fg = if power_mode { colors.bg } else { accent };
+        self.pill(522, 403, 112, 23, 8, mode_bg);
+        self.text(
+            526,
+            404,
+            104,
+            crate::locale::tr("Power / Bat.", "Питание · Вт"),
+            mode_fg,
+            7,
+        );
+
+        self.rect(68, 438, 566, 154, colors.bg);
+        let power_fill = crate::shape::mix(colors.bg, colors.warning, 16);
         self.plot_area((68, 438, 566, 154), |dc, area| unsafe {
             let width = area.right - area.left;
             let height = area.bottom - area.top;
@@ -1458,7 +1518,19 @@ impl Canvas {
                 },
                 colors.tile,
             );
-            if has_telem {
+            if power_mode {
+                if has_power {
+                    fill_area(dc, area, power_max, power_fill, &power_vals);
+                }
+                if has_bat_pct {
+                    stroke_series(dc, area, 110.0, 2, colors.memory, &bat_pcts);
+                } else if has_gpu_c {
+                    stroke_series(dc, area, 110.0, 1, colors.danger, &gpu_c);
+                }
+                if has_power {
+                    stroke_series(dc, area, power_max, 2, colors.warning, &power_vals);
+                }
+            } else if has_telem {
                 stroke_series(dc, area, 110.0, 1, colors.gpu, &gpu_loads);
                 stroke_series(dc, area, 110.0, 1, accent, &cpu_loads);
                 stroke_series(dc, area, 110.0, 2, colors.warning, &cpu_c);
@@ -1476,7 +1548,19 @@ impl Canvas {
                 colors.ink,
             );
         });
-        if !has_telem {
+        if power_mode && !has_power && !has_bat_pct {
+            self.text(
+                76,
+                504,
+                550,
+                crate::locale::tr(
+                    "No power or battery telemetry in this CSV",
+                    "В этом CSV нет данных о мощности и батарее",
+                ),
+                colors.muted,
+                6,
+            );
+        } else if !power_mode && !has_telem {
             self.text(
                 76,
                 504,
@@ -1641,29 +1725,86 @@ impl Canvas {
                 colors.ink,
                 1,
             ),
-            (
-                crate::locale::tr("MEMORY PEAK", "ПАМЯТЬ (ПИК)"),
-                s.vram_peak_mb.map_or("VRAM —".to_owned(), |v| {
-                    crate::local_format!("VRAM {v} MB", "VRAM {v} МБ")
-                }),
-                if s.skipped_rows > 0 {
-                    crate::local_format!("skip {} rows", "пропущено {}", s.skipped_rows)
-                } else {
-                    s.ram_peak_mb.map_or("RAM —".to_owned(), |v| {
-                        crate::local_format!("RAM {v} MB", "RAM {v} МБ")
-                    })
-                },
-                colors.memory,
-                0,
-            ),
+            if s.power_is_battery || s.bat_end_pct.is_some() {
+                let big = match (s.power_w_avg, s.est_battery_h) {
+                    (Some(w), Some(h)) => {
+                        crate::local_format!("{w:.1}W · ~{h:.1}h", "{w:.1}Вт · ~{h:.1}ч")
+                    }
+                    (Some(w), None) => crate::local_format!("{w:.1} W avg", "{w:.1} Вт ср."),
+                    (None, Some(h)) => {
+                        if let Some(p) = s.bat_end_pct {
+                            crate::local_format!("{p}% · ~{h:.1}h", "{p}% · ~{h:.1}ч")
+                        } else {
+                            crate::local_format!("~{h:.1}h left", "~{h:.1}ч остат.")
+                        }
+                    }
+                    (None, None) => s.bat_end_pct.map_or("—".to_owned(), |p| format!("{p}%")),
+                };
+                let sub = match (s.bat_start_pct, s.bat_end_pct, s.fps_per_watt) {
+                    (Some(st), Some(en), Some(e)) if st != en => {
+                        crate::local_format!("{st}->{en}% · {e:.1}/W", "{st}→{en}% · {e:.1}/Вт")
+                    }
+                    (Some(st), Some(en), None) if st != en => format!("{st}→{en}%"),
+                    (_, Some(en), Some(e)) => {
+                        crate::local_format!("{en}% · {e:.1}/W", "{en}% · {e:.1}/Вт")
+                    }
+                    (_, None, Some(e)) => s.power_w_peak.map_or_else(
+                        || crate::local_format!("{e:.1} FPS/W", "{e:.1} FPS/Вт"),
+                        |pk| {
+                            crate::local_format!("pk {pk:.0}W · {e:.1}/W", "пик {pk:.0}Вт · {e:.1}")
+                        },
+                    ),
+                    (_, Some(en), None) => {
+                        crate::local_format!("charge {en}%", "заряд {en}%")
+                    }
+                    _ => "—".to_owned(),
+                };
+                (
+                    crate::locale::tr("BATTERY", "БАТАРЕЯ"),
+                    big,
+                    sub,
+                    colors.warning,
+                    1,
+                )
+            } else if let (Some(w_avg), Some(w_pk)) = (s.power_w_avg, s.power_w_peak) {
+                (
+                    crate::locale::tr("POWER", "МОЩНОСТЬ"),
+                    crate::local_format!(
+                        "{w_avg:.0}W ({w_pk:.0} pk)",
+                        "{w_avg:.0}Вт ({w_pk:.0} пик)"
+                    ),
+                    s.fps_per_watt.map_or_else(
+                        || "—".to_owned(),
+                        |e| crate::local_format!("{e:.2} FPS/W", "{e:.2} FPS/Вт"),
+                    ),
+                    colors.warning,
+                    1,
+                )
+            } else {
+                (
+                    crate::locale::tr("MEMORY PEAK", "ПАМЯТЬ (ПИК)"),
+                    s.vram_peak_mb.map_or("VRAM —".to_owned(), |v| {
+                        crate::local_format!("VRAM {v} MB", "VRAM {v} МБ")
+                    }),
+                    if s.skipped_rows > 0 {
+                        crate::local_format!("skip {} rows", "пропущено {}", s.skipped_rows)
+                    } else {
+                        s.ram_peak_mb.map_or("RAM —".to_owned(), |v| {
+                            crate::local_format!("RAM {v} MB", "RAM {v} МБ")
+                        })
+                    },
+                    colors.memory,
+                    0,
+                )
+            },
         ];
         for (i, (lbl, big, sub, col, val_style)) in hw_cards.into_iter().enumerate() {
             let cx = 670 + (i % 2) as i32 * 140;
             let cy = 280 + (i / 2) as i32 * 56;
             self.round_box((cx, cy, 132, 50), 8, colors.bg, colors.panel);
-            self.text(cx + 6, cy + 4, 120, lbl, colors.muted, 0);
-            self.text(cx + 6, cy + 19, 120, &big, col, val_style);
-            self.text(cx + 6, cy + 33, 120, &sub, colors.muted, 0);
+            self.text(cx + 5, cy + 4, 122, lbl, colors.muted, 0);
+            self.text(cx + 5, cy + 19, 122, &big, col, val_style);
+            self.text(cx + 5, cy + 33, 122, &sub, colors.muted, 0);
         }
 
         // Bottom Selected Moment Inspector + Quick Event Jumpers
@@ -1709,16 +1850,29 @@ impl Canvas {
         let opt_c = |v: Option<f64>| v.map_or("—".to_owned(), |x| format!("{x:.0}°C"));
         let opt_mhz = |v: Option<f64>| v.map_or("—".to_owned(), |x| format!("{x:.0}MHz"));
         let bin_fps = 1000.0 / bin.avg_ms.max(0.01);
+        let line0 = if bin.power_w.is_some() || bin.bat_pct.is_some() {
+            let mut s0 = crate::local_format!(
+                "{bin_fps:.0} FPS · {:.1}ms",
+                "{bin_fps:.0} FPS · {:.1}мс",
+                bin.avg_ms
+            );
+            if let Some(w) = bin.power_w {
+                s0.push_str(&crate::local_format!(" · {w:.1}W", " · {w:.1}Вт"));
+            }
+            if let Some(bp) = bin.bat_pct {
+                s0.push_str(&format!(" · {bp:.0}%"));
+            }
+            s0
+        } else {
+            crate::local_format!(
+                "{bin_fps:.0} FPS · {:.1} ms (peak {:.1})",
+                "{bin_fps:.0} FPS · {:.1} мс (пик {:.1})",
+                bin.avg_ms,
+                bin.max_ms
+            )
+        };
         for (i, (line, col)) in [
-            (
-                crate::local_format!(
-                    "{bin_fps:.0} FPS · {:.1} ms (peak {:.1})",
-                    "{bin_fps:.0} FPS · {:.1} мс (пик {:.1})",
-                    bin.avg_ms,
-                    bin.max_ms
-                ),
-                colors.ink,
-            ),
+            (line0, colors.ink),
             (
                 format!(
                     "GPU {} · {} · {}",
@@ -2875,6 +3029,10 @@ pub fn benchmarks_click(state: &mut crate::analysis::AnalyzerState, x: i32, y: i
             _ => Action::None,
         };
     }
+    if (522..634).contains(&x) && (403..427).contains(&y) {
+        state.toggle_chart_mode();
+        return Action::None;
+    }
     if (68..634).contains(&x) && ((140..380).contains(&y) || (438..592).contains(&y)) {
         if let Some(n) = state
             .session
@@ -3326,6 +3484,7 @@ fn example_data() -> Snapshot {
             ..Default::default()
         },
         battery: Some(crate::locale::tr("Battery   72%", "Батарея   72%").into()),
+        battery_state: None,
         core_mhz: (0..18).map(|i| (i, 4200)).collect(),
         cpu: Some(27.),
         gpu_busy: Some(93.),
@@ -3764,6 +3923,14 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
         cpu_load_avg: telemetry.then_some(58.0),
         vram_peak_mb: telemetry.then_some(7840),
         ram_peak_mb: telemetry.then_some(14200),
+        power_is_battery: false,
+        power_w_avg: None,
+        power_w_peak: None,
+        fps_per_watt: None,
+        bat_start_pct: None,
+        bat_end_pct: None,
+        bat_drain_pct_hr: None,
+        est_battery_h: None,
         stutters: 2,
         skipped_rows: 0,
         source_changes: 1,
@@ -3798,6 +3965,9 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
                 gpu_mhz: telemetry.then_some(2520.0),
                 ram_mb: telemetry.then_some(14200),
                 vram_mb: telemetry.then_some(7840),
+                power_w: None,
+                bat_w: None,
+                bat_pct: None,
                 stutter: i == 10 || i == 25,
                 source_change: i == 20,
                 throttling: telemetry && i == 25,
@@ -3865,6 +4035,36 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
     assert!(state.cursor > 0 && state.cursor != 10);
     benchmarks_click(&mut state, 740, 540);
     assert_eq!(state.cursor, 10);
+
+    // Battery & Power mode preview + toggle hit-test
+    let mut bat_session = make_session("A", true);
+    bat_session.power_is_battery = true;
+    bat_session.power_w_avg = Some(18.4);
+    bat_session.power_w_peak = Some(26.2);
+    bat_session.fps_per_watt = Some(4.7);
+    bat_session.bat_start_pct = Some(80);
+    bat_session.bat_end_pct = Some(73);
+    bat_session.bat_drain_pct_hr = Some(24.0);
+    bat_session.est_battery_h = Some(2.4);
+    for (i, bin) in bat_session.bins.iter_mut().enumerate() {
+        let pw = 17.0 + (i as f64 * 0.3).sin().abs() * 7.5 + if i == 25 { 1.7 } else { 0.0 };
+        bin.power_w = Some(pw);
+        bin.bat_w = Some(pw);
+        bin.bat_pct = Some(80.0 - (i as f64 / 39.0) * 7.0);
+    }
+    state.session = Some(bat_session);
+    state.other = None;
+    state.compare = None;
+    state.cursor = 25;
+    benchmarks_click(&mut state, 560, 415);
+    assert_eq!(state.chart_mode, crate::analysis::ChartMode::Power);
+    crate::locale::Language::Russian.activate();
+    cfg.theme = Theme::Midnight;
+    assert_eq!(canvas.benchmarks(&cfg, &state), MENU);
+    save_preview(&canvas, 72, MENU.0, MENU.1);
+
+    benchmarks_click(&mut state, 560, 415);
+    assert_eq!(state.chart_mode, crate::analysis::ChartMode::Thermal);
     benchmarks_click(&mut state, 70, 26);
     assert!(!state.active);
     crate::locale::Language::Auto.activate();
