@@ -6,14 +6,14 @@
 
 В ветке 0.14.0 добавлена привязка профиля оверлея к приложению в трее, выделена платформонезависимая модель графика (`frame_view`), подтверждена работа WDDM/DXGI/D3DKMT на `AMD Radeon RX 6700 XT` без UAC, а также сохранены все оптимизации `0.13.0` (`D3DKMT` GPU load, 250 мс swapchain handoff, акценты, порог °C и `--compare`). [Замеры по версиям](RESULTS.md).
 
-## Скачать [0.13.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.13.0)
+## Скачать [0.14.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.14.0)
 
 | Задача | Файл |
 |---|---|
-| Установить для текущего пользователя | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v0.13.0/FastestMon-0.13.0-windows-x64-setup.exe) |
-| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v0.13.0/FastestMon-0.13.0-windows-x64-portable.zip) |
-| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v0.13.0/FastestMon-Diagnostics.exe) |
-| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v0.13.0/SHA256SUMS.txt) |
+| Установить для текущего пользователя | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v0.14.0/FastestMon-0.14.0-windows-x64-setup.exe) |
+| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v0.14.0/FastestMon-0.14.0-windows-x64-portable.zip) |
+| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v0.14.0/FastestMon-Diagnostics.exe) |
+| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v0.14.0/SHA256SUMS.txt) |
 
 Сборка без цифровой подписи. Рекомендуется оконный или безрамочный режим. Эксклюзивный полный экран может скрывать оверлей.
 

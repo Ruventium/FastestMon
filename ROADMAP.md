@@ -1,6 +1,6 @@
 # FastestMon · путь к 1.0
 
-**17 декабря 2026 · [0.13.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.13.0) · Windows x64 · Pre-release**
+**17 декабря 2026 · [0.14.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.14.0) · Windows x64 · Pre-release**
 
 В 0.13.0 выполнены системные и интерфейсные улучшения 0.12.0–0.13.0: опрос загрузки GPU переведён с 840-экземплярного PDH на WDDM `D3DKMTQueryStatistics`, таблицы процессов и `Toolhelp32` опрашиваются лениво, опросник сохраняется при кратких паузах/смене профиля, swapchain переключается по 250 мс окну активности, добавлены выбор монитора, подсветка игры, системный `Commit`, `THROT` Intel, fallback вентилятора `%` NVML, выбор акцента, порог теплового предупреждения (75–95 °C), порядок блоков (`GPU·CPU`, `CPU·GPU`, `RAM·CPU`), сравнение CSV `--compare`, а также [матрица функций](FEATURE_MATRIX.md), [политика безопасности](SECURITY.md) и чистая пересборка `source.zip`. В прогонах 0.13.0 с UAC на Arc B580 пройдены `Test-Cpu.ps1`, `Test-Dxgi.ps1 -Elevated -VerifySwitch` (`788/788`, `max_gap_ms=344`) и сравнение с DXGI в Megabonk (`6 653 / 6 653`, консоль 0 пауз ≥ 500 мс, в SDK — 3 паузы доставки 544–671 мс). Дополнительно на AMD Ryzen 7 PRO 3700 + RX 6700 XT без UAC подтверждены `DXGI ETW -> PresentMon -> DXGI ETW`, WDDM/D3DKMT и точное совпадение VRAM `2,618 ГиБ`; проверка AMD `Tctl` (с PawnIO), RX 6700 XT под игровой нагрузкой, NVIDIA GeForce и чистой учётной записи Windows остаётся открытой.
 
