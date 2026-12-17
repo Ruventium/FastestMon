@@ -58,6 +58,8 @@ pub const RECENT: usize = 200;
 pub const AUTO: usize = 108;
 pub const ALLOW: usize = 109;
 pub const DENY: usize = 110;
+pub const APP_PROFILE_AUTO: usize = 111;
+pub const APP_PROFILE_BASE: usize = 112;
 pub const REPORTS: usize = 107;
 static RESTART: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -161,6 +163,41 @@ impl Tray {
                         id,
                         wide(label).as_ptr(),
                     );
+                }
+                let pm = CreatePopupMenu();
+                if !pm.is_null() {
+                    let bound = cfg.app_profiles.get(recent).copied();
+                    AppendMenuW(
+                        pm,
+                        if bound.is_none() {
+                            MF_CHECKED
+                        } else {
+                            MF_STRING
+                        },
+                        APP_PROFILE_AUTO,
+                        wide("Общий").as_ptr(),
+                    );
+                    for (i, name) in crate::config::MODES.iter().enumerate() {
+                        AppendMenuW(
+                            pm,
+                            if bound == Some(i) {
+                                MF_CHECKED
+                            } else {
+                                MF_STRING
+                            },
+                            APP_PROFILE_BASE + i,
+                            wide(name).as_ptr(),
+                        );
+                    }
+                    if AppendMenuW(
+                        menu,
+                        MF_POPUP,
+                        pm as usize,
+                        wide("Профиль приложения").as_ptr(),
+                    ) == 0
+                    {
+                        DestroyMenu(pm);
+                    }
                 }
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
             }

@@ -5,6 +5,7 @@ mod config;
 mod console;
 mod diagnostic_ui;
 mod font;
+mod frame_view;
 mod frames;
 mod intel;
 mod memory;
@@ -400,10 +401,29 @@ fn run() -> Result<(), String> {
                                     }
                                 }
                             }
+                            tray::APP_PROFILE_AUTO | 112..=114 if !app.is_empty() => {
+                                let mut next = cfg.clone();
+                                if choice == tray::APP_PROFILE_AUTO {
+                                    next.app_profiles.remove(app);
+                                } else {
+                                    next.app_profiles
+                                        .insert(app.clone(), choice - tray::APP_PROFILE_BASE);
+                                }
+                                match next.save(&path) {
+                                    Ok(()) => {
+                                        draft.app_profiles.clone_from(&next.app_profiles);
+                                        cfg = next;
+                                    }
+                                    Err(e) => {
+                                        error = e.to_string();
+                                        settings = true;
+                                    }
+                                }
+                            }
                             tray::TOGGLE => visible = !visible,
                             tray::PROFILE if !settings => {
                                 draft = cfg.clone();
-                                draft.cycle();
+                                draft.cycle_for(&focus.recent);
                                 action = Action::Apply;
                             }
                             tray::RESET => stats.update(&[], true),
@@ -450,7 +470,7 @@ fn run() -> Result<(), String> {
                         1 => {
                             if !settings {
                                 draft = cfg.clone();
-                                draft.cycle();
+                                draft.cycle_for(&focus.recent);
                             }
                             action = Action::Apply;
                         }
@@ -661,7 +681,12 @@ fn run() -> Result<(), String> {
                     start.elapsed().as_millis()
                 ));
             }
-            let profile = &cfg.layouts[cfg.current];
+            let mode = if smoke {
+                cfg.current
+            } else {
+                cfg.profile_for(&focus.recent)
+            };
+            let profile = &cfg.layouts[mode];
             let request = (smoke || visible && !settings && !display_off).then(|| {
                 (
                     allowed && (smoke || profile.sensors),
@@ -670,7 +695,7 @@ fn run() -> Result<(), String> {
                     allowed
                         && (smoke
                             || (profile.enabled[6]
-                                && profile.extra.cpu_sensors.unwrap_or(cfg.current != 1))),
+                                && profile.extra.cpu_sensors.unwrap_or(mode != 1))),
                     smoke || profile.enabled[5],
                     smoke || profile.enabled[13],
                 )
@@ -811,7 +836,7 @@ fn run() -> Result<(), String> {
             let alpha = if settings {
                 255
             } else {
-                ((cfg.layouts[cfg.current].opacity as u16 * 255 + 50) / 100) as u8
+                ((profile.opacity as u16 * 255 + 50) / 100) as u8
             };
             if last_mode != Some((settings, visible, alpha)) {
                 SetWindowLongPtrW(
@@ -829,8 +854,7 @@ fn run() -> Result<(), String> {
             if !settings {
                 advanced = false;
             }
-            let viewport =
-                viewport::Viewport::for_preference(anchor, cfg.layouts[cfg.current].extra.monitor);
+            let viewport = viewport::Viewport::for_preference(anchor, profile.extra.monitor);
             if diagnostic
                 .as_mut()
                 .is_some_and(|child| !matches!(child.try_wait(), Ok(None)))
@@ -840,7 +864,7 @@ fn run() -> Result<(), String> {
             let state = (
                 settings,
                 visible,
-                cfg.current,
+                mode,
                 target,
                 samples,
                 (source.clone(), summary.clone()),
@@ -860,6 +884,13 @@ fn run() -> Result<(), String> {
             if (settings || visible) && (smoke || !display_off && previous.as_ref() != Some(&state))
             {
                 previous = Some(state);
+                let effective = if mode == cfg.current {
+                    std::borrow::Cow::Borrowed(&cfg)
+                } else {
+                    let mut c = cfg.clone();
+                    c.current = mode;
+                    std::borrow::Cow::Owned(c)
+                };
                 let draw = |canvas: &Canvas| {
                     if settings {
                         canvas.settings(
@@ -874,11 +905,12 @@ fn run() -> Result<(), String> {
                             },
                         )
                     } else {
-                        canvas.overlay(&cfg, &data, target, &source, &view, &summary)
+                        canvas.overlay(&effective, &data, target, &source, &view, &summary)
                     }
                 };
                 let dims = draw(&canvas);
-                let (x, y, fit) = viewport.place(&cfg.layouts[cfg.current], settings, dims);
+                let (x, y, fit) =
+                    viewport.place(&effective.layouts[effective.current], settings, dims);
                 size = fit;
                 if canvas.prepare(dims, fit)? {
                     draw(&canvas);

@@ -170,3 +170,41 @@ fn fit_in_small_work_area() {
     assert_eq!(h, 500);
     assert!(x >= 15 && y >= 50 && x + w <= 795 && y + h <= 550);
 }
+
+#[test]
+fn all_target_resolutions_and_dpis_fit_without_clipping() {
+    let layouts = crate::config::Config::default().layouts;
+    for (rw, rh) in [
+        (1280, 720),
+        (1280, 800),
+        (1920, 1080),
+        (2560, 1440),
+        (3840, 2160),
+    ] {
+        for dpi in [96, 120, 144, 192] {
+            let bounds = Viewport {
+                left: 0,
+                top: 0,
+                width: rw,
+                height: rh - 40,
+                dpi,
+            };
+            for (settings, dims, layout) in [
+                (true, (976, 646), &layouts[0]),
+                (false, (296, 575), &layouts[0]),
+                (false, (738, 38), &layouts[1]),
+                (false, (400, 932), &layouts[2]),
+            ] {
+                let (x, y, (w, h)) = bounds.place(layout, settings, dims);
+                assert!(w > 0 && h > 0, "{rw}x{rh}@{dpi}");
+                assert!(
+                    x >= bounds.left
+                        && y >= bounds.top
+                        && x + w <= bounds.left + bounds.width
+                        && y + h <= bounds.top + bounds.height,
+                    "overflow for {rw}x{rh}@{dpi}: placed ({x},{y},{w},{h})"
+                );
+            }
+        }
+    }
+}

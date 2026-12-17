@@ -11,9 +11,7 @@ const LILAC: u32 = 0x7ee5c7;
 fn rgb(v: u32) -> u32 {
     v.swap_bytes() >> 8
 }
-// Divide the selected time span into equal bins. Retain the slowest frame
-// touching that column so brief stalls stay visible even at high FPS.
-const COLUMNS: usize = 150;
+pub use crate::frame_view::FrameView;
 const WAIT_COLOR: u32 = 0xffc47e;
 const WARN_COLOR: u32 = 0xff6b6b;
 fn accent_color(id: u8) -> u32 {
@@ -40,125 +38,6 @@ fn block_order_name(id: u8) -> &'static str {
         2 => "RAM·CPU",
         _ => "GPU·CPU",
     }
-}
-#[derive(Clone, PartialEq)]
-pub struct FrameView {
-    pub bars: [f64; COLUMNS],
-    pub mean: Option<f64>,
-    pid: u32,
-    offset: f64,
-    last_text: u128,
-    last_data: u128,
-    readout_ms: u16,
-    graph_seconds: u8,
-    pub waiting_ms: u16,
-}
-impl FrameView {
-    pub fn new() -> Self {
-        Self {
-            bars: [0.; COLUMNS],
-            mean: None,
-            pid: 0,
-            offset: 0.,
-            last_text: 0,
-            last_data: 0,
-            readout_ms: default_readout(),
-            graph_seconds: default_graph(),
-            waiting_ms: 0,
-        }
-    }
-    pub fn configure(&mut self, p: &Layout) {
-        if self.graph_seconds != p.graph_seconds {
-            // Old columns use another time base. Do not relabel those samples.
-            self.bars.fill(0.);
-            self.offset = 0.;
-            self.graph_seconds = p.graph_seconds;
-        }
-        self.readout_ms = p.readout_ms;
-    }
-    fn advance(&mut self, ms: f64, value: f64) {
-        let bin_ms = self.graph_seconds as f64 * 1000. / COLUMNS as f64;
-        let mut left = ms.min(COLUMNS as f64 * bin_ms);
-        while left > 0. {
-            if self.offset >= bin_ms {
-                self.bars.rotate_left(1);
-                self.bars[COLUMNS - 1] = 0.;
-                self.offset = 0.;
-            }
-            let part = left.min(bin_ms - self.offset);
-            self.bars[COLUMNS - 1] = self.bars[COLUMNS - 1].max(value);
-            self.offset += part;
-            left -= part;
-        }
-    }
-    pub fn update(&mut self, pid: u32, at: u128, history: &[f64], fresh: &[f64], changed: bool) {
-        if self.pid != pid || history.is_empty() {
-            *self = Self {
-                readout_ms: self.readout_ms,
-                graph_seconds: self.graph_seconds,
-                ..Self::new()
-            };
-            self.pid = pid;
-        }
-        // Age of the last packet, not latency or frame time. Quantize the
-        // warning separately so an idle stream cannot redraw on every tick.
-        self.waiting_ms = if self.mean.is_some() && fresh.is_empty() {
-            let gap = at.saturating_sub(self.last_data).min(60000) as u16;
-            if u128::from(gap) >= crate::benchmark::LATE_MS {
-                gap / 250 * 250
-            } else {
-                0
-            }
-        } else {
-            0
-        };
-        if history.is_empty() || fresh.is_empty() {
-            return;
-        }
-        if changed && self.mean.is_some() {
-            let gap = at.saturating_sub(self.last_data) as f64 - fresh.iter().sum::<f64>();
-            if gap > 0. {
-                self.advance(gap, 0.);
-            }
-        }
-        for &ms in fresh {
-            self.advance(ms, ms);
-        }
-        self.last_data = at;
-        if changed
-            || self.mean.is_none()
-            || at.saturating_sub(self.last_text) >= u128::from(self.readout_ms)
-        {
-            let (mut sum, mut n) = (0., 0);
-            for ms in history.iter().rev() {
-                sum += ms;
-                n += 1;
-                if sum >= 500. {
-                    break;
-                }
-            }
-            self.mean = Some(sum / n as f64);
-            self.last_text = at;
-        }
-    }
-}
-#[test]
-fn graph_preserves_peaks_and_text_uses_a_slower_clock() {
-    let mut view = FrameView::new();
-    view.update(1, 100, &[5.; 20], &[5.; 20], true);
-    assert_eq!(view.bars.iter().filter(|v| **v > 0.).count(), 5);
-    view.update(1, 200, &[10.; 10], &[10.; 10], false);
-    assert_eq!(view.mean, Some(5.));
-    assert_eq!(view.bars.iter().filter(|v| **v > 0.).count(), 10);
-    view.update(1, 400, &[10.; 50], &[40., 5.], false);
-    assert_eq!(view.mean, Some(10.));
-    assert!(view.bars.contains(&40.));
-    view.update(1, 700, &[8.], &[8.], true);
-    assert!(view.bars.contains(&40.));
-    assert_eq!(view.mean, Some(8.));
-    view.update(2, 710, &[], &[], true);
-    assert_eq!(view.mean, None);
-    assert!(view.bars.iter().all(|v| *v == 0.));
 }
 
 pub struct Canvas {
@@ -1814,31 +1693,6 @@ fn profile_speed_buttons_are_independent_from_switches() {
         click(&mut c, 204, 193);
     }
     assert_eq!(c, old);
-}
-#[test]
-fn packet_wait_is_not_a_frame_and_speed_survives_reset() {
-    let mut view = FrameView::new();
-    let mut layout = Config::default().layouts[0].clone();
-    layout.graph_seconds = 6;
-    layout.readout_ms = 1000;
-    view.configure(&layout);
-    view.update(7, 0, &[5.; 40], &[5.; 40], true);
-    assert_eq!(view.bars.iter().filter(|v| **v > 0.).count(), 5);
-    let bars = view.bars;
-    view.update(7, 499, &[5.], &[], false);
-    assert_eq!(view.waiting_ms, 0);
-    view.update(7, 897, &[5.], &[], false);
-    assert_eq!(view.waiting_ms, 750);
-    assert_eq!(bars, view.bars);
-    view.update(7, 900, &[10.], &[10.; 90], false);
-    assert_eq!(view.waiting_ms, 0);
-    assert_eq!(view.mean, Some(5.));
-    view.update(7, 1001, &[10.], &[10.; 10], false);
-    assert_eq!(view.mean, Some(10.));
-    view.update(8, 2000, &[], &[], true);
-    assert_eq!(view.waiting_ms, 0);
-    assert_eq!(view.graph_seconds, 6);
-    assert_eq!(view.mean, None);
 }
 #[test]
 fn click_targets_match_every_profile() {

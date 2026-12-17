@@ -107,6 +107,7 @@ pub struct Config {
     pub temp_warn_c: u8,
     pub block_order: u8,
     pub rules: std::collections::BTreeMap<String, bool>,
+    pub app_profiles: std::collections::BTreeMap<String, usize>,
     pub hide_key: u8,
     pub elevate: bool,
     #[serde(skip)]
@@ -149,6 +150,7 @@ impl Default for Config {
             temp_warn_c: 0,
             block_order: 0,
             rules: Default::default(),
+            app_profiles: Default::default(),
             hide_key: 0,
             elevate: false,
             startup: false,
@@ -183,6 +185,7 @@ impl Config {
             || !TEMP_WARNS.contains(&c.temp_warn_c)
             || c.block_order > 2
             || c.current >= MODES.len()
+            || c.app_profiles.values().any(|&v| v >= MODES.len())
             || c.layouts.iter().any(|p| {
                 !p.extra.valid()
                     || !READOUT_MS.contains(&p.readout_ms)
@@ -265,6 +268,39 @@ impl Config {
     pub fn cycle(&mut self) {
         self.current = (self.current + 1) % 3;
     }
+    pub fn profile_for(&self, app: &str) -> usize {
+        self.app_profiles
+            .get(app)
+            .copied()
+            .filter(|&v| v < MODES.len())
+            .unwrap_or(self.current)
+    }
+    pub fn cycle_for(&mut self, app: &str) {
+        if let Some(&bound) = self.app_profiles.get(app) {
+            self.app_profiles
+                .insert(app.to_owned(), (bound + 1) % MODES.len());
+        } else {
+            self.cycle();
+        }
+    }
+}
+#[test]
+fn per_app_profile_binding_falls_back_and_persists() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.profile_for("z:\\games\\alpha.exe"), 0);
+    cfg.app_profiles.insert("z:\\games\\alpha.exe".into(), 2);
+    assert_eq!(cfg.profile_for("z:\\games\\alpha.exe"), 2);
+    cfg.cycle_for("z:\\games\\alpha.exe");
+    assert_eq!(cfg.profile_for("z:\\games\\alpha.exe"), 0);
+    assert_eq!(cfg.current, 0);
+    cfg.cycle_for("z:\\games\\beta.exe");
+    assert_eq!(cfg.current, 1);
+    assert_eq!(cfg.profile_for("z:\\games\\beta.exe"), 1);
+    let roundtrip: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(roundtrip.profile_for("z:\\games\\alpha.exe"), 0);
+    assert_eq!(roundtrip.profile_for("z:\\games\\beta.exe"), 1);
+    let legacy: Config = serde_json::from_str("{}").unwrap();
+    assert!(legacy.app_profiles.is_empty());
 }
 #[test]
 fn persistence() {
