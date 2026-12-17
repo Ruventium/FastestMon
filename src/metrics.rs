@@ -2,6 +2,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     ptr::{null, null_mut},
+    time::{Duration, Instant},
 };
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows_sys::Win32::{
@@ -34,6 +35,8 @@ pub struct Snapshot {
     pub capacity: Option<u64>,
     pub used: u64,
     pub total: u64,
+    pub commit_used: u64,
+    pub commit_total: u64,
     pub cpu: Option<f64>,
     pub clocks: Vec<(String, u32)>,
     pub loads: Vec<f64>,
@@ -70,11 +73,12 @@ fn unverified_gpu_readings_rank_last() {
 }
 #[test]
 fn shared_desktop_surfaces_do_not_displace_games() {
-    let rows = ["DWM.EXE", "editor", "game"].map(|name| Row {
+    let rows = ["DWM.EXE", "csrss.exe", "editor", "game"].map(|name| Row {
         pid: if name == "game" { 8 } else { 1 },
         name: name.into(),
         ..Default::default()
     });
+    assert!(rows[0].compositor() && rows[1].compositor());
     assert!(top(&rows, 0, 1)[0].compositor());
     assert_eq!(ranked(&rows, 0, 1, true)[0].name, "editor");
     assert_eq!(ranked(&rows, 8, 1, true)[0].name, "game");
@@ -85,7 +89,10 @@ pub fn top(rows: &[Row], pid: u32, n: usize) -> Vec<&Row> {
 }
 impl Row {
     pub fn compositor(&self) -> bool {
-        self.name.eq_ignore_ascii_case("dwm.exe") || self.name.eq_ignore_ascii_case("dwm")
+        self.name.eq_ignore_ascii_case("dwm.exe")
+            || self.name.eq_ignore_ascii_case("dwm")
+            || self.name.eq_ignore_ascii_case("csrss.exe")
+            || self.name.eq_ignore_ascii_case("csrss")
     }
 }
 // DWM references shared surfaces. Keep its counter outside the app ranking.
@@ -295,6 +302,20 @@ impl Drop for Query {
 }
 type Data = HashMap<String, f64>;
 impl Query {
+    fn open() -> Result<Self, String> {
+        let mut handle = null_mut();
+        let code = unsafe { PdhOpenQueryW(null(), 0, &mut handle) };
+        if code != 0 {
+            return Err(format!("PDH {code}"));
+        }
+        Ok(Self {
+            handle,
+            items: HashMap::new(),
+        })
+    }
+    fn collect(&self) -> bool {
+        unsafe { PdhCollectQueryData(self.handle) == 0 }
+    }
     fn add(&mut self, id: &'static str, path: &str) -> bool {
         let mut c = null_mut();
         if unsafe { PdhAddEnglishCounterW(self.handle, wide(path).as_ptr(), 0, &mut c) } == 0 {
@@ -350,23 +371,45 @@ impl Query {
         values
     }
 }
+fn seed_gpu_nodes(devices: &Devices) -> HashMap<String, (Instant, Vec<i64>)> {
+    let now = Instant::now();
+    devices
+        .keys()
+        .filter_map(|luid| {
+            let key = format!("{luid}_phys_0");
+            crate::wddm::node_running_times(&key).map(|times| (key, (now, times)))
+        })
+        .collect()
+}
+fn open_ram_query() -> Option<Query> {
+    let mut q = Query::open().ok()?;
+    for category in ["Process V2", "Process"] {
+        let path = |metric: &str| format!(r"\{category}(*)\{metric}");
+        if q.add("id", &path("ID Process")) && q.add("private", &path("Working Set - Private")) {
+            q.add("commit", &path("Private Bytes"));
+            return Some(q);
+        }
+    }
+    None
+}
+fn open_gpu_query() -> Option<Query> {
+    let mut q = Query::open().ok()?;
+    q.add("dedicated", r"\GPU Process Memory(*)\Dedicated Usage");
+    q.add("shared", r"\GPU Process Memory(*)\Shared Usage");
+    Some(q)
+}
 pub struct Sampler {
     q: Query,
+    ram_q: Option<Query>,
+    gpu_q: Option<Query>,
+    gpu_nodes: HashMap<String, (Instant, Vec<i64>)>,
     devices: Devices,
     groups: HashMap<String, CpuClass>,
     ram_rates: Vec<u32>,
 }
 impl Sampler {
     pub fn new() -> Result<Self, String> {
-        let mut handle = null_mut();
-        let code = unsafe { PdhOpenQueryW(null(), 0, &mut handle) };
-        if code != 0 {
-            return Err(format!("PDH {code}"));
-        }
-        let mut q = Query {
-            handle,
-            items: HashMap::new(),
-        };
+        let mut q = Query::open()?;
         for (key, path) in [
             ("cpu", r"\Processor Information(*)\% Processor Time"),
             ("clock", r"\Processor Information(*)\Processor Frequency"),
@@ -376,31 +419,35 @@ impl Sampler {
             ),
             ("system_gpu", r"\GPU Adapter Memory(*)\Shared Usage"),
             ("gpu", r"\GPU Adapter Memory(*)\Dedicated Usage"),
-            ("dedicated", r"\GPU Process Memory(*)\Dedicated Usage"),
-            ("shared", r"\GPU Process Memory(*)\Shared Usage"),
-            ("engine", r"\GPU Engine(*)\Utilization Percentage"),
         ] {
             q.add(key, path);
         }
-        for category in ["Process V2", "Process"] {
-            let path = |metric: &str| format!(r"\{category}(*)\{metric}");
-            if q.add("id", &path("ID Process")) && q.add("private", &path("Working Set - Private"))
-            {
-                q.add("commit", &path("Private Bytes"));
-                break;
-            }
-        }
-        unsafe {
-            PdhCollectQueryData(q.handle);
-        }
+        q.collect();
+        let devices = adapters();
         Ok(Self {
             q,
-            devices: adapters(),
+            ram_q: None,
+            gpu_q: None,
+            gpu_nodes: seed_gpu_nodes(&devices),
+            devices,
             groups: classes(),
             ram_rates: crate::memory::rates(),
         })
     }
-    pub fn sample(&self, preferred: &str) -> Result<Snapshot, String> {
+    #[allow(dead_code)]
+    pub fn reset_baselines(&mut self) {
+        self.q.collect();
+        self.gpu_nodes = seed_gpu_nodes(&self.devices);
+    }
+    pub fn sample(&mut self, preferred: &str) -> Result<Snapshot, String> {
+        self.sample_with(preferred, true, true)
+    }
+    pub fn sample_with(
+        &mut self,
+        preferred: &str,
+        want_gpu_rows: bool,
+        want_ram_rows: bool,
+    ) -> Result<Snapshot, String> {
         let mut s = Snapshot {
             ram_rates: self.ram_rates.clone(),
             ..Default::default()
@@ -412,7 +459,9 @@ impl Sampler {
             };
             if GlobalMemoryStatusEx(&mut mem) != 0 {
                 s.total = mem.ullTotalPhys;
-                s.used = s.total - mem.ullAvailPhys;
+                s.used = s.total.saturating_sub(mem.ullAvailPhys);
+                s.commit_total = mem.ullTotalPageFile;
+                s.commit_used = s.commit_total.saturating_sub(mem.ullAvailPageFile);
             }
             if PdhCollectQueryData(self.q.handle) != 0 {
                 return Err("PDH sample failed".into());
@@ -489,25 +538,34 @@ impl Sampler {
                 (values.iter().sum::<f64>() / values.len() as f64).round() as u32,
             ));
         }
-        let procs = names();
+        let procs = (want_gpu_rows || want_ram_rows).then(names);
         let row = |pid: u32, v: f64, extra: Option<f64>| Row {
             pid,
             name: procs
-                .get(&pid)
-                .cloned()
+                .as_ref()
+                .and_then(|map| map.get(&pid).cloned())
                 .unwrap_or_else(|| format!("PID {pid}")),
             bytes: v as u64,
             extra: extra.map(|x| x as u64),
         };
-        let ids = q.read("id");
-        let commit = q.read("commit");
-        for (k, v) in q.read("private") {
-            if let Some(&id) = ids.get(&k)
-                && id > 0.
-                && v > 0.
-                && k != "_total"
+        if want_ram_rows {
+            if self.ram_q.is_none() {
+                self.ram_q = open_ram_query();
+            }
+            if let Some(ram_q) = &self.ram_q
+                && ram_q.collect()
             {
-                s.ram_rows.push(row(id as u32, v, commit.get(&k).copied()));
+                let ids = ram_q.read("id");
+                let commit = ram_q.read("commit");
+                for (k, v) in ram_q.read("private") {
+                    if let Some(&id) = ids.get(&k)
+                        && id > 0.
+                        && v > 0.
+                        && k != "_total"
+                    {
+                        s.ram_rows.push(row(id as u32, v, commit.get(&k).copied()));
+                    }
+                }
             }
         }
         let dedicated = q.read("gpu");
@@ -524,32 +582,41 @@ impl Sampler {
                 s.gpu = name.clone();
                 s.capacity = Some(*cap);
             }
-            let mut engines = HashMap::<String, f64>::new();
-            for (inst, pct) in q.read("engine") {
-                if let Some((_, suffix)) = inst.split_once(&key) {
-                    *engines.entry(suffix.into()).or_default() += pct;
+            let now = Instant::now();
+            if let Some(curr) = crate::wddm::node_running_times(&key) {
+                if let Some((prev_t, prev)) = self.gpu_nodes.get(&key) {
+                    let elapsed = now.saturating_duration_since(*prev_t);
+                    if elapsed <= Duration::from_secs(5) {
+                        s.gpu_busy = crate::wddm::busy_percent(prev, &curr, elapsed);
+                    }
                 }
+                self.gpu_nodes.insert(key.clone(), (now, curr));
             }
-            s.gpu_busy = engines
-                .values()
-                .copied()
-                .reduce(f64::max)
-                .map(|v| v.min(100.));
-            let shared = q.read("shared");
-            let dedicated = q.read("dedicated");
-            let mut instances: Vec<_> = dedicated.keys().chain(shared.keys()).collect();
-            instances.sort();
-            instances.dedup();
-            for k in instances {
-                if let Some((id, adapter)) = k.strip_prefix("pid_").and_then(|k| k.split_once('_'))
-                    && adapter == key
-                    && let Ok(pid) = id.parse::<u32>()
-                    && pid > 0
+            if want_gpu_rows {
+                if self.gpu_q.is_none() {
+                    self.gpu_q = open_gpu_query();
+                }
+                if let Some(gpu_q) = &self.gpu_q
+                    && gpu_q.collect()
                 {
-                    let v = dedicated.get(k).copied().unwrap_or(0.);
-                    let other = shared.get(k).copied();
-                    if v > 0. || other.unwrap_or_default() > 0. {
-                        s.gpu_rows.push(row(pid, v, other));
+                    let shared = gpu_q.read("shared");
+                    let dedicated = gpu_q.read("dedicated");
+                    let mut instances: Vec<_> = dedicated.keys().chain(shared.keys()).collect();
+                    instances.sort();
+                    instances.dedup();
+                    for k in instances {
+                        if let Some((id, adapter)) =
+                            k.strip_prefix("pid_").and_then(|k| k.split_once('_'))
+                            && adapter == key
+                            && let Ok(pid) = id.parse::<u32>()
+                            && pid > 0
+                        {
+                            let v = dedicated.get(k).copied().unwrap_or(0.);
+                            let other = shared.get(k).copied();
+                            if v > 0. || other.unwrap_or_default() > 0. {
+                                s.gpu_rows.push(row(pid, v, other));
+                            }
+                        }
                     }
                 }
             }

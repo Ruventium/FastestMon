@@ -15,6 +15,7 @@ pub struct Sensors {
     pub memory_mhz: Option<f64>,
     pub gpu_watts: Option<f64>,
     pub fans: Vec<u32>,
+    pub fan_percent: Option<u32>,
     pub power_percent: Option<f64>,
     pub voltage_mv: Option<u32>,
 }
@@ -244,6 +245,7 @@ impl Intel {
                 .filter(|v| *v <= 30000.)
                 .map(|v| v.round() as u32)
                 .collect(),
+            fan_percent: None,
         }
     }
 }

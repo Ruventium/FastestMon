@@ -1,10 +1,14 @@
 //! Place the panel using the selected display's physical pixels, including
 //! monitors to the left or above the primary screen (negative coordinates).
 use crate::config::Layout;
-use windows_sys::Win32::{
-    Foundation::HWND,
-    Graphics::Gdi::*,
-    UI::{HiDpi::*, WindowsAndMessaging::*},
+use std::ptr::{null, null_mut};
+use windows_sys::{
+    Win32::{
+        Foundation::{HWND, LPARAM, RECT},
+        Graphics::Gdi::*,
+        UI::{HiDpi::*, WindowsAndMessaging::*},
+    },
+    core::BOOL,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,34 +20,85 @@ pub struct Viewport {
     dpi: u32,
 }
 
+unsafe fn from_monitor(monitor: HMONITOR) -> Option<Viewport> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return None;
+    }
+    let (mut x, mut y) = (0, 0);
+    if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) } != 0 || x == 0 {
+        x = unsafe { GetDpiForSystem() };
+    }
+    let area = info.rcWork;
+    Some(Viewport {
+        left: area.left,
+        top: area.top,
+        width: area.right - area.left,
+        height: area.bottom - area.top,
+        dpi: x,
+    })
+}
+
+fn monitors() -> Vec<HMONITOR> {
+    unsafe extern "system" fn collect(
+        monitor: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+            let entries = unsafe { &mut *(data as *mut Vec<(i32, i32, HMONITOR)>) };
+            entries.push((info.rcWork.left, info.rcWork.top, monitor));
+        }
+        1
+    }
+    let mut entries = Vec::<(i32, i32, HMONITOR)>::new();
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            null(),
+            Some(collect),
+            std::ptr::from_mut(&mut entries) as LPARAM,
+        );
+    }
+    entries.sort_by_key(|&(left, top, _)| (left, top));
+    entries.into_iter().map(|(_, _, m)| m).collect()
+}
+
+pub fn monitor_count() -> u8 {
+    monitors().len().clamp(1, 8) as u8
+}
+
 impl Viewport {
+    pub fn for_preference(window: HWND, pref: u8) -> Self {
+        if let Some(index) = pref.checked_sub(1)
+            && let Some(&monitor) = monitors().get(index as usize)
+            && let Some(view) = unsafe { from_monitor(monitor) }
+        {
+            return view;
+        }
+        Self::for_window(window)
+    }
+
     pub fn for_window(window: HWND) -> Self {
         unsafe {
             let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetMonitorInfoW(monitor, &mut info) == 0 {
-                return Self {
-                    left: 0,
-                    top: 0,
-                    width: GetSystemMetrics(SM_CXSCREEN),
-                    height: GetSystemMetrics(SM_CYSCREEN),
-                    dpi: GetDpiForSystem(),
-                };
+            if let Some(view) = from_monitor(monitor) {
+                return view;
             }
-            let (mut x, mut y) = (0, 0);
-            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) != 0 || x == 0 {
-                x = GetDpiForSystem();
-            }
-            let area = info.rcWork;
             Self {
-                left: area.left,
-                top: area.top,
-                width: area.right - area.left,
-                height: area.bottom - area.top,
-                dpi: x,
+                left: 0,
+                top: 0,
+                width: GetSystemMetrics(SM_CXSCREEN),
+                height: GetSystemMetrics(SM_CYSCREEN),
+                dpi: GetDpiForSystem(),
             }
         }
     }

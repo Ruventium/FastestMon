@@ -65,6 +65,7 @@ pub struct Reading {
     pub celsius: Option<f64>,
     pub watts: Option<f64>,
     pub amd: bool,
+    pub throttling: bool,
     pub error: Option<u32>,
 }
 #[derive(Default)]
@@ -74,6 +75,12 @@ impl Monitor {
         match self.0.get_or_insert_with(Session::open) {
             Ok(session) => session.sample(),
             Err(status) => *status,
+        }
+    }
+    #[allow(dead_code)]
+    pub fn reset(&mut self) {
+        if let Some(Ok(session)) = &mut self.0 {
+            session.previous = None;
         }
     }
 }
@@ -229,12 +236,17 @@ impl Session {
         }
     }
     fn sample(&mut self) -> Reading {
-        let celsius = match self.cpu {
-            Cpu::Intel => self
-                .target
-                .zip(self.msr(0x1b1))
-                .and_then(|(tj, status)| intel_package(tj, status)),
-            Cpu::Amd => self.amd_temp(),
+        let (celsius, throttling) = match self.cpu {
+            Cpu::Intel => {
+                let status = self.msr(0x1b1);
+                (
+                    self.target
+                        .zip(status)
+                        .and_then(|(tj, s)| intel_package(tj, s)),
+                    intel_throttling(status),
+                )
+            }
+            Cpu::Amd => (self.amd_temp(), false),
         };
         let energy = self.msr(match self.cpu {
             Cpu::Intel => 0x611,
@@ -258,9 +270,13 @@ impl Session {
             celsius,
             watts,
             amd: self.cpu == Cpu::Amd,
+            throttling,
             error: None,
         }
     }
+}
+fn intel_throttling(status: Option<u32>) -> bool {
+    status.is_some_and(|st| st != 0 && st != u32::MAX && (st & 1) != 0)
 }
 fn intel_package(tj: u32, status: u32) -> Option<f64> {
     if status == u32::MAX || status == 0 {
@@ -285,6 +301,14 @@ fn power(before: u32, after: u32, joules: f64, dt: f64) -> Option<f64> {
     // The 32-bit package energy counter wraps. Discard stale and reset samples.
     let w = after.wrapping_sub(before) as f64 * joules / dt;
     ((0.05..=5.0).contains(&dt) && w > 0. && w <= 1500.).then_some(w)
+}
+#[test]
+fn intel_throttling_bit_and_invalid_guards() {
+    assert!(!intel_throttling(None));
+    assert!(!intel_throttling(Some(0)));
+    assert!(!intel_throttling(Some(u32::MAX)));
+    assert!(!intel_throttling(Some(64 << 16)));
+    assert!(intel_throttling(Some((64 << 16) | 1)));
 }
 #[test]
 fn temperature_decoding() {

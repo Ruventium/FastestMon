@@ -70,7 +70,7 @@ fn usage(seconds: f64) -> Value {
         json!({"cpu_percent_machine":cpu,"working_set_bytes":ok.then_some(m.WorkingSetSize),"peak_bytes":ok.then_some(m.PeakWorkingSetSize)})
     }
 }
-fn hardware(sampler: Option<&Sampler>, drivers: &mut Drivers) -> Value {
+fn hardware(sampler: Option<&mut Sampler>, drivers: &mut Drivers) -> Value {
     let Some(mut s) = sampler.and_then(|q| q.sample("").ok()) else {
         return Value::Null;
     };
@@ -87,7 +87,7 @@ fn hardware(sampler: Option<&Sampler>, drivers: &mut Drivers) -> Value {
         .collect();
     json!({"wddm_resident_non_aperture_bytes":s.adapter_key.as_deref().and_then(crate::wddm::resident_segments),"desktop_compositors":desktop,"gpu":s.gpu,"vram_bytes":s.capacity,"vram_used_bytes":s.video,"gpu_load":s.gpu_busy,
  "source":s.telemetry,"power_percent":d.power_percent,"node0_mv":d.voltage_mv,"gpu_c":d.core_c,"vram_c":d.memory_c,"gpu_mhz":d.core_mhz,"vram_mhz":d.memory_mhz,"gpu_w":d.gpu_watts,"fans_rpm":d.fans,
- "ram_configured_mt_s":s.ram_rates,"ram_bytes":s.total,"ram_used_bytes":s.used,"cpu_load":s.cpu,"cpu_c":s.package.celsius,"cpu_w":s.package.watts,"pawnio":s.package.status,"pawnio_error":s.package.error,"amd_tctl":s.package.amd,"cpu_mhz":s.clocks,"effective_mhz":s.effective,
+ "ram_configured_mt_s":s.ram_rates,"ram_bytes":s.total,"ram_used_bytes":s.used,"cpu_load":s.cpu,"cpu_c":s.package.celsius,"cpu_w":s.package.watts,"cpu_throttling":s.package.throttling,"pawnio":s.package.status,"pawnio_error":s.package.error,"amd_tctl":s.package.amd,"cpu_mhz":s.clocks,"effective_mhz":s.effective,
  "core_mhz":s.core_mhz,"battery":s.battery,"thread_count_sampled":s.loads.len(),"ram_top_named":crate::metrics::top(&s.ram_rows,0,10).iter().filter(|r|!r.name.is_empty()).count(),"commit_rows":s.ram_rows.iter().filter(|r|r.extra.is_some()).count(),"shared_rows":s.gpu_rows.iter().filter(|r|r.extra.is_some()).count(),"ram_rows":s.ram_rows.len(),"vram_rows":s.gpu_rows.len()})
 }
 fn display_evidence(text: &str) -> Value {
@@ -241,11 +241,11 @@ pub fn run() -> Value {
     // Match the main monitor: a slow PDH or driver read must not delay frame polling.
     let (stop, done) = std::sync::mpsc::channel::<()>();
     let sensors = std::thread::spawn(move || {
-        let sampler = Sampler::new().ok();
+        let mut sampler = Sampler::new().ok();
         let mut drivers = Drivers::default();
         let mut latest = Value::Null;
         loop {
-            let snapshot = hardware(sampler.as_ref(), &mut drivers);
+            let snapshot = hardware(sampler.as_mut(), &mut drivers);
             if !snapshot.is_null() {
                 latest = snapshot;
             }

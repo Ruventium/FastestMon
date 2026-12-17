@@ -504,10 +504,25 @@ impl Canvas {
                 } else {
                     &p.extra.gpu
                 };
+                let mon = if p.extra.monitor == 0 {
+                    "Монитор: Авто".into()
+                } else {
+                    format!("Монитор: #{}", p.extra.monitor)
+                };
                 self.text(20, 468, 160, "Видеокарта", BLUE, 0);
-                self.pill(184, 463, 436, 32, 8, BOX);
-                self.text(196, 468, 404, gpu, INK, 0);
-                self.text(600, 468, 18, "›", ACCENT, 1);
+                self.pill(184, 463, 272, 32, 8, BOX);
+                self.text(196, 468, 238, gpu, INK, 0);
+                self.text(436, 468, 16, "›", ACCENT, 1);
+                self.pill(464, 463, 156, 32, 8, BOX);
+                self.text(
+                    474,
+                    468,
+                    124,
+                    &mon,
+                    if p.extra.monitor > 0 { ACCENT } else { INK },
+                    0,
+                );
+                self.text(600, 468, 16, "›", ACCENT, 1);
                 self.text(20, 510, 160, "Источник GPU", BLUE, 0);
                 for (i, title) in ["Авто", "WDDM", "Intel IGCL", "NVML"].iter().enumerate() {
                     let x = 184 + 110 * i as i32;
@@ -996,6 +1011,11 @@ impl Canvas {
                 for r in ranked(rows, pid, if limit == 0 { p.rows } else { limit }, i == 5) {
                     let invalid = i == 5 && s.video.is_some_and(|used| r.bytes > used);
                     warning |= invalid;
+                    let active_row = pid != 0 && r.pid == pid;
+                    if active_row {
+                        let row_h = if full || percent { 36 } else { 20 };
+                        self.pill(6, y - 2, w - 12, row_h, 6, 0x1d2338);
+                    }
                     let name = r.name.trim_end_matches(".exe");
                     self.text(
                         12,
@@ -1057,7 +1077,14 @@ impl Canvas {
                 }
                 if i == 5 {
                     for r in rows.iter().filter(|r| r.compositor()) {
-                        self.text(12, y, right - 106, "DWM · вкл. общие", DIM, 0);
+                        let label = if r.name.eq_ignore_ascii_case("csrss.exe")
+                            || r.name.eq_ignore_ascii_case("csrss")
+                        {
+                            "CSRSS · вкл. общие"
+                        } else {
+                            "DWM · вкл. общие"
+                        };
+                        self.text(12, y, right - 106, label, DIM, 0);
                         let invalid = s.video.is_some_and(|used| r.bytes > used);
                         warning |= invalid;
                         if invalid {
@@ -1148,6 +1175,8 @@ impl Canvas {
                 }
                 if let Some(rpm) = t.fans.first() {
                     lines.push(format!("Вентилятор    {rpm} об/мин"));
+                } else if let Some(pct) = t.fan_percent {
+                    lines.push(format!("Вентилятор    {pct}%"));
                 }
                 if let Some(power) = t.power_percent {
                     lines.push(format!("Мощность    {power:.1}%"));
@@ -1175,9 +1204,7 @@ impl Canvas {
                         value(t.memory_c),
                         value(t.memory_mhz)
                     ),
-                    if t.fans.is_empty() {
-                        "Вентиляторы    —".into()
-                    } else {
+                    if !t.fans.is_empty() {
                         format!(
                             "{} об/мин",
                             t.fans
@@ -1186,6 +1213,10 @@ impl Canvas {
                                 .collect::<Vec<_>>()
                                 .join("  /  ")
                         )
+                    } else if let Some(pct) = t.fan_percent {
+                        format!("Вентилятор    {pct}%")
+                    } else {
+                        "Вентиляторы    —".into()
                     },
                 ];
                 for line in lines {
@@ -1215,17 +1246,22 @@ impl Canvas {
         }
         if e[6]
             && p.extra.cpu_sensors.unwrap_or(c.current != 1)
-            && (s.package.celsius.is_some() || s.package.watts.is_some())
+            && (s.package.celsius.is_some() || s.package.watts.is_some() || s.package.throttling)
         {
             let name = if s.package.amd { "Tctl   " } else { "" };
             let temp = s.package.celsius.map_or("—".into(), |t| format!("{t:.0}"));
             let watts = s.package.watts.map_or("—".into(), |w| format!("{w:.1}"));
+            let throt = if s.package.throttling {
+                "  ·  THROT"
+            } else {
+                ""
+            };
             self.text(
                 12,
                 y,
                 w - 24,
-                &format!("{name}{temp} °C    {watts} Вт"),
-                DIM,
+                &format!("{name}{temp} °C    {watts} Вт{throt}"),
+                if s.package.throttling { 0xffaf89 } else { DIM },
                 0,
             );
             y += 19;
@@ -1311,6 +1347,20 @@ impl Canvas {
             y += 23;
             meter(Some(s.used), Some(s.total), y, LILAC);
             y += 2;
+            if s.commit_total > 0 {
+                self.text(
+                    12,
+                    y + 4,
+                    w - 24,
+                    &format!(
+                        "Commit    {}",
+                        memory(Some(s.commit_used), Some(s.commit_total))
+                    ),
+                    DIM,
+                    0,
+                );
+                y += 22;
+            }
         }
         if p.extra.ram_speed {
             let rates = s
@@ -1555,7 +1605,7 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
         e.ram_speed = !e.ram_speed;
         return Action::None;
     }
-    if advanced && (463..495).contains(&y) && (184..620).contains(&x) {
+    if advanced && (463..495).contains(&y) && (184..456).contains(&x) {
         let mut choices = adapters().into_values().map(|d| d.0).collect::<Vec<_>>();
         choices.sort();
         choices.insert(0, String::new());
@@ -1565,6 +1615,12 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
             .position(|v| *v == p.gpu)
             .map_or(0, |n| (n + 1) % choices.len());
         p.gpu = choices[i].clone();
+        return Action::None;
+    }
+    if advanced && (463..495).contains(&y) && (464..620).contains(&x) {
+        let count = crate::viewport::monitor_count().clamp(1, 8);
+        let m = &mut c.layouts[c.current].extra.monitor;
+        *m = (*m + 1) % (count + 1);
         return Action::None;
     }
     if advanced && (505..537).contains(&y) && (184..620).contains(&x) && (x - 184) % 110 < 106 {
@@ -1760,6 +1816,8 @@ fn example_data() -> Snapshot {
         capacity: Some(12 << 30),
         used: 16 << 30,
         total: 64 << 30,
+        commit_used: 34 << 30,
+        commit_total: 68 << 30,
         clocks: vec![("P".into(), 5200), ("E".into(), 4000), ("LPE".into(), 1800)],
         effective: Some(1570.),
         loads: (0..24).map(|i| ((i * 31) % 100) as f64).collect(),
@@ -1778,6 +1836,7 @@ fn example_data() -> Snapshot {
             memory_mhz: Some(2406.),
             gpu_watts: Some(151.),
             fans: vec![1600, 1614, 1593],
+            fan_percent: None,
             power_percent: None,
             voltage_mv: None,
         },
@@ -1909,6 +1968,36 @@ fn advanced_controls_are_local_to_current_profile() {
     assert_eq!(restored, c);
     let canvas = Canvas::new(null_mut()).unwrap();
     assert_eq!(canvas.settings(&restored, true, "ok", "", ""), MENU);
+    if let Some(dir) = std::env::var_os("FASTESTMON_PREVIEW") {
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: 1024,
+                biHeight: -1400,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![0u8; 1024 * 1400 * 4];
+        unsafe {
+            SelectObject(canvas.dc, canvas.old);
+            let rows = GetDIBits(
+                canvas.dc,
+                canvas.bitmap,
+                0,
+                1400,
+                pixels.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            SelectObject(canvas.dc, canvas.bitmap);
+            assert_eq!(rows, 1400);
+        }
+        let path = std::path::PathBuf::from(dir).join("panel-advanced-640-646.raw");
+        std::fs::write(path, pixels).unwrap();
+    }
     assert!(matches!(menu_click(&mut c, 540, 605, true), Action::Apply));
 }
 
@@ -1921,6 +2010,19 @@ fn package_sensor_control_is_profile_specific() {
     menu_click(&mut c, 80, 566, true);
     assert_eq!(c.layouts[1].extra.cpu_sensors, Some(true));
     assert_eq!(c.layouts[2].extra.cpu_sensors, None);
+}
+
+#[test]
+fn monitor_preference_cycles_and_persists() {
+    let mut c = Config::default();
+    assert_eq!(c.layouts[0].extra.monitor, 0);
+    menu_click(&mut c, 540, 478, true);
+    assert_eq!(c.layouts[0].extra.monitor, 1);
+    assert_eq!(c.layouts[1].extra.monitor, 0);
+    let roundtrip: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(roundtrip.layouts[0].extra.monitor, 1);
+    let legacy: Config = serde_json::from_str("{}").unwrap();
+    assert_eq!(legacy.layouts[0].extra.monitor, 0);
 }
 
 #[test]

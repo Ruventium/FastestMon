@@ -64,6 +64,7 @@ fn startup_wait(elapsed: Duration, received: bool) -> u32 {
     }
 }
 const STALE: Duration = Duration::from_millis(1800);
+const CHAIN_WINDOW: Duration = Duration::from_millis(250);
 const KERNEL: GUID = GUID::from_u128(0x802ec45a_1e99_4b83_9920_87c98277ba9d);
 const DXGI: GUID = GUID::from_u128(0xca11c036_0102_4a2d_a6ad_f03cfed5d3c9);
 const PRESENT_START: u16 = 42;
@@ -102,6 +103,12 @@ struct Present {
     pid: u32,
     chain: u64,
     timestamp: i64,
+}
+
+struct ChainState {
+    stamp: i64,
+    seen: Instant,
+    recent: VecDeque<Instant>,
 }
 
 struct Context {
@@ -552,7 +559,7 @@ pub struct Capture {
     external: Option<External>,
     pub console_start: Option<Instant>,
     feed: Option<Receiver<Interval>>,
-    last: HashMap<u64, (i64, usize, Instant)>,
+    last: HashMap<u64, ChainState>,
     kernel: bool,
     last_dxgi: Option<Instant>,
     primary_chain: Option<u64>,
@@ -677,6 +684,96 @@ impl Capture {
             self.etw_error, self.service_ready, self.rejected_overlap
         )
     }
+    fn observe_present(&mut self, event: Present, frequency: f64, now: Instant) {
+        if event.kernel {
+            if self
+                .last_dxgi
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(500))
+            {
+                return;
+            }
+        } else {
+            self.last_dxgi = Some(now);
+        }
+        if self.kernel != event.kernel {
+            self.kernel = event.kernel;
+            self.last.clear();
+            self.primary_chain = None;
+            self.primary.clear();
+            self.fresh.clear();
+            self.discontinuity = true;
+        }
+        if self.last.len() >= 128 && !self.last.contains_key(&event.chain) {
+            self.last.clear();
+        }
+        let cutoff = now.checked_sub(CHAIN_WINDOW);
+        for state in self.last.values_mut() {
+            if let Some(limit) = cutoff {
+                while state.recent.front().is_some_and(|&t| t < limit) {
+                    state.recent.pop_front();
+                }
+            }
+        }
+        let (gap, previous, delta, chain_recent) = {
+            let state = self.last.entry(event.chain).or_insert(ChainState {
+                stamp: event.timestamp,
+                seen: now,
+                recent: VecDeque::new(),
+            });
+            let gap = now.duration_since(state.seen);
+            state.seen = now;
+            if event.timestamp < state.stamp {
+                return;
+            }
+            let previous = state.stamp as u64;
+            let delta = (event.timestamp - state.stamp) as f64 * 1000. / frequency;
+            state.stamp = event.timestamp;
+            state.recent.push_back(now);
+            (gap, previous, delta, state.recent.len())
+        };
+        let max_recent = self
+            .last
+            .values()
+            .map(|state| state.recent.len())
+            .max()
+            .unwrap_or(0);
+        let primary_leads = self
+            .primary_chain
+            .and_then(|chain| self.last.get(&chain))
+            .is_some_and(|state| state.recent.len() == max_recent && max_recent > 0);
+        let dominant = if self.primary_chain == Some(event.chain) {
+            chain_recent >= max_recent
+        } else if primary_leads {
+            chain_recent > max_recent
+        } else {
+            chain_recent >= max_recent
+        };
+        if previous < self.published_qpc && delta > 0. {
+            self.rejected_overlap += 1;
+            return;
+        }
+        if self.last_backup.is_some() && gap >= WARMUP {
+            // The backup already accounted for this gap. Rebase the first
+            // primary timestamp without adding a second long interval.
+            return;
+        }
+        if dominant && valid_ms(delta) {
+            if self.primary_chain != Some(event.chain)
+                || (self.last_backup.is_some() && self.fresh.is_empty())
+                || now.duration_since(self.last_primary) >= STALE
+            {
+                self.primary.clear();
+                self.fresh.clear();
+                self.discontinuity = true;
+                self.primary_chain = Some(event.chain);
+            }
+            push(&mut self.primary, delta);
+            self.latest_qpc = Some((event.timestamp as u64, frequency));
+            self.fresh.push(delta);
+            self.last_primary = now;
+        }
+    }
+
     pub fn poll(&mut self, pid: u32) -> (String, Vec<f64>) {
         let now = Instant::now();
         self.fresh.clear();
@@ -721,7 +818,7 @@ impl Capture {
             }
             self.tried_etw = true;
         }
-        if let Some(etw) = &mut self.etw {
+        if let Some(mut etw) = self.etw.take() {
             if self.pause_primary {
                 self.last.clear();
             }
@@ -762,12 +859,12 @@ impl Capture {
                     };
             }
             self.last
-                .retain(|_, (_, _, seen)| now.duration_since(*seen) < STALE);
-            for event in etw
-                .rx
-                .try_iter()
-                .filter(|e| e.pid == pid && e.timestamp > 0)
-            {
+                .retain(|_, state| now.duration_since(state.seen) < STALE);
+            let frequency = etw.frequency;
+            while let Ok(event) = etw.rx.try_recv() {
+                if event.pid != pid || event.timestamp <= 0 {
+                    continue;
+                }
                 if !event.kernel
                     && let Some(reference) = &mut self.reference
                 {
@@ -776,67 +873,9 @@ impl Capture {
                 if self.pause_primary {
                     continue;
                 }
-                if event.kernel {
-                    if self
-                        .last_dxgi
-                        .is_some_and(|t| now.duration_since(t) < Duration::from_millis(500))
-                    {
-                        continue;
-                    }
-                } else {
-                    self.last_dxgi = Some(now);
-                }
-                if self.kernel != event.kernel {
-                    self.kernel = event.kernel;
-                    self.last.clear();
-                    self.primary_chain = None;
-                    self.primary.clear();
-                    self.fresh.clear();
-                    self.discontinuity = true;
-                }
-                if self.last.len() >= 128 && !self.last.contains_key(&event.chain) {
-                    self.last.clear();
-                }
-                let (stamp, count, seen) =
-                    self.last
-                        .entry(event.chain)
-                        .or_insert((event.timestamp, 0, now));
-                let gap = now.duration_since(*seen);
-                *seen = now;
-                if event.timestamp < *stamp {
-                    continue;
-                }
-                let previous = *stamp as u64;
-                let delta = (event.timestamp - *stamp) as f64 * 1000. / etw.frequency;
-                *stamp = event.timestamp;
-                *count = count.saturating_add(1);
-                // Prefer the chain with the most recent submissions in this capture.
-                let dominant = *count >= self.last.values().map(|(_, n, _)| *n).max().unwrap_or(0);
-                if previous < self.published_qpc && delta > 0. {
-                    self.rejected_overlap += 1;
-                    continue;
-                }
-                if self.last_backup.is_some() && gap >= WARMUP {
-                    // The backup already accounted for this gap. Rebase the first
-                    // primary timestamp without adding a second long interval.
-                    continue;
-                }
-                if dominant && valid_ms(delta) {
-                    if self.primary_chain != Some(event.chain)
-                        || (self.last_backup.is_some() && self.fresh.is_empty())
-                        || now.duration_since(self.last_primary) >= STALE
-                    {
-                        self.primary.clear();
-                        self.fresh.clear();
-                        self.discontinuity = true;
-                        self.primary_chain = Some(event.chain);
-                    }
-                    push(&mut self.primary, delta);
-                    self.latest_qpc = Some((event.timestamp as u64, etw.frequency));
-                    self.fresh.push(delta);
-                    self.last_primary = now;
-                }
+                self.observe_present(event, frequency, now);
             }
+            self.etw = Some(etw);
         }
         let age = now.duration_since(self.last_primary);
         let primary_label = if self.kernel {
@@ -1257,5 +1296,58 @@ app,7,0
             read_csv(csv.as_bytes(), tx);
             assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![(8.3, None)]);
         }
+    }
+
+    #[test]
+    fn swapchain_switch_recovers_promptly_without_waiting_for_stale() {
+        let mut c = Capture::new();
+        c.pid = 7;
+        c.tried_etw = true;
+        c.published_qpc = 0;
+        let t0 = Instant::now();
+        // Old chain A builds up a large historical lead before going quiet.
+        for i in 0..40 {
+            let ms = i * 16;
+            c.observe_present(
+                Present {
+                    kernel: false,
+                    pid: 7,
+                    chain: 0xA,
+                    timestamp: 1000 + ms,
+                },
+                1000.0,
+                t0 + Duration::from_millis(ms as u64),
+            );
+        }
+        assert_eq!(c.primary_chain, Some(0xA));
+        // Even while chain A sends a slow keep-alive before STALE (1800ms),
+        // chain B's recent 250ms activity wins once it surpasses A's window count.
+        c.observe_present(
+            Present {
+                kernel: false,
+                pid: 7,
+                chain: 0xA,
+                timestamp: 2000,
+            },
+            1000.0,
+            t0 + Duration::from_millis(1000),
+        );
+        c.fresh.clear();
+        // First tie keeps A as primary; second/third B frames take over within 32ms.
+        for step in 0..3 {
+            let ms = 1000 + step * 16;
+            c.observe_present(
+                Present {
+                    kernel: false,
+                    pid: 7,
+                    chain: 0xB,
+                    timestamp: 2000 + step * 16,
+                },
+                1000.0,
+                t0 + Duration::from_millis(ms as u64),
+            );
+        }
+        assert_eq!(c.primary_chain, Some(0xB));
+        assert_eq!(c.fresh, vec![16.0, 16.0]);
     }
 }

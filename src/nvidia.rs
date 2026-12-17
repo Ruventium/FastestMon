@@ -39,6 +39,7 @@ pub struct Nvml {
     clock: Option<Query>,
     fan_count: Option<Read>,
     fan_rpm: Option<FanRead>,
+    fan_percent: Option<Read>,
 }
 impl Drop for Nvml {
     fn drop(&mut self) {
@@ -85,6 +86,7 @@ impl Nvml {
                 clock: symbol!("nvmlDeviceGetClockInfo", Query),
                 fan_count: symbol!("nvmlDeviceGetNumFans", Read),
                 fan_rpm: symbol!("nvmlDeviceGetFanSpeedRPM", FanRead),
+                fan_percent: symbol!("nvmlDeviceGetFanSpeed", Read),
             })
         }
     }
@@ -117,19 +119,26 @@ impl Nvml {
                 }
             }
         }
+        let fan_percent = if fans.is_empty() {
+            read(self.fan_percent, 100)
+        } else {
+            None
+        };
         let d = Sensors {
             core_c: query(self.temperature, 0, 150),
             core_mhz: query(self.clock, 0, 10000),
             memory_mhz: query(self.clock, 2, 50000),
             gpu_watts: read(self.power, 2_000_000).map(|v| v as f64 / 1000.),
             fans,
+            fan_percent,
             ..Default::default()
         };
         (d.core_c.is_some()
             || d.core_mhz.is_some()
             || d.memory_mhz.is_some()
             || d.gpu_watts.is_some()
-            || !d.fans.is_empty())
+            || !d.fans.is_empty()
+            || d.fan_percent.is_some())
         .then_some(d)
     }
 }
@@ -138,5 +147,7 @@ fn reject_failed_or_sentinel_values() {
     assert_eq!(reading(3, 0, 200), None);
     assert_eq!(reading(0, u32::MAX, 30000), None);
     assert_eq!(reading(0, 0, 30000), Some(0));
+    assert_eq!(reading(0, 100, 100), Some(100));
+    assert_eq!(reading(0, 101, 100), None);
     assert_eq!(size_of::<Fan>(), 12);
 }

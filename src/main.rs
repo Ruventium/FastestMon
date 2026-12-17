@@ -109,16 +109,32 @@ fn run() -> Result<(), String> {
     let allowed = !args.iter().any(|v| v == "--no-sensors");
     let mut package_status = if allowed { "" } else { "disabled" };
     let (tx, rx) = mpsc::sync_channel(1);
-    let (control, requests) = mpsc::channel::<Option<(bool, String, u8, bool)>>();
+    let (control, requests) = mpsc::channel::<Option<(bool, String, u8, bool, bool, bool)>>();
     let mut last_request = None;
     let worker = thread::spawn(move || {
         let mut drivers = metrics::Drivers::default();
-        let mut sampler = None;
-        // A hidden panel or a settings window does not need periodic PDH queries.
-        // Wait for a new request instead of polling a flag in the background.
-        let mut request: Option<(bool, String, u8, bool)> = None;
+        let mut sampler: Option<Result<Sampler, String>> = None;
+        let mut idle_since: Option<std::time::Instant> = None;
+        let mut request: Option<(bool, String, u8, bool, bool, bool)> = None;
         loop {
-            if let Some((sensors, ref gpu, driver, package)) = request {
+            while let Ok(newer) = requests.try_recv() {
+                request = newer;
+            }
+            if let Some((sensors, ref gpu, driver, package, want_gpu_rows, want_ram_rows)) = request
+            {
+                if idle_since
+                    .take()
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
+                {
+                    if let Some(Ok(s)) = sampler.as_mut() {
+                        s.reset_baselines();
+                    }
+                    drivers.package.reset();
+                    if package {
+                        let _ = drivers.package.sample();
+                    }
+                    thread::sleep(Duration::from_millis(150));
+                }
                 // PDH rates need two readings separated by a real interval. Keep
                 // cold-start work off the window thread and out of desktop idle.
                 let mut result = sampler
@@ -127,9 +143,9 @@ fn run() -> Result<(), String> {
                         thread::sleep(Duration::from_millis(150));
                         query
                     })
-                    .as_ref()
-                    .map_err(Clone::clone)
-                    .and_then(|sampler| sampler.sample(gpu));
+                    .as_mut()
+                    .map_err(|e| e.clone())
+                    .and_then(|sampler| sampler.sample_with(gpu, want_gpu_rows, want_ram_rows));
                 if sensors && let Ok(s) = &mut result {
                     s.read_sensors(&mut drivers, driver);
                 }
@@ -140,7 +156,17 @@ fn run() -> Result<(), String> {
                     sampler = None;
                 }
                 if tx
-                    .send(((sensors, gpu.clone(), driver, package), result))
+                    .send((
+                        (
+                            sensors,
+                            gpu.clone(),
+                            driver,
+                            package,
+                            want_gpu_rows,
+                            want_ram_rows,
+                        ),
+                        result,
+                    ))
                     .is_err()
                 {
                     break;
@@ -151,10 +177,7 @@ fn run() -> Result<(), String> {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
             } else {
-                // A later game must not average CPU usage or package power
-                // across time spent hidden, asleep or in another application.
-                sampler = None;
-                drivers = metrics::Drivers::default();
+                idle_since.get_or_insert_with(std::time::Instant::now);
                 let Ok(next) = requests.recv() else { break };
                 request = next;
             }
@@ -633,12 +656,16 @@ fn run() -> Result<(), String> {
                         && (smoke
                             || (profile.enabled[6]
                                 && profile.extra.cpu_sensors.unwrap_or(cfg.current != 1))),
+                    smoke || profile.enabled[5],
+                    smoke || profile.enabled[13],
                 )
             });
             if last_request != request {
                 let _ = control.send(request.clone());
                 last_request = request.clone();
-                data = Snapshot::default();
+                if request.is_none() {
+                    data = Snapshot::default();
+                }
             }
             let active = smoke
                 || recording.is_some()
@@ -787,7 +814,8 @@ fn run() -> Result<(), String> {
             if !settings {
                 advanced = false;
             }
-            let viewport = viewport::Viewport::for_window(anchor);
+            let viewport =
+                viewport::Viewport::for_preference(anchor, cfg.layouts[cfg.current].extra.monitor);
             if diagnostic
                 .as_mut()
                 .is_some_and(|child| !matches!(child.try_wait(), Ok(None)))

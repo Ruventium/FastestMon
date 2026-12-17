@@ -1,6 +1,7 @@
 //! Read-only driver telemetry keyed to exactly the DXGI/PDH adapter.
 //! Units follow Microsoft d3dkmthk.h. In particular, Power is NOT watts.
 use crate::intel::Sensors;
+use std::time::Duration;
 use windows_sys::{Wdk::Graphics::Direct3D::*, Win32::Foundation::LUID};
 
 struct Adapter(u32);
@@ -186,4 +187,70 @@ pub fn pci_address(key: &str) -> Option<String> {
         "0000:{:02X}:{:02X}.{}",
         a.BusNumber, a.DeviceNumber, a.FunctionNumber
     ))
+}
+
+pub fn node_running_times(key: &str) -> Option<Vec<i64>> {
+    let (luid, index) = parse(key)?;
+    if index != 0 {
+        return None;
+    }
+    let mut q = D3DKMT_QUERYSTATISTICS {
+        Type: D3DKMT_QUERYSTATISTICS_ADAPTER,
+        AdapterLuid: luid,
+        ..Default::default()
+    };
+    unsafe {
+        if D3DKMTQueryStatistics(&raw mut q) != 0 {
+            return None;
+        }
+        let count = q.QueryResult.AdapterInformation.NodeCount.min(64);
+        let mut times = Vec::with_capacity(count as usize);
+        for node in 0..count {
+            let mut nq = D3DKMT_QUERYSTATISTICS {
+                Type: D3DKMT_QUERYSTATISTICS_NODE,
+                AdapterLuid: luid,
+                Anonymous: D3DKMT_QUERYSTATISTICS_0 {
+                    QueryNode: D3DKMT_QUERYSTATISTICS_QUERY_NODE { NodeId: node },
+                },
+                ..Default::default()
+            };
+            if D3DKMTQueryStatistics(&raw mut nq) == 0 {
+                times.push(nq.QueryResult.NodeInformation.GlobalInformation.RunningTime);
+            } else {
+                times.push(-1);
+            }
+        }
+        times.iter().any(|&v| v >= 0).then_some(times)
+    }
+}
+
+pub fn busy_percent(prev: &[i64], curr: &[i64], elapsed: Duration) -> Option<f64> {
+    let secs = elapsed.as_secs_f64();
+    if prev.is_empty() || prev.len() != curr.len() || secs < 0.05 {
+        return None;
+    }
+    // GlobalInformation.RunningTime is reported in 100 ns ticks.
+    let max_delta = prev
+        .iter()
+        .zip(curr)
+        .filter_map(|(&a, &b)| (a >= 0 && b >= a).then_some(b - a))
+        .max()?;
+    Some((max_delta as f64 / (secs * 100_000.0)).clamp(0.0, 100.0))
+}
+
+#[test]
+fn node_running_time_utilization_and_bounds() {
+    let one_sec = Duration::from_secs(1);
+    assert_eq!(
+        busy_percent(&[10_000_000, 0], &[15_000_000, 2_000_000], one_sec),
+        Some(50.0)
+    );
+    assert_eq!(busy_percent(&[0], &[20_000_000], one_sec), Some(100.0));
+    assert_eq!(
+        busy_percent(&[-1, 5_000_000], &[100, 7_500_000], one_sec),
+        Some(25.0)
+    );
+    assert_eq!(busy_percent(&[10], &[10], Duration::from_millis(10)), None);
+    assert_eq!(busy_percent(&[10], &[5], one_sec), None);
+    assert_eq!(busy_percent(&[], &[], one_sec), None);
 }

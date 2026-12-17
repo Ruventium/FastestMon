@@ -80,6 +80,7 @@ pub struct Extra {
     pub hide_avg: bool,
     pub hide_one: bool,
     pub hide_tenth: bool,
+    pub monitor: u8,
 }
 pub const THRESHOLDS: [u16; 6] = [0, 25, 33, 50, 75, 100];
 pub const LIMITS: [u16; 6] = [0, 8, 16, 33, 50, 100];
@@ -87,6 +88,7 @@ pub const HEIGHTS: [u16; 4] = [0, 24, 64, 88];
 impl Extra {
     fn valid(&self) -> bool {
         self.driver <= 3
+            && self.monitor <= 8
             && self.gpu.len() <= 512
             && self.ram_rows <= 10
             && self.gpu_rows <= 10
