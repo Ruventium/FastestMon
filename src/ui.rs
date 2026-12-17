@@ -286,11 +286,24 @@ impl Canvas {
         error: &str,
     ) -> (i32, i32) {
         self.rect(0, 0, MENU.0, MENU.1, BG);
-        self.text(20, 12, 340, "Настройки оверлея", INK, 2);
+        self.text(20, 12, 144, "Настройки", INK, 2);
+        self.pill(164, 12, 144, 32, 9, if c.general { ACCENT } else { BOX });
+        self.text(
+            176,
+            17,
+            120,
+            if c.general {
+                "‹ Профили"
+            } else {
+                "Общие"
+            },
+            if c.general { BG } else { ACCENT },
+            1,
+        );
         for (x, label) in [
             (
                 320,
-                if advanced {
+                if advanced && !c.general {
                     "‹ Основные"
                 } else {
                     "Подробнее ›"
@@ -301,205 +314,286 @@ impl Canvas {
             self.pill(x, 12, 144, 32, 9, BOX);
             self.text(x + 12, 17, 126, label, ACCENT, 1);
         }
-        for (i, name) in MODES.iter().enumerate() {
-            let x = 20 + i as i32 * 204;
-            let selected = c.current == i;
-            self.pill(x, 58, 192, 36, 10, if selected { ACCENT } else { BOX });
-            self.text(x + 14, 65, 164, name, if selected { BG } else { INK }, 1);
-        }
-        let p = &c.layouts[c.current];
-        if advanced {
-            for (i, (label, value)) in options(p, c.current == 2).into_iter().enumerate() {
-                let x = 20 + (i / 8) as i32 * 310;
-                let y = 110 + (i % 8) as i32 * 44;
-                self.text(x, y + 5, 184, label, INK, 0);
-                self.pill(x + 184, y, 106, 32, 8, BOX);
-                self.text(
-                    x + 193,
-                    y + 5,
-                    84,
-                    &value,
-                    if value == "Выкл" { DIM } else { ACCENT },
-                    0,
-                );
-                self.text(x + 274, y + 5, 14, "›", ACCENT, 1);
-            }
-        } else {
-            for (x, y, title, col) in [
-                (20, 104, "КАДРЫ", ACCENT),
-                (20, 247, "ВИДЕОКАРТА", BLUE),
-                (330, 104, "ПРОЦЕССОР", ACCENT),
-                (330, 303, "ПАМЯТЬ", LILAC),
-            ] {
-                self.text(x, y, 144, title, col, 1);
-                self.rect(x + 140, y + 11, 149, 1, BOX);
-            }
-            for (id, (x, y)) in CONTROLS.iter().copied().enumerate() {
-                let (name, active) = match id {
-                    14 => ("Статистика FPS", p.lows),
-                    15 => ("Датчики GPU", p.sensors),
-                    _ => (FEATURES[id], p.enabled[id]),
-                };
-                self.text(
-                    x,
-                    y,
-                    if id == 0 || id == 2 { 145 } else { 244 },
-                    name,
-                    if active { INK } else { DIM },
-                    0,
-                );
-                if id == 0 || id == 2 {
-                    let value = if id == 0 {
-                        format!("{} мс", p.readout_ms)
-                    } else {
-                        format!("{} с", p.graph_seconds)
-                    };
-                    self.pill(x + 150, y, 92, 22, 8, BOX);
-                    self.text(x + 158, y, 64, &value, ACCENT, 0);
-                    self.text(x + 224, y, 14, "›", ACCENT, 1);
+        if c.general {
+            self.text(20, 65, 590, "Для всех профилей", INK, 1);
+            let toggle = |on| {
+                if on {
+                    "Включено"
+                } else {
+                    "Выключено"
                 }
-                self.pill(
-                    x + 254,
-                    y + 3,
-                    34,
-                    16,
-                    16,
-                    if active { ACCENT } else { 0x394352 },
-                );
-                self.pill(
-                    x + if active { 274 } else { 256 },
-                    y + 5,
-                    12,
-                    12,
-                    12,
-                    if active { BG } else { INK },
-                );
-            }
-            self.rect(20, 394, 600, 1, BOX);
-            let position = match (p.right, p.bottom) {
-                (false, false) => "Сверху слева",
-                (true, false) => "Сверху справа",
-                (true, true) => "Снизу справа",
-                (false, true) => "Снизу слева",
             };
-            for (i, (name, value)) in [
-                ("Строк в списке", format!("{}", p.rows)),
-                ("Масштаб", format!("{}%", p.scale)),
-                ("Непрозрачность", format!("{}%", p.opacity)),
-                ("Положение", position.to_string()),
+            for (i, (title, value, note)) in [
+                (
+                    "Показывать оверлей",
+                    if c.everywhere {
+                        "Во всех окнах"
+                    } else {
+                        "Только в играх"
+                    },
+                    "Для отдельной программы откройте её и нажмите ПКМ по значку в трее.",
+                ),
+                (
+                    "Скрыть или вернуть",
+                    crate::hide_key(c.hide_key).1,
+                    "Выбранная клавиша будет действовать во всех приложениях.",
+                ),
+                (
+                    "Запускать при входе в Windows",
+                    toggle(c.startup),
+                    "Ярлык ведёт к этой копии FastestMon. Не перемещайте её после настройки.",
+                ),
+                (
+                    "Запрашивать права администратора",
+                    toggle(c.elevate),
+                    "При обычном запуске появится UAC. При отказе часть датчиков недоступна.",
+                ),
             ]
             .iter()
             .enumerate()
             {
-                let x = 20 + i as i32 * 152;
-                self.text(x, 403, 144, name, DIM, 0);
-                self.pill(x, 430, 144, 32, 8, BOX);
-                if i < 3 {
-                    self.text(x + 12, 435, 18, "−", ACCENT, 1);
-                    self.text(x + 119, 435, 18, "+", ACCENT, 1);
-                    self.text(x + 53, 435, 58, value, INK, 1);
-                } else {
-                    self.text(x + 10, 435, 123, value, INK, 1);
-                }
+                let y = 100 + 98 * i as i32;
+                self.pill(20, y, 600, 88, 12, BOX);
+                self.text(36, y + 14, 368, title, INK, 1);
+                self.pill(414, y + 8, 192, 34, 9, BG);
+                self.text(428, y + 14, 160, value, ACCENT, 1);
+                self.text(36, y + 51, 568, note, DIM, 0);
             }
-        }
-        if advanced {
-            let gpu = if p.extra.gpu.is_empty() {
-                "Авто"
-            } else {
-                &p.extra.gpu
-            };
-            self.text(20, 468, 160, "Видеокарта", BLUE, 0);
-            self.pill(184, 463, 436, 32, 8, BOX);
-            self.text(196, 468, 404, gpu, INK, 0);
-            self.text(600, 468, 18, "›", ACCENT, 1);
-            self.text(20, 510, 160, "Источник GPU", BLUE, 0);
-            for (i, title) in ["Авто", "WDDM", "Intel IGCL", "NVML"].iter().enumerate() {
-                let x = 184 + 110 * i as i32;
-                let selected = p.extra.driver as usize == i;
-                self.pill(x, 505, 106, 32, 8, if selected { ACCENT } else { BOX });
-                self.text(x + 12, 510, 94, title, if selected { BG } else { INK }, 0);
-            }
-        }
-        for (i, key) in keys
-            .split("    ")
-            .take(if advanced { 0 } else { 6 })
-            .enumerate()
-        {
-            let x = 20 + 310 * (i % 2) as i32;
-            let y = 474 + 24 * (i / 2) as i32;
-            if let Some((title, shortcut)) = key.rsplit_once(' ') {
-                self.text(x, y, 168, title, DIM, 0);
-                self.text(
-                    x + 168,
-                    y,
-                    120,
-                    shortcut,
-                    if shortcut == "занято" {
-                        0xffaf89
-                    } else {
-                        INK
-                    },
-                    4,
-                );
-            }
-        }
-        if advanced {
-            self.pill(426, 548, 194, 32, 8, BOX);
-            self.text(
-                438,
-                553,
-                176,
-                if p.extra.ram_speed {
-                    "Скорость RAM    Вкл"
-                } else {
-                    "Скорость RAM    Выкл"
-                },
-                if p.extra.ram_speed { ACCENT } else { DIM },
-                0,
-            );
-        }
-        if advanced && error.is_empty() {
-            let active = p.extra.cpu_sensors.unwrap_or(c.current != 1);
-            let status = if !p.enabled[6] {
-                "блок CPU выключен"
-            } else if !active {
-                "выкл"
-            } else {
-                match package_status {
-                    "ok" => "работает",
-                    "missing" => "не установлен",
-                    "disabled" => "отключено при запуске",
-                    "access_denied" => "нужны права администратора",
-                    "unsupported" => "нет поддержки CPU",
-                    "partial" => "не все данные",
-                    "no_data" => "нет данных",
-                    "" => "проверка после применения",
-                    _ => "ошибка драйвера",
-                }
-            };
-            self.pill(20, 548, 394, 32, 8, BOX);
-            self.text(
-                32,
-                553,
-                370,
-                &format!("CPU   ·   PawnIO   ·   {status}"),
-                if active && p.enabled[6] { ACCENT } else { DIM },
-                0,
-            );
-        } else {
             self.text(
                 20,
-                554,
-                if advanced { 400 } else { 600 },
+                506,
+                600,
+                &format!(
+                    "Правил приложений — {}     ·     CPU — {}",
+                    c.rules.len(),
+                    match package_status {
+                        "ok" => "PawnIO работает",
+                        "missing" => "нет PawnIO",
+                        "access_denied" => "нужны права",
+                        "unsupported" => "нет поддержки",
+                        "disabled" => "отключён",
+                        _ => "нет данных",
+                    }
+                ),
+                DIM,
+                0,
+            );
+            self.text(
+                20,
+                548,
+                600,
                 if error.is_empty() {
-                    "Нажмите на время у FPS или графика, чтобы изменить интервал."
+                    "Нажмите на строку для выбора. Сохраните изменения кнопкой «Применить»."
                 } else {
                     error
                 },
-                if error.is_empty() { DIM } else { 0xffaf89 },
+                if error.is_empty() { DIM } else { WAIT_COLOR },
                 0,
             );
+        } else {
+            for (i, name) in MODES.iter().enumerate() {
+                let x = 20 + i as i32 * 204;
+                let selected = c.current == i;
+                self.pill(x, 58, 192, 36, 10, if selected { ACCENT } else { BOX });
+                self.text(x + 14, 65, 164, name, if selected { BG } else { INK }, 1);
+            }
+            let p = &c.layouts[c.current];
+            if advanced {
+                for (i, (label, value)) in options(p, c.current == 2).into_iter().enumerate() {
+                    let x = 20 + (i / 8) as i32 * 310;
+                    let y = 110 + (i % 8) as i32 * 44;
+                    self.text(x, y + 5, 184, label, INK, 0);
+                    self.pill(x + 184, y, 106, 32, 8, BOX);
+                    self.text(
+                        x + 193,
+                        y + 5,
+                        84,
+                        &value,
+                        if value == "Выкл" { DIM } else { ACCENT },
+                        0,
+                    );
+                    self.text(x + 274, y + 5, 14, "›", ACCENT, 1);
+                }
+            } else {
+                for (x, y, title, col) in [
+                    (20, 104, "КАДРЫ", ACCENT),
+                    (20, 247, "ВИДЕОКАРТА", BLUE),
+                    (330, 104, "ПРОЦЕССОР", ACCENT),
+                    (330, 303, "ПАМЯТЬ", LILAC),
+                ] {
+                    self.text(x, y, 144, title, col, 1);
+                    self.rect(x + 140, y + 11, 149, 1, BOX);
+                }
+                for (id, (x, y)) in CONTROLS.iter().copied().enumerate() {
+                    let (name, active) = match id {
+                        14 => ("Статистика FPS", p.lows),
+                        15 => ("Датчики GPU", p.sensors),
+                        _ => (FEATURES[id], p.enabled[id]),
+                    };
+                    self.text(
+                        x,
+                        y,
+                        if id == 0 || id == 2 { 145 } else { 244 },
+                        name,
+                        if active { INK } else { DIM },
+                        0,
+                    );
+                    if id == 0 || id == 2 {
+                        let value = if id == 0 {
+                            format!("{} мс", p.readout_ms)
+                        } else {
+                            format!("{} с", p.graph_seconds)
+                        };
+                        self.pill(x + 150, y, 92, 22, 8, BOX);
+                        self.text(x + 158, y, 64, &value, ACCENT, 0);
+                        self.text(x + 224, y, 14, "›", ACCENT, 1);
+                    }
+                    self.pill(
+                        x + 254,
+                        y + 3,
+                        34,
+                        16,
+                        16,
+                        if active { ACCENT } else { 0x394352 },
+                    );
+                    self.pill(
+                        x + if active { 274 } else { 256 },
+                        y + 5,
+                        12,
+                        12,
+                        12,
+                        if active { BG } else { INK },
+                    );
+                }
+                self.rect(20, 394, 600, 1, BOX);
+                let position = match (p.right, p.bottom) {
+                    (false, false) => "Сверху слева",
+                    (true, false) => "Сверху справа",
+                    (true, true) => "Снизу справа",
+                    (false, true) => "Снизу слева",
+                };
+                for (i, (name, value)) in [
+                    ("Строк в списке", format!("{}", p.rows)),
+                    ("Масштаб", format!("{}%", p.scale)),
+                    ("Непрозрачность", format!("{}%", p.opacity)),
+                    ("Положение", position.to_string()),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let x = 20 + i as i32 * 152;
+                    self.text(x, 403, 144, name, DIM, 0);
+                    self.pill(x, 430, 144, 32, 8, BOX);
+                    if i < 3 {
+                        self.text(x + 12, 435, 18, "−", ACCENT, 1);
+                        self.text(x + 119, 435, 18, "+", ACCENT, 1);
+                        self.text(x + 53, 435, 58, value, INK, 1);
+                    } else {
+                        self.text(x + 10, 435, 123, value, INK, 1);
+                    }
+                }
+            }
+            if advanced {
+                let gpu = if p.extra.gpu.is_empty() {
+                    "Авто"
+                } else {
+                    &p.extra.gpu
+                };
+                self.text(20, 468, 160, "Видеокарта", BLUE, 0);
+                self.pill(184, 463, 436, 32, 8, BOX);
+                self.text(196, 468, 404, gpu, INK, 0);
+                self.text(600, 468, 18, "›", ACCENT, 1);
+                self.text(20, 510, 160, "Источник GPU", BLUE, 0);
+                for (i, title) in ["Авто", "WDDM", "Intel IGCL", "NVML"].iter().enumerate() {
+                    let x = 184 + 110 * i as i32;
+                    let selected = p.extra.driver as usize == i;
+                    self.pill(x, 505, 106, 32, 8, if selected { ACCENT } else { BOX });
+                    self.text(x + 12, 510, 94, title, if selected { BG } else { INK }, 0);
+                }
+            }
+            for (i, key) in keys
+                .split("    ")
+                .take(if advanced { 0 } else { 6 })
+                .enumerate()
+            {
+                let x = 20 + 310 * (i % 2) as i32;
+                let y = 474 + 24 * (i / 2) as i32;
+                if let Some((title, shortcut)) = key
+                    .rsplit_once(' ')
+                    .map(|parts| key.strip_prefix("Вид ").map_or(parts, |v| ("Вид", v)))
+                {
+                    self.text(x, y, 168, title, DIM, 0);
+                    self.text(
+                        x + 168,
+                        y,
+                        120,
+                        shortcut,
+                        if shortcut == "занято" {
+                            0xffaf89
+                        } else {
+                            INK
+                        },
+                        4,
+                    );
+                }
+            }
+            if advanced {
+                self.pill(426, 548, 194, 32, 8, BOX);
+                self.text(
+                    438,
+                    553,
+                    176,
+                    if p.extra.ram_speed {
+                        "Скорость RAM    Вкл"
+                    } else {
+                        "Скорость RAM    Выкл"
+                    },
+                    if p.extra.ram_speed { ACCENT } else { DIM },
+                    0,
+                );
+            }
+            if advanced && error.is_empty() {
+                let active = p.extra.cpu_sensors.unwrap_or(c.current != 1);
+                let status = if !p.enabled[6] {
+                    "блок CPU выключен"
+                } else if !active {
+                    "выкл"
+                } else {
+                    match package_status {
+                        "ok" => "работает",
+                        "missing" => "не установлен",
+                        "disabled" => "отключено при запуске",
+                        "access_denied" => "нужны права администратора",
+                        "unsupported" => "нет поддержки CPU",
+                        "partial" => "не все данные",
+                        "no_data" => "нет данных",
+                        "" => "проверка после применения",
+                        _ => "ошибка драйвера",
+                    }
+                };
+                self.pill(20, 548, 394, 32, 8, BOX);
+                self.text(
+                    32,
+                    553,
+                    370,
+                    &format!("CPU   ·   PawnIO   ·   {status}"),
+                    if active && p.enabled[6] { ACCENT } else { DIM },
+                    0,
+                );
+            } else {
+                self.text(
+                    20,
+                    554,
+                    if advanced { 400 } else { 600 },
+                    if error.is_empty() {
+                        "Нажмите на время у FPS или графика, чтобы изменить интервал."
+                    } else {
+                        error
+                    },
+                    if error.is_empty() { DIM } else { 0xffaf89 },
+                    0,
+                );
+            }
         }
         for (i, label) in ["Выход", "Отмена", "Применить"].iter().enumerate() {
             let x = 20 + i as i32 * 204;
@@ -568,80 +662,45 @@ impl Canvas {
         let w = if wide { 400 } else { 296 };
         self.rect(0, 0, if c.current == 1 { 1024 } else { w }, 1400, BG);
         let mut y = 8;
-        if e[6]
-            && p.extra.cpu_sensors.unwrap_or(c.current != 1)
-            && (s.package.celsius.is_some() || s.package.watts.is_some())
-        {
-            let name = if s.package.amd { "CPU Tctl" } else { "CPU" };
-            let temp = s.package.celsius.map_or("—".into(), |t| format!("{t:.0}"));
-            let watts = s.package.watts.map_or("—".into(), |w| format!("{w:.1}"));
-            self.text(
-                12,
-                y,
-                w - 24,
-                &format!("{name}    {temp} °C    {watts} Вт"),
-                ACCENT,
-                0,
-            );
-            y += 22;
-        }
-        if p.extra.ram_speed {
-            let rates = s
-                .ram_rates
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(" / ");
-            self.text(
-                12,
-                y,
-                w - 24,
-                &if rates.is_empty() {
-                    "RAM    — МТ/с".to_string()
-                } else {
-                    format!("RAM    {rates} МТ/с")
-                },
-                LILAC,
-                0,
-            );
-            y += 22;
-        }
-        if p.extra.clock {
-            let mut now = Default::default();
-            unsafe {
-                windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut now);
+        let extras = |mut y: i32| {
+            if p.extra.clock {
+                let mut now = Default::default();
+                unsafe {
+                    windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut now);
+                }
+                self.text(
+                    12,
+                    y,
+                    w - 24,
+                    &format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond),
+                    DIM,
+                    0,
+                );
+                y += 22;
             }
-            self.text(
-                12,
-                y,
-                w - 24,
-                &format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond),
-                DIM,
-                0,
-            );
-            y += 22;
-        }
-        if p.extra.battery
-            && let Some(line) = &s.battery
-        {
-            self.text(12, y, w - 24, line, LILAC, 0);
-            y += 22;
-        }
-        for summary in summary.lines() {
-            self.text(
-                12,
-                y,
-                w - 24,
-                summary,
-                if summary.starts_with("REC") {
-                    0xffaf89
-                } else {
-                    DIM
-                },
-                0,
-            );
-            y += 24;
-        }
+            if p.extra.battery
+                && let Some(line) = &s.battery
+            {
+                self.text(12, y, w - 24, line, LILAC, 0);
+                y += 22;
+            }
+            for summary in summary.lines() {
+                self.text(
+                    12,
+                    y,
+                    w - 24,
+                    summary,
+                    if summary.starts_with("REC") {
+                        0xffaf89
+                    } else {
+                        DIM
+                    },
+                    0,
+                );
+                y += 24;
+            }
+            y
+        };
         let avg = view.mean.unwrap_or(f64::NAN);
         let frames = &view.bars;
         let fps = if avg.is_finite() {
@@ -669,6 +728,7 @@ impl Canvas {
             }
         }
         if c.current == 1 {
+            y = extras(y);
             let mut items = vec![];
             for (i, v) in [
                 (0, fps),
@@ -710,13 +770,15 @@ impl Canvas {
                 y += 24;
             }
             if !p.sensors
+                && !p.extra.ram_speed
+                && !p.extra.cpu_sensors.unwrap_or(false)
                 && !p.extra.core_clocks
                 && x > 12
                 && ![2, 5, 7, 8, 9, 10, 11, 13].iter().any(|i| e[*i])
             {
                 return (width, y + 6);
             }
-            return self.details(p, s, pid, frames, &clocks, false, (width, y));
+            return self.details(c, s, pid, frames, &clocks, true, (width, y));
         }
         if e[0] || e[1] || e[2] {
             if e[0] {
@@ -740,7 +802,7 @@ impl Canvas {
                     w - 154,
                     y,
                     142,
-                    &format!("Пауза {} мс", view.waiting_ms),
+                    &format!("Нет пакета {} мс", view.waiting_ms),
                     WAIT_COLOR,
                     3,
                 );
@@ -749,31 +811,22 @@ impl Canvas {
             }
             y += 24;
         }
-        for (i, label, v, col) in [
-            (3, "GPU", gpu, BLUE),
-            (4, "VRAM", video, BLUE),
-            (6, "CPU", cpu, ACCENT),
-            (12, "RAM", ram, LILAC),
-        ] {
-            if e[i] {
-                self.text(12, y, 90, label, col, 1);
-                self.text(104, y, w - 116, &v, INK, 4);
-                y += 23;
-            }
-        }
-        self.details(p, s, pid, frames, &clocks, full, (w, y))
+        y = extras(y);
+        self.details(c, s, pid, frames, &clocks, false, (w, y))
     }
     #[allow(clippy::too_many_arguments)]
     fn details(
         &self,
-        p: &Layout,
+        c: &Config,
         s: &Snapshot,
         pid: u32,
         frames: &[f64],
         clocks: &[String],
-        full: bool,
+        strip: bool,
         (w, mut y): (i32, i32),
     ) -> (i32, i32) {
+        let p = &c.layouts[c.current];
+        let full = c.current == 2;
         let e = p.enabled;
         if e[2] {
             let height = if p.extra.graph_height == 0 {
@@ -788,6 +841,18 @@ impl Canvas {
             };
             self.graph(12, y + 4, w - 24, height, frames, max, ACCENT);
             y += height + 10;
+        }
+        if !strip && e[3] {
+            y += 4;
+            self.text(12, y, 90, "GPU", BLUE, 1);
+            self.text(104, y, w - 116, &pct(s.gpu_busy), INK, 4);
+            y += 23;
+        }
+        if !strip && e[4] {
+            y += 4;
+            self.text(12, y, 90, "VRAM", BLUE, 1);
+            self.text(104, y, w - 116, &memory(s.video, s.capacity), INK, 4);
+            y += 23;
         }
         if p.sensors {
             let t = &s.sensors;
@@ -867,6 +932,29 @@ impl Canvas {
                 }
             }
         }
+        if !strip && e[6] {
+            y += 4;
+            self.text(12, y, 90, "CPU", ACCENT, 1);
+            self.text(104, y, w - 116, &pct(s.cpu), INK, 4);
+            y += 23;
+        }
+        if e[6]
+            && p.extra.cpu_sensors.unwrap_or(c.current != 1)
+            && (s.package.celsius.is_some() || s.package.watts.is_some())
+        {
+            let name = if s.package.amd { "CPU Tctl" } else { "CPU" };
+            let temp = s.package.celsius.map_or("—".into(), |t| format!("{t:.0}"));
+            let watts = s.package.watts.map_or("—".into(), |w| format!("{w:.1}"));
+            self.text(
+                12,
+                y,
+                w - 24,
+                &format!("{name}    {temp} °C    {watts} Вт"),
+                ACCENT,
+                0,
+            );
+            y += 22;
+        }
         if !clocks.is_empty() {
             self.text(
                 12,
@@ -930,6 +1018,40 @@ impl Canvas {
                 y += 22;
             }
         }
+        if !strip && e[12] {
+            y += 4;
+            self.text(12, y, 90, "RAM", LILAC, 1);
+            self.text(
+                104,
+                y,
+                w - 116,
+                &memory(Some(s.used), Some(s.total)),
+                INK,
+                4,
+            );
+            y += 23;
+        }
+        if p.extra.ram_speed {
+            let rates = s
+                .ram_rates
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(" / ");
+            self.text(
+                12,
+                y,
+                w - 24,
+                &if rates.is_empty() {
+                    "RAM    — МТ/с".to_string()
+                } else {
+                    format!("RAM    {rates} МТ/с")
+                },
+                LILAC,
+                0,
+            );
+            y += 22;
+        }
         for (i, rows, label, extra, col) in [
             (5, &s.gpu_rows, "VRAM", "Общая", BLUE),
             (13, &s.ram_rows, "RAM", "Коммит", LILAC),
@@ -969,7 +1091,7 @@ impl Canvas {
                 y += 22;
             }
             let mut warning = false;
-            for r in top(rows, pid, if limit == 0 { p.rows } else { limit }) {
+            for r in ranked(rows, pid, if limit == 0 { p.rows } else { limit }, i == 5) {
                 let invalid = i == 5 && s.video.is_some_and(|used| r.bytes > used);
                 warning |= invalid;
                 let name = r.name.trim_end_matches(".exe");
@@ -1029,6 +1151,13 @@ impl Canvas {
                     y += 18;
                 }
                 y += 22;
+            }
+            if i == 5 {
+                for r in rows.iter().filter(|r| r.compositor()) {
+                    self.text(12, y, w - 120, "DWM · вкл. общие", DIM, 0);
+                    self.text(w - 108, y, 96, &size(r.bytes), DIM, 3);
+                    y += 22;
+                }
             }
             if warning {
                 self.text(12, y, w - 24, "* Выше общего расхода VRAM", DIM, 0);
@@ -1213,10 +1342,28 @@ fn click(c: &mut Config, x: i32, y: i32) -> Action {
 pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
     if (12..44).contains(&y) {
         return match x {
-            320..464 => Action::Page,
+            164..308 => {
+                c.general = !c.general;
+                Action::None
+            }
+            320..464 => {
+                c.general = false;
+                Action::Page
+            }
             476..620 => Action::Diagnostic,
             _ => Action::None,
         };
+    }
+    if c.general && y < 590 {
+        if (20..620).contains(&x) && (100..492).contains(&y) && (y - 100) % 98 < 88 {
+            match (y - 100) / 98 {
+                0 => c.everywhere = !c.everywhere,
+                1 => c.hide_key = (c.hide_key + 1) % 3,
+                2 => c.startup = !c.startup,
+                _ => c.elevate = !c.elevate,
+            }
+        }
+        return Action::None;
     }
     if advanced && (548..580).contains(&y) && (20..414).contains(&x) {
         let layout = &mut c.layouts[c.current];
@@ -1224,6 +1371,17 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
         layout.extra.cpu_sensors = Some(enable);
         if enable {
             layout.enabled[6] = true;
+        }
+        return Action::None;
+    }
+    if c.general && y < 590 {
+        if (20..620).contains(&x) && (100..492).contains(&y) && (y - 100) % 98 < 88 {
+            match (y - 100) / 98 {
+                0 => c.everywhere = !c.everywhere,
+                1 => c.hide_key = (c.hide_key + 1) % 3,
+                2 => c.startup = !c.startup,
+                _ => c.elevate = !c.elevate,
+            }
         }
         return Action::None;
     }
@@ -1394,11 +1552,35 @@ fn monitor_scale_reuses_buffer_and_maps_device_pixels() {
 }
 
 #[test]
+fn global_controls_preserve_layout_and_do_not_serialize_ui_state() {
+    let mut c = Config::default();
+    let original = c.layouts.clone();
+    click(&mut c, 180, 20);
+    assert!(c.general);
+    click(&mut c, 320, 120);
+    assert!(c.everywhere);
+    for k in [1, 2, 0] {
+        click(&mut c, 420, 210);
+        assert_eq!(c.hide_key, k);
+    }
+    click(&mut c, 460, 310);
+    click(&mut c, 460, 410);
+    assert!(c.startup && c.elevate);
+    assert_eq!(c.layouts, original);
+    let loaded: Config = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+    assert!(loaded.elevate && loaded.everywhere && !loaded.general && !loaded.startup);
+    assert!(matches!(click(&mut c, 540, 610), Action::Apply));
+}
+#[test]
 fn render_profiles() {
     let mut canvas = Canvas::new(null_mut()).unwrap();
     let mut c = Config::default();
     let data = Snapshot {
-        package: Default::default(),
+        package: crate::pawn::Reading {
+            celsius: Some(48.),
+            watts: Some(92.5),
+            ..Default::default()
+        },
         battery: Some("Батарея   72%".into()),
         core_mhz: (0..18).map(|i| (i, 4200)).collect(),
         cpu: Some(27.),
@@ -1412,7 +1594,7 @@ fn render_profiles() {
         loads: (0..24).map(|i| ((i * 31) % 100) as f64).collect(),
         ram_rows: vec![],
         gpu_rows: vec![],
-        gpu: String::new(),
+        gpu: "Intel Arc B580".into(),
         intel_key: None,
         nvidia: false,
         ram_rates: vec![6400],
@@ -1448,8 +1630,12 @@ fn render_profiles() {
         .collect::<Vec<_>>();
     let mut view = FrameView::new();
     view.update(1, 0, &frames, &frames, true);
-    for i in 0..5 {
-        let (w, h) = if i == 4 {
+    c.layouts[0].extra.ram_speed = true;
+    for i in [0, 1, 2, 3, 5, 4] {
+        c.general = i == 5;
+        let (w, h) = if i == 5 {
+            canvas.settings(&c, false, "ok", "", "")
+        } else if i == 4 {
             c.current = 0;
             view.update(1, 750, &frames, &[], false);
             let logical = canvas.overlay(&c, &data, 1, "PresentMon SDK", &view, "");

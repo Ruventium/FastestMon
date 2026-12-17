@@ -114,6 +114,28 @@ $after=New-Object PanelCheck+Rect
 [void][PanelCheck]::GetWindowRect($h,[ref]$after)
 if(($r.right-$r.left) -ne ($after.right-$after.left)){throw 'Tray click did not open settings'}
 'Tray notification OK'
+# Exercise the global controls and both temporary hotkey slots on our HWND.
+foreach($binding in 1,2){
+    if($binding -eq 2){
+        [void][PanelCheck]::PostMessageW($h,786,3,0)
+        Start-Sleep -Milliseconds 300
+    }
+    foreach($pt in @(@(212,26),@(470,215),@(480,608))){
+        $ax=[int]($pt[0]*($r.right-$r.left)/640)
+        $ay=[int]($pt[1]*($r.bottom-$r.top)/646)
+        [void][PanelCheck]::PostMessageW($h,513,1,$ax+65536*$ay)
+    }
+    Start-Sleep -Milliseconds 400
+    $saved=Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json
+    if($saved.hide_key -ne $binding -or $saved.everywhere){throw "Visibility preference mismatch $binding"}
+    $slot=if($binding -eq 1){7}else{2}
+    foreach($expected in $false,$true){
+        [void][PanelCheck]::PostMessageW($h,786,$slot,0)
+        Start-Sleep -Milliseconds 300
+        if([PanelCheck]::IsWindowVisible($h) -ne $expected){throw 'Rebound key did not toggle panel'}
+    }
+}
+'Page Up and Page Down bindings applied'
 }finally{if($h){[void][PanelCheck]::PostMessageW($h,786,4,0)};if(!$p.WaitForExit(3000)){Stop-Process -InputObject $p;throw 'Window did not close'};if($p.ExitCode -ne 0){throw 'Unexpected exit'}}
 
 # Simulate an interrupted edit on the isolated portable copy.

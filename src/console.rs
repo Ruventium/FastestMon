@@ -17,7 +17,8 @@ impl Console {
         })
     }
     pub fn prepare() -> Option<Self> {
-        if let Some(path) = std::env::var_os("FASTESTMON_PRESENTMON") {
+        let consented = std::env::args_os().any(|a| a == "--consented");
+        if !consented && let Some(path) = std::env::var_os("FASTESTMON_PRESENTMON") {
             return Self::existing(path);
         }
         #[cfg(feature = "bundle-presentmon")]
@@ -26,6 +27,9 @@ impl Console {
                 path: file.path.clone(),
                 _temporary: Some(file),
             });
+        }
+        if consented {
+            return None;
         }
         Self::existing(crate::frames::presentmon_path()?)
     }

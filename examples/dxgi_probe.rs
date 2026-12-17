@@ -1,4 +1,6 @@
 //! Self-contained test workload. Counts successful Present calls independently of FastestMon.
+#[path = "../src/display.rs"]
+pub(crate) mod display;
 use std::{
     ptr::null_mut,
     time::{Duration, Instant},
@@ -13,6 +15,20 @@ use windows::Win32::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+unsafe extern "system" fn probe_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    w: usize,
+    l: isize,
+) -> isize {
+    unsafe {
+        if msg == WM_POWERBROADCAST && w == PBT_POWERSETTINGCHANGE as usize && l != 0 {
+            display::receive(l);
+            return 1;
+        }
+        DefWindowProcW(hwnd, msg, w, l)
+    }
+}
 pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let duration = std::env::args()
         .nth(2)
@@ -31,9 +47,20 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A small non-activating swap chain that runs for a fixed time. No hooks,
     // shared counters, or messages to the monitor are involved.
     unsafe {
+        let class = windows_sys::core::w!("FastestMonProbe");
+        let module = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null_mut());
+        let wc = WNDCLASSW {
+            hInstance: module,
+            lpszClassName: class,
+            lpfnWndProc: Some(probe_proc),
+            ..Default::default()
+        };
+        if RegisterClassW(&wc) == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
         let window = CreateWindowExW(
             WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-            windows_sys::core::w!("STATIC"),
+            class,
             windows_sys::core::w!("FastestMon DXGI probe"),
             WS_POPUP,
             40,
@@ -42,7 +69,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             180,
             null_mut(),
             null_mut(),
-            null_mut(),
+            module,
             null_mut(),
         );
         if window.is_null() {
@@ -97,6 +124,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             SWP_SHOWWINDOW | SWP_NOACTIVATE,
         );
         ShowWindow(window, SW_SHOWNOACTIVATE);
+        let display = display::DisplayWatch::new(window);
+        let mut off_seen = false;
         let mut msg = MSG::default();
         let sync = std::env::args()
             .nth(1)
@@ -111,6 +140,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            off_seen |= display.off();
             let t = start.elapsed().as_secs_f32();
             context.ClearRenderTargetView(&target, &[0.04, 0.15 + 0.04 * t.sin(), 0.19, 1.]);
             let status = swap.Present(sync, DXGI_PRESENT::default());
@@ -122,6 +152,13 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let mut stats = DXGI_FRAME_STATISTICS::default();
         let result = swap.GetFrameStatistics(&mut stats).map_err(|e| e.code());
+        println!(
+            "display={} display_off_seen={} stats_valid={}",
+            display.status(),
+            off_seen,
+            result.is_ok()
+        );
+        drop(display);
         println!(
             "visible={} present_count={:?} displayed_stats={:?} displayed_count={}",
             IsWindowVisible(window),

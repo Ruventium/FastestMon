@@ -87,7 +87,7 @@ fn report() -> Result<PathBuf, ()> {
         _ => "не удалось проверить",
     };
     let summary = format!(
-        "\u{feff}FastestMon {} • DirectX 11\r\nРезультат теста кадров — {}\r\nКонтрольный FPS — {}\r\nFPS монитора — {}\r\nСреднее время кадра — {} мс\r\nИсточники — {}\r\nМакс. обычная пауза — {} мс\r\nМакс. пауза при проверке резерва — {}\r\nETW → PresentMon → ETW — {}\r\n\r\nPawnIO — {}\r\nCPU {} — {}\r\nМощность CPU Package — {}\r\n\r\nПропуск измерения не означает нулевое значение. Подробности в report.json.\r\n",
+        "\u{feff}FastestMon {} • DirectX 11\r\nРезультат теста кадров — {}\r\nЭкран — {}. Счётчик DXGI PresentCount — {}\r\nКонтрольный FPS — {}\r\nFPS монитора — {}\r\nСреднее время кадра — {} мс\r\nИсточники — {}\r\nМакс. интервал между пакетами — {}\r\nПри принудительном переключении — {}\r\nИнтервалы доставки данных не измеряют длительность игровых кадров.\r\nETW → PresentMon → ETW — {}\r\n\r\nPawnIO — {}\r\nCPU {} — {}\r\nМощность CPU Package — {}\r\n\r\nПропуск измерения не означает нулевое значение. Подробности в report.json.\r\n",
         env!("CARGO_PKG_VERSION"),
         match data["fps_status"]
             .as_str()
@@ -95,6 +95,10 @@ fn report() -> Result<PathBuf, ()> {
             .unwrap_or_default()
         {
             "ok" => "FPS совпадает с контрольным в пределах 15 %",
+            "no_frames" if f["presentmon"]["sdk_connected"] == true && f["etw_error"] == 5 =>
+                "SDK подключён, но кадры не поступили. Для ETW нужны права. Повторите с активным экраном от администратора.",
+            "no_frames" if f["etw_error"] == 5 =>
+                "ETW отказано в доступе. Запустите диагностику от администратора.",
             "no_frames" => "нет данных от источников FPS",
             "probe_failed" | "probe_start_failed" => "тест DirectX не завершён",
             "short_sample" | "partial_capture" => "кадры получены только на части теста",
@@ -104,6 +108,15 @@ fn report() -> Result<PathBuf, ()> {
             "timeout" => "истекло время проверки",
             _ => "ошибка модуля диагностики",
         },
+        match f["display"]["state"].as_str() {
+            Some("on") => "активен",
+            Some("off") => "выключен",
+            Some("dimmed") => "приглушён",
+            _ => "неизвестно",
+        },
+        f["display"]["dxgi_present_count"]
+            .as_u64()
+            .map_or("нет данных".into(), |v| v.to_string()),
         number("probe_fps"),
         number("fps"),
         number("mean_frame_ms"),
@@ -116,7 +129,11 @@ fn report() -> Result<PathBuf, ()> {
                 .join(" → "))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "нет данных".into()),
-        number("normal_gap_ms"),
+        if f["normal_gap_ms"].as_u64().unwrap_or(0) == 0 {
+            "нет данных".into()
+        } else {
+            format!("{} мс", number("normal_gap_ms"))
+        },
         if f["etw_pause_test"] == true {
             format!("{} мс", number("transition_gap_ms"))
         } else {

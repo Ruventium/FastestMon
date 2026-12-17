@@ -12,51 +12,6 @@ use windows_sys::Win32::{
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 
-// One overlay window per process. A dimmed or unknown display is usable.
-// Only a confirmed off notification suspends background sampling.
-use std::sync::atomic::{AtomicU32, Ordering};
-use windows_sys::Win32::System::{
-    Power::{
-        HPOWERNOTIFY, POWERBROADCAST_SETTING, RegisterPowerSettingNotification,
-        UnregisterPowerSettingNotification,
-    },
-    SystemServices::GUID_SESSION_DISPLAY_STATUS,
-};
-static DISPLAY: AtomicU32 = AtomicU32::new(u32::MAX);
-
-pub struct DisplayWatch(HPOWERNOTIFY);
-impl DisplayWatch {
-    pub fn new(hwnd: HWND) -> Self {
-        Self(unsafe {
-            RegisterPowerSettingNotification(
-                hwnd,
-                &GUID_SESSION_DISPLAY_STATUS,
-                DEVICE_NOTIFY_WINDOW_HANDLE,
-            )
-        })
-    }
-    pub fn off(&self) -> bool {
-        self.0 != 0 && DISPLAY.load(Ordering::Relaxed) == 0
-    }
-    pub fn status(&self) -> &'static str {
-        match DISPLAY.load(Ordering::Relaxed) {
-            0 => "off",
-            1 => "on",
-            2 => "dimmed",
-            _ => "unknown",
-        }
-    }
-}
-impl Drop for DisplayWatch {
-    fn drop(&mut self) {
-        if self.0 != 0 {
-            unsafe {
-                UnregisterPowerSettingNotification(self.0);
-            }
-        }
-    }
-}
-
 pub struct Instance(HANDLE);
 impl Instance {
     pub fn claim(path: &Path) -> io::Result<Option<Self>> {
@@ -99,6 +54,9 @@ pub const EXIT: usize = 103;
 pub const PROFILE: usize = 104;
 pub const RESET: usize = 105;
 pub const RESTORE: usize = 106;
+pub const AUTO: usize = 108;
+pub const ALLOW: usize = 109;
+pub const DENY: usize = 110;
 pub const REPORTS: usize = 107;
 static RESTART: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -108,21 +66,7 @@ pub unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
     unsafe {
         match msg {
             WM_POWERBROADCAST if w == PBT_POWERSETTINGCHANGE as usize && l != 0 => {
-                // Windows owns the payload for the duration of this call.
-                let setting = l as *const POWERBROADCAST_SETTING;
-                let id = (*setting).PowerSetting;
-                let wanted = GUID_SESSION_DISPLAY_STATUS;
-                if id.data1 == wanted.data1
-                    && id.data2 == wanted.data2
-                    && id.data3 == wanted.data3
-                    && id.data4 == wanted.data4
-                    && (*setting).DataLength == 4
-                {
-                    let state = std::ptr::addr_of!((*setting).Data)
-                        .cast::<u32>()
-                        .read_unaligned();
-                    DISPLAY.store(state, Ordering::Relaxed);
-                }
+                crate::probe::display::receive(l);
                 1
             }
             m if m >= 0xc000 && m == RESTART.load(std::sync::atomic::Ordering::Relaxed) => {
@@ -186,12 +130,36 @@ impl Tray {
             Shell_NotifyIconW(NIM_ADD, &self.data);
         }
     }
-    pub fn menu(&self, visible: bool, editing: bool) -> usize {
+    pub fn menu(
+        &self,
+        visible: bool,
+        editing: bool,
+        recent: &str,
+        rule: Option<bool>,
+        shortcut: &str,
+    ) -> usize {
         unsafe {
             let hwnd = self.data.hWnd;
             let menu = CreatePopupMenu();
             if menu.is_null() {
                 return 0;
+            }
+            if !recent.is_empty() {
+                let title = crate::visibility::name(recent).replace('&', "&&");
+                AppendMenuW(menu, MF_GRAYED, 0, wide(&title).as_ptr());
+                for (id, label, value) in [
+                    (AUTO, "По общим правилам", None),
+                    (ALLOW, "Показывать в приложении", Some(true)),
+                    (DENY, "Скрывать в приложении", Some(false)),
+                ] {
+                    AppendMenuW(
+                        menu,
+                        if value == rule { MF_CHECKED } else { MF_STRING },
+                        id,
+                        wide(label).as_ptr(),
+                    );
+                }
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
             }
             for (id, label) in [
                 (SETTINGS, "Настройки"),
@@ -214,7 +182,12 @@ impl Tray {
                     PROFILE if editing => MF_GRAYED,
                     _ => MF_STRING,
                 };
-                AppendMenuW(menu, flags, id, wide(label).as_ptr());
+                let label = if id == TOGGLE {
+                    format!("{label}\t{shortcut}")
+                } else {
+                    label.to_owned()
+                };
+                AppendMenuW(menu, flags, id, wide(&label).as_ptr());
             }
             let mut pos = POINT::default();
             GetCursorPos(&mut pos);

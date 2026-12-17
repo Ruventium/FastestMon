@@ -83,6 +83,31 @@ fn hardware(sampler: Option<&Sampler>, drivers: &mut Drivers) -> Value {
  "ram_configured_mt_s":s.ram_rates,"ram_bytes":s.total,"ram_used_bytes":s.used,"cpu_load":s.cpu,"cpu_c":s.package.celsius,"cpu_w":s.package.watts,"pawnio":s.package.status,"pawnio_error":s.package.error,"amd_tctl":s.package.amd,"cpu_mhz":s.clocks,"effective_mhz":s.effective,
  "core_mhz":s.core_mhz,"battery":s.battery,"thread_count_sampled":s.loads.len(),"ram_top_named":crate::metrics::top(&s.ram_rows,0,10).iter().filter(|r|!r.name.is_empty()).count(),"commit_rows":s.ram_rows.iter().filter(|r|r.extra.is_some()).count(),"shared_rows":s.gpu_rows.iter().filter(|r|r.extra.is_some()).count(),"ram_rows":s.ram_rows.len(),"vram_rows":s.gpu_rows.len()})
 }
+fn display_evidence(text: &str) -> Value {
+    let token = |key: &str| {
+        text.split_ascii_whitespace()
+            .find_map(|part| part.strip_prefix(key))
+    };
+    let count = if token("stats_valid=") == Some("true") {
+        token("displayed_count=").and_then(|x| x.parse::<u32>().ok())
+    } else {
+        None
+    };
+    let state = token("display=")
+        .filter(|v| matches!(*v, "on" | "off" | "dimmed"))
+        .unwrap_or("unknown");
+    json!({"state":state,"off_seen":token("display_off_seen=")==Some("true"),"dxgi_present_count":count})
+}
+#[test]
+fn unavailable_frame_stats_are_distinct_from_zero() {
+    assert_eq!(
+        display_evidence("display=dimmed stats_valid=true displayed_count=0")["dxgi_present_count"],
+        0
+    );
+    assert!(
+        display_evidence("stats_valid=false displayed_count=0")["dxgi_present_count"].is_null()
+    );
+}
 fn field(text: &str, key: &str) -> Option<f64> {
     text.split_ascii_whitespace()
         .find_map(|s| s.strip_prefix(key)?.parse::<f64>().ok())
@@ -320,12 +345,12 @@ pub fn run() -> Value {
     let span = (last - first.unwrap_or(last)) as f64 / 1000.;
     ages.sort_by(f64::total_cmp);
     let pct = |p: usize| ages.get(ages.len() * p / 100).copied();
-    report["frames"] = json!({"probe_fps":reference,"presentations":field(&text,"presentations="),"fps":fps,"intervals":count,
+    report["frames"] = json!({"display":display_evidence(&text),"probe_fps":reference,"presentations":field(&text,"presentations="),"fps":fps,"intervals":count,
  "mean_frame_ms":fps.map(|v|1000./v),"sources":sources,"etw_pause_test":test.attempted,"fallback_observed":test.fallback,"return_observed":test.resumed&&test.fallback,
  "switch_status":test.status(),"etw_resumed":test.resumed,"phase_intervals":test.phase_counts,
  "normal_gap_ms":test.normal_gap,"transition_gap_ms":test.transition_gap,
  "presentmon":{"bundled":crate::console::BUNDLED,"console_found":console,"loader_found":loader,"console_started":launched,"sdk_connected":connected},
- "first_batch_ms":first,"span_s":span,"max_batch_gap_ms":gap,"latest_event_age_p50_ms":pct(50),"latest_event_age_p95_ms":pct(95),"capture":capture.diagnostics()});
+ "first_batch_ms":first,"span_s":span,"max_batch_gap_ms":gap,"latest_event_age_p50_ms":pct(50),"latest_event_age_p95_ms":pct(95),"etw_error":capture.etw_error(),"capture":capture.diagnostics()});
     let result = verdict(reference, fps, span, test.normal_gap);
     report["fps_status"] = json!(if result == "ok" && span < 9. {
         "partial_capture"

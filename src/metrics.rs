@@ -68,11 +68,33 @@ fn unverified_gpu_readings_rank_last() {
     assert_eq!(rows.each_ref().map(|r| r.pid), [3, 2, 1]);
     assert_eq!(top(&rows, 1, 2)[1].pid, 1);
 }
+#[test]
+fn shared_desktop_surfaces_do_not_displace_games() {
+    let rows = ["DWM.EXE", "editor", "game"].map(|name| Row {
+        pid: if name == "game" { 8 } else { 1 },
+        name: name.into(),
+        ..Default::default()
+    });
+    assert!(top(&rows, 0, 1)[0].compositor());
+    assert_eq!(ranked(&rows, 0, 1, true)[0].name, "editor");
+    assert_eq!(ranked(&rows, 8, 1, true)[0].name, "game");
+    assert!(ranked(&rows, 8, 0, true).is_empty());
+}
 pub fn top(rows: &[Row], pid: u32, n: usize) -> Vec<&Row> {
-    let mut out: Vec<_> = rows.iter().take(n).collect();
+    ranked(rows, pid, n, false)
+}
+impl Row {
+    pub fn compositor(&self) -> bool {
+        self.name.eq_ignore_ascii_case("dwm.exe") || self.name.eq_ignore_ascii_case("dwm")
+    }
+}
+// DWM references shared surfaces. Keep its counter outside the app ranking.
+pub fn ranked(rows: &[Row], pid: u32, n: usize, vram: bool) -> Vec<&Row> {
+    let apps = rows.iter().filter(|r| !vram || !r.compositor());
+    let mut out: Vec<_> = apps.clone().take(n).collect();
     if n > 0
         && !out.iter().any(|r| r.pid == pid)
-        && let Some(game) = rows.iter().find(|r| r.pid == pid)
+        && let Some(game) = apps.into_iter().find(|r| r.pid == pid)
     {
         out.pop();
         out.push(game);

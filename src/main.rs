@@ -14,9 +14,11 @@ mod pawn;
 mod probe;
 mod report_zip;
 mod service;
+mod startup;
 mod tray;
 mod ui;
 mod viewport;
+mod visibility;
 mod wddm;
 use config::Config;
 use metrics::{Sampler, Snapshot, wide};
@@ -32,6 +34,13 @@ use windows_sys::Win32::{
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
+fn hide_key(index: u8) -> (u16, &'static str) {
+    match index {
+        1 => (VK_PRIOR, "Page Up"),
+        2 => (VK_NEXT, "Page Down"),
+        _ => (VK_F8, "Alt+F8"),
+    }
+}
 fn main() {
     if diagnostic_ui::dispatch(false) {
         return;
@@ -59,7 +68,7 @@ fn run() -> Result<(), String> {
     let smoke = report.is_some();
     let fixed = number("--pid");
     let path = config::file().map_err(|e| e.to_string())?;
-    let owner = if smoke {
+    let mut owner = if smoke {
         None
     } else {
         let Some(instance) = tray::Instance::claim(&path).map_err(|e| e.to_string())? else {
@@ -73,6 +82,24 @@ fn run() -> Result<(), String> {
         Config::open(&path)
     }
     .map_err(|e| format!("{} — {e}", path.display()))?;
+    if !smoke {
+        if cfg.elevate
+            && args.len() == 1
+            && unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } == 0
+        {
+            drop(owner.take());
+            if startup::request_admin() {
+                return Ok(());
+            }
+            owner = tray::Instance::claim(&path).map_err(|e| e.to_string())?;
+            if owner.is_none() {
+                return Ok(());
+            }
+        }
+        cfg.startup = startup::enabled().unwrap_or(false);
+    }
+    let mut focus = visibility::Focus::default();
+    let mut eligible = false;
     let mut draft = cfg.clone();
     let mut advanced = false;
     let mut diagnostic: Option<std::process::Child> = None;
@@ -84,13 +111,20 @@ fn run() -> Result<(), String> {
     let mut last_request = None;
     let worker = thread::spawn(move || {
         let mut drivers = metrics::Drivers::default();
-        let sampler = Sampler::new();
+        let mut sampler = None;
         // A hidden panel or a settings window does not need periodic PDH queries.
         // Wait for a new request instead of polling a flag in the background.
         let mut request: Option<(bool, String, u8, bool)> = None;
         loop {
             if let Some((sensors, ref gpu, driver, package)) = request {
+                // PDH rates need two readings separated by a real interval. Keep
+                // cold-start work off the window thread and out of desktop idle.
                 let mut result = sampler
+                    .get_or_insert_with(|| {
+                        let query = Sampler::new();
+                        thread::sleep(Duration::from_millis(150));
+                        query
+                    })
                     .as_ref()
                     .map_err(Clone::clone)
                     .and_then(|sampler| sampler.sample(gpu));
@@ -99,6 +133,9 @@ fn run() -> Result<(), String> {
                 }
                 if package && let Ok(s) = &mut result {
                     s.package = drivers.package.sample();
+                }
+                if result.is_err() {
+                    sampler = None;
                 }
                 if tx
                     .send(((sensors, gpu.clone(), driver, package), result))
@@ -112,6 +149,10 @@ fn run() -> Result<(), String> {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
             } else {
+                // A later game must not average CPU usage or package power
+                // across time spent hidden, asleep or in another application.
+                sampler = None;
+                drivers = metrics::Drivers::default();
                 let Ok(next) = requests.recv() else { break };
                 request = next;
             }
@@ -191,11 +232,12 @@ fn run() -> Result<(), String> {
             return Err(std::io::Error::last_os_error().to_string());
         }
         let mut canvas = Canvas::new(window).ok_or("Ошибка GDI")?;
-        let display = tray::DisplayWatch::new(window);
+        let display = probe::display::DisplayWatch::new(window);
         let mut last_display = "";
         let mut display_off_seen = false;
         let tray = (!smoke).then(|| tray::Tray::install(window, module));
         let mut keys = Vec::new();
+        let mut hide_id = 2;
         let mut settings = !error.is_empty() || args.iter().any(|v| v == "--settings");
         if !smoke {
             for (id, (key, modifier, title)) in [
@@ -209,6 +251,15 @@ fn run() -> Result<(), String> {
             .into_iter()
             .enumerate()
             {
+                if id == 1 && cfg.hide_key != 0 {
+                    let (vk, label) = hide_key(cfg.hide_key);
+                    if RegisterHotKey(window, 2, MOD_NOREPEAT, vk as u32) != 0 {
+                        keys.push(format!("{title} {label}"));
+                        continue;
+                    }
+                    error = format!("{label} занята. Проверьте клавишу в трее.");
+                    settings = true;
+                }
                 let mut label = "занято".to_owned();
                 for mods in [modifier, MOD_CONTROL | MOD_ALT, MOD_CONTROL | MOD_SHIFT] {
                     if RegisterHotKey(window, id as i32 + 1, mods | MOD_NOREPEAT, key as u32) != 0 {
@@ -229,7 +280,7 @@ fn run() -> Result<(), String> {
                 keys.push(format!("{title} {label}"));
             }
         }
-        let keys = keys.join("    ");
+        let mut labels = keys.join("    ");
         let mut last_mode = None;
         let mut previous = None;
         let mut size = ui::MENU;
@@ -257,7 +308,15 @@ fn run() -> Result<(), String> {
                     WM_QUIT | WM_CLOSE => break 'main,
                     tray::COMMAND => {
                         let choice = if msg.wParam == 0 {
-                            tray.as_ref().map_or(0, |t| t.menu(visible, settings))
+                            tray.as_ref().map_or(0, |t| {
+                                t.menu(
+                                    visible,
+                                    settings,
+                                    &focus.recent,
+                                    cfg.rules.get(&focus.recent).copied(),
+                                    keys[1].trim_start_matches("Вид "),
+                                )
+                            })
                         } else {
                             msg.wParam
                         };
@@ -269,6 +328,25 @@ fn run() -> Result<(), String> {
                                     error.clear();
                                 }
                                 SetForegroundWindow(window);
+                            }
+                            tray::AUTO | tray::ALLOW | tray::DENY if !focus.recent.is_empty() => {
+                                let mut next = cfg.clone();
+                                if choice == tray::AUTO {
+                                    next.rules.remove(&focus.recent);
+                                } else {
+                                    next.rules
+                                        .insert(focus.recent.clone(), choice == tray::ALLOW);
+                                }
+                                match next.save(&path) {
+                                    Ok(()) => {
+                                        draft.rules.clone_from(&next.rules);
+                                        cfg = next;
+                                    }
+                                    Err(e) => {
+                                        error = e.to_string();
+                                        settings = true;
+                                    }
+                                }
                             }
                             tray::TOGGLE => visible = !visible,
                             tray::PROFILE if !settings => {
@@ -324,7 +402,7 @@ fn run() -> Result<(), String> {
                             }
                             action = Action::Apply;
                         }
-                        2 => visible = !visible,
+                        id if id == hide_id => visible = !visible,
                         3 => {
                             draft = cfg.clone();
                             settings = !settings;
@@ -344,6 +422,9 @@ fn run() -> Result<(), String> {
                     WM_LBUTTONDOWN if settings => {
                         let x = msg.lParam as i16 as i32 * ui::MENU.0 / size.0;
                         let y = (msg.lParam >> 16) as i16 as i32 * ui::MENU.1 / size.1;
+                        if draft.general && (320..464).contains(&x) && (12..44).contains(&y) {
+                            advanced = false;
+                        }
                         action = ui::menu_click(&mut draft, x, y, advanced);
                     }
                     _ => {
@@ -376,18 +457,56 @@ fn run() -> Result<(), String> {
                         error = "Окно диагностики уже открыто".into();
                     }
                 }
-                Action::Apply => match draft.save(&path) {
-                    Ok(()) => {
-                        cfg = draft.clone();
-                        settings = false;
-                        visible = true;
-                        error.clear();
-                    }
-                    Err(e) => {
+                Action::Apply => {
+                    // Reserve the replacement before releasing the working key.
+                    let rebind = !smoke
+                        && cfg.hide_key != draft.hide_key
+                        && keys[1] != format!("Вид {}", hide_key(draft.hide_key).1);
+                    let id = if hide_id == 2 { 7 } else { 2 };
+                    let (vk, label) = hide_key(draft.hide_key);
+                    let mods = if draft.hide_key == 0 { MOD_ALT } else { 0 };
+                    if rebind
+                        && RegisterHotKey(window, id as i32, MOD_NOREPEAT | mods, vk as u32) == 0
+                    {
                         settings = true;
-                        error = e.to_string();
+                        error = format!("{label} занята. Выберите другую клавишу.");
+                        continue;
                     }
-                },
+                    let startup_changed = cfg.startup != draft.startup;
+                    let result = if startup_changed {
+                        startup::set(draft.startup).map(|_| ())
+                    } else {
+                        Ok(())
+                    };
+                    match result.and_then(|()| {
+                        draft.save(&path).inspect_err(|_| {
+                            if startup_changed {
+                                let _ = startup::set(cfg.startup);
+                            }
+                        })
+                    }) {
+                        Ok(()) => {
+                            if rebind {
+                                UnregisterHotKey(window, hide_id as i32);
+                                hide_id = id;
+                                keys[1] = format!("Вид {label}");
+                                labels = keys.join("    ");
+                            }
+                            draft.general = false;
+                            cfg = draft.clone();
+                            settings = false;
+                            visible = true;
+                            error.clear();
+                        }
+                        Err(e) => {
+                            settings = true;
+                            if rebind {
+                                UnregisterHotKey(window, id as i32);
+                            }
+                            error = e.to_string();
+                        }
+                    }
+                }
                 Action::Cancel => settings = false,
                 _ => {}
             }
@@ -436,10 +555,27 @@ fn run() -> Result<(), String> {
                     },
                     &mut target,
                 );
+                eligible = smoke
+                    || fixed.is_some()
+                    || focus.allowed(
+                        &cfg,
+                        if active_window == window {
+                            anchor
+                        } else {
+                            active_window
+                        },
+                        target,
+                    );
                 target = fixed.unwrap_or(target);
                 if target == std::process::id() {
                     target = 0;
                 }
+            }
+            if toggle_record && recording.is_none() && !eligible {
+                toggle_record = false;
+                draft = cfg.clone();
+                settings = true;
+                error = "Для записи выберите игру или разрешите приложение в трее.".into();
             }
             if toggle_record || recording.as_ref().is_some_and(benchmark::Recording::ended) {
                 toggle_record = false;
@@ -457,6 +593,7 @@ fn run() -> Result<(), String> {
                     error = e.to_string();
                 }
             }
+            let visible = visible && eligible && recording.as_ref().is_none_or(|r| r.pid == target);
             if let Some(r) = &recording {
                 target = r.pid;
             }
@@ -645,7 +782,7 @@ fn run() -> Result<(), String> {
                 (source.clone(), summary.clone()),
                 (view.mean, view.bars, view.waiting_ms),
                 (
-                    draft.clone(),
+                    settings.then(|| draft.clone()),
                     advanced,
                     diagnostic.is_some(),
                     package_status,
@@ -665,7 +802,7 @@ fn run() -> Result<(), String> {
                             &draft,
                             advanced,
                             package_status,
-                            &keys,
+                            &labels,
                             if error.is_empty() && recording.is_some() {
                                 &summary
                             } else {

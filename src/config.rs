@@ -96,7 +96,16 @@ impl Extra {
     }
 }
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
 pub struct Config {
+    pub everywhere: bool,
+    pub rules: std::collections::BTreeMap<String, bool>,
+    pub hide_key: u8,
+    pub elevate: bool,
+    #[serde(skip)]
+    pub startup: bool,
+    #[serde(skip)]
+    pub general: bool,
     pub current: usize,
     pub layouts: [Layout; 3],
 }
@@ -127,6 +136,12 @@ impl Default for Config {
         full.lows = true;
         Self {
             current: 0,
+            everywhere: false,
+            rules: Default::default(),
+            hide_key: 0,
+            elevate: false,
+            startup: false,
+            general: false,
             layouts: [game, strip, full],
         }
     }
@@ -152,7 +167,8 @@ impl Config {
         let c: Self =
             serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        if c.current >= MODES.len()
+        if c.hide_key > 2
+            || c.current >= MODES.len()
             || c.layouts.iter().any(|p| {
                 !p.extra.valid()
                     || !READOUT_MS.contains(&p.readout_ms)
@@ -251,6 +267,9 @@ fn persistence() {
     assert_eq!(got, config);
     // Older profiles had no sensor switch. Preserve their original layout.
     let mut old = serde_json::to_value(&config).unwrap();
+    for key in ["everywhere", "hide_key", "rules", "elevate"] {
+        old.as_object_mut().unwrap().remove(key);
+    }
     for p in old["layouts"].as_array_mut().unwrap() {
         for field in [
             "extra",

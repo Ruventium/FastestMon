@@ -516,6 +516,9 @@ impl Capture {
     pub fn sdk_connected(&self) -> bool {
         self.service_ready
     }
+    pub fn etw_error(&self) -> Option<u32> {
+        self.etw_error
+    }
     pub fn diagnostics(&self) -> String {
         let mut events = vec![];
         let mut losses = None;
@@ -578,9 +581,8 @@ impl Capture {
             self.next_retry = now;
         }
         if pid == 0 {
-            if self.etw.take().is_some() {
-                self.tried_etw = false;
-            }
+            self.etw = None;
+            self.tried_etw = false;
             return (String::new(), Vec::new());
         }
         if !self.tried_etw {
