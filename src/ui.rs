@@ -800,19 +800,39 @@ impl Canvas {
         self.rect(640, 0, 336, 646, colors.panel);
         self.text(
             660,
-            16,
-            200,
+            10,
+            148,
             crate::locale::tr("Preview", "Предпросмотр"),
             colors.ink,
             1,
         );
         self.text(
-            828,
-            16,
-            128,
+            660,
+            32,
+            148,
             crate::locale::tr("Sample data", "Пример данных"),
             colors.muted,
-            3,
+            0,
+        );
+        crate::shape::rounded(
+            self.dc,
+            RECT {
+                left: 816,
+                top: 12,
+                right: 960,
+                bottom: 44,
+            },
+            12,
+            colors.tile,
+            colors.panel,
+        );
+        self.text(
+            822,
+            17,
+            132,
+            crate::locale::tr("Benchmarks", "Замеры"),
+            colors.accent,
+            7,
         );
         let layout = &c.layouts[c.current];
         let data = example_data();
@@ -965,6 +985,685 @@ impl Canvas {
             DeleteObject(brush);
             RestoreDC(self.dc, saved);
         }
+    }
+    fn round_box(&self, (x, y, w, h): (i32, i32, i32, i32), d: i32, fill: u32, surface: u32) {
+        crate::shape::rounded(
+            self.dc,
+            RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
+            d,
+            fill,
+            surface,
+        );
+    }
+    fn plot_area(&self, (x, y, w, h): (i32, i32, i32, i32), paint: impl FnOnce(HDC, RECT)) {
+        unsafe {
+            let mut bounds = [POINT { x, y }, POINT { x: x + w, y: y + h }];
+            if LPtoDP(self.dc, bounds.as_mut_ptr(), 2) == 0 {
+                return;
+            }
+            let saved = SaveDC(self.dc);
+            if saved == 0 {
+                return;
+            }
+            SetMapMode(self.dc, MM_TEXT);
+            SetViewportOrgEx(self.dc, 0, 0, null_mut());
+            let area = RECT {
+                left: bounds[0].x,
+                top: bounds[0].y,
+                right: bounds[1].x.max(bounds[0].x + 1),
+                bottom: bounds[1].y.max(bounds[0].y + 1),
+            };
+            paint(self.dc, area);
+            RestoreDC(self.dc, saved);
+        }
+    }
+    pub fn benchmarks(&self, c: &Config, state: &crate::analysis::AnalyzerState) -> (i32, i32) {
+        let colors = c.theme.palette(c.accent);
+        self.palette.set(colors);
+        self.system_font.set(c.system_font);
+        let accent = colors.accent;
+        self.rect(0, 0, MENU.0, MENU.1, colors.bg);
+
+        self.pill(20, 12, 144, 32, 12, colors.tile);
+        self.text(
+            26,
+            17,
+            132,
+            crate::locale::tr("‹ Settings", "‹ Настройки"),
+            accent,
+            7,
+        );
+        self.text(
+            176,
+            12,
+            330,
+            crate::locale::tr("Benchmarks", "Замеры"),
+            colors.ink,
+            2,
+        );
+        let compare_bg = if state.compare.is_some() {
+            accent
+        } else {
+            colors.tile
+        };
+        let compare_fg = if state.compare.is_some() {
+            colors.bg
+        } else if state.files.len() >= 2 {
+            accent
+        } else {
+            colors.muted
+        };
+        self.pill(520, 12, 136, 32, 12, compare_bg);
+        self.text(
+            526,
+            17,
+            124,
+            crate::locale::tr("A vs B", "Сравнение"),
+            compare_fg,
+            7,
+        );
+        self.pill(668, 12, 140, 32, 12, colors.tile);
+        self.text(
+            674,
+            17,
+            128,
+            crate::locale::tr("Refresh", "Обновить"),
+            accent,
+            7,
+        );
+        self.pill(820, 12, 136, 32, 12, colors.tile);
+        self.text(
+            826,
+            17,
+            124,
+            crate::locale::tr("Open folder", "Папка замеров"),
+            accent,
+            7,
+        );
+
+        // Left sidebar: session browser (up to 11 visible rows).
+        self.round_box((20, 56, 228, 574), 12, colors.panel, colors.bg);
+        self.text(
+            32,
+            66,
+            204,
+            &crate::local_format!("Sessions ({})", "Сессии ({})", state.files.len()),
+            colors.ink,
+            1,
+        );
+        self.text(
+            32,
+            88,
+            204,
+            crate::locale::tr("Click A  ·  [B] compare", "Клик A  ·  [B] сравнение"),
+            colors.muted,
+            0,
+        );
+        let start = state.window_start(11);
+        for row in 0..11 {
+            let idx = start + row;
+            let Some(path) = state.files.get(idx) else {
+                break;
+            };
+            let ry = 114 + row as i32 * 45;
+            let is_a = idx == state.selected;
+            let is_b = state.compare == Some(idx);
+            let row_bg = if is_a {
+                crate::shape::mix(colors.tile, accent, 16)
+            } else {
+                colors.tile
+            };
+            self.round_box((32, ry, 204, 40), 8, row_bg, colors.panel);
+            if is_a {
+                self.rect(32, ry + 6, 4, 28, accent);
+            }
+            let (title, sub) = crate::analysis::session_label(path);
+            self.text(42, ry + 2, 156, &title, colors.ink, usize::from(is_a));
+            self.text(42, ry + 20, 156, &sub, colors.muted, 0);
+            if is_a {
+                self.round_box((204, ry + 8, 28, 24), 6, accent, row_bg);
+                self.text(204, ry + 9, 28, "A", colors.bg, 7);
+            } else {
+                let badge_bg = if is_b { colors.gpu } else { colors.panel };
+                self.round_box((204, ry + 8, 28, 24), 6, badge_bg, row_bg);
+                self.text(
+                    204,
+                    ry + 9,
+                    28,
+                    "B",
+                    if is_b { colors.bg } else { colors.muted },
+                    7,
+                );
+            }
+        }
+        if state.files.is_empty() {
+            self.text(
+                32,
+                122,
+                204,
+                crate::locale::tr("No CSV files", "Нет CSV-файлов"),
+                colors.muted,
+                0,
+            );
+        }
+
+        let Some(s) = &state.session else {
+            self.round_box((260, 56, 696, 574), 12, colors.panel, colors.bg);
+            self.text(
+                284,
+                270,
+                648,
+                crate::locale::tr("No benchmark recordings found", "Записей замеров пока нет"),
+                colors.ink,
+                8,
+            );
+            self.text(
+                284,
+                308,
+                648,
+                crate::locale::tr(
+                    "Press Record in a game (or use the tray menu) to record frame times and telemetry.",
+                    "Нажмите запись в игре (или через трей), чтобы сохранить время кадра и телеметрию.",
+                ),
+                colors.muted,
+                6,
+            );
+            self.text(
+                284,
+                334,
+                648,
+                crate::locale::tr(
+                    "Saved CSV sessions appear here automatically with graphs and spike diagnosis.",
+                    "Сохранённые CSV автоматически появятся здесь с графиками и разбором причин.",
+                ),
+                colors.muted,
+                6,
+            );
+            return MENU;
+        };
+
+        let opt_fps = |v: Option<f64>| v.map_or("—".to_owned(), |x| format!("{x:.1}"));
+        let other = state.other.as_ref();
+        let low_sub = |a: Option<f64>, b: Option<f64>, min_frames: usize| -> (String, u32) {
+            if let (Some(av), Some(bv)) = (a, b) {
+                let d = av - bv;
+                (
+                    format!("B {bv:.1} ({d:+.1})"),
+                    if d >= 0.0 { accent } else { colors.danger },
+                )
+            } else {
+                let note = if s.count < min_frames {
+                    if min_frames == 100 {
+                        crate::locale::tr("< 100 frames", "< 100 кадров").to_owned()
+                    } else {
+                        crate::locale::tr("< 1,000 frames", "< 1 000 кадров").to_owned()
+                    }
+                } else {
+                    crate::local_format!("mean {:.1} ms", "сред. {:.1} мс", s.mean_ms)
+                };
+                (note, colors.muted)
+            }
+        };
+        let (low1_sub, low1_col) = low_sub(s.low_1, other.and_then(|o| o.low_1), 100);
+        let (low01_sub, low01_col) = low_sub(s.low_01, other.and_then(|o| o.low_01), 1000);
+        let issues = s.stutters + s.source_changes + s.throttle_frames;
+        let kpis: [(&str, String, String, u32); 5] = [
+            (
+                "AVG FPS",
+                format!("{:.1}", s.avg_fps),
+                other.map_or_else(
+                    || {
+                        crate::local_format!(
+                            "{:.1}s · {} f",
+                            "{:.1}с · {} к",
+                            s.duration_s,
+                            s.count
+                        )
+                    },
+                    |o| format!("B {:.1} ({:+.1})", o.avg_fps, s.avg_fps - o.avg_fps),
+                ),
+                other.map_or(colors.muted, |o| {
+                    if s.avg_fps >= o.avg_fps {
+                        accent
+                    } else {
+                        colors.danger
+                    }
+                }),
+            ),
+            ("1% Low", opt_fps(s.low_1), low1_sub, low1_col),
+            ("0.1% Low", opt_fps(s.low_01), low01_sub, low01_col),
+            (
+                crate::locale::tr("Max ms", "Макс. мс"),
+                crate::local_format!("{:.1} ms", "{:.1} мс", s.max_ms),
+                other.map_or_else(
+                    || crate::local_format!("mean {:.1} ms", "сред. {:.1} мс", s.mean_ms),
+                    |o| format!("B {:.1} ({:+.1})", o.max_ms, s.max_ms - o.max_ms),
+                ),
+                other.map_or(colors.muted, |o| {
+                    if s.max_ms <= o.max_ms {
+                        accent
+                    } else {
+                        colors.danger
+                    }
+                }),
+            ),
+            (
+                crate::locale::tr("Events", "События"),
+                crate::local_format!("{} spk", "{} фриз", s.stutters),
+                format!("{} sw · {} th", s.source_changes, s.throttle_frames),
+                if issues > 0 {
+                    colors.warning
+                } else {
+                    colors.muted
+                },
+            ),
+        ];
+        for (i, (label, val, sub, sub_col)) in kpis.into_iter().enumerate() {
+            let kx = 260 + i as i32 * 141;
+            self.round_box((kx, 56, 131, 70), 10, colors.panel, colors.bg);
+            self.text(kx + 10, 62, 111, label, colors.muted, 0);
+            self.text(kx + 10, 82, 111, &val, colors.ink, 1);
+            self.text(kx + 10, 104, 111, &sub, sub_col, 0);
+        }
+
+        // Row 2: Frame Time Timeline (ms).
+        self.round_box((260, 136, 696, 172), 12, colors.panel, colors.bg);
+        self.text(
+            272,
+            141,
+            308,
+            crate::locale::tr(
+                "Frame Time (ms) — What & When",
+                "Время кадра (мс) — что и когда",
+            ),
+            colors.ink,
+            1,
+        );
+        self.text(
+            584,
+            141,
+            358,
+            &if other.is_some() {
+                crate::local_format!(
+                    "— A    — B    | peak    {:.1}s",
+                    "— A    — B    | пик    {:.1}с",
+                    s.duration_s
+                )
+            } else {
+                crate::local_format!(
+                    "— avg    | peak    [!] events    {:.1}s",
+                    "— среднее    | пик    [!] события    {:.1}с",
+                    s.duration_s
+                )
+            },
+            colors.muted,
+            3,
+        );
+        let raw_max = s
+            .bins
+            .iter()
+            .map(|b| b.max_ms)
+            .chain(
+                other
+                    .into_iter()
+                    .flat_map(|o| o.bins.iter().map(|b| b.avg_ms)),
+            )
+            .fold(0.0_f64, f64::max);
+        let y_max = (raw_max * 1.08).clamp(20.0, 250.0);
+        self.text(264, 162, 36, &format!("{y_max:.0}"), colors.muted, 3);
+        self.text(
+            264,
+            212,
+            36,
+            &format!("{:.0}", y_max * 0.5),
+            colors.muted,
+            3,
+        );
+        self.text(264, 260, 36, "0", colors.muted, 3);
+        self.rect(304, 166, 638, 114, colors.tile);
+
+        let a_ms: Vec<Option<f64>> = s.bins.iter().map(|b| Some(b.avg_ms)).collect();
+        let b_ms: Option<Vec<Option<f64>>> =
+            other.map(|o| o.bins.iter().map(|b| Some(b.avg_ms)).collect());
+        let cursor = state.cursor.min(s.bins.len().saturating_sub(1));
+        self.plot_area((304, 166, 638, 114), |dc, area| unsafe {
+            let width = area.right - area.left;
+            let height = area.bottom - area.top;
+            let mid_y = area.top + height / 2;
+            fill_rect_px(
+                dc,
+                RECT {
+                    left: area.left,
+                    top: mid_y,
+                    right: area.right,
+                    bottom: mid_y + 1,
+                },
+                colors.panel,
+            );
+            let n = s.bins.len();
+            let marker_w = (width / n.max(1) as i32).max(2);
+            for (i, b) in s.bins.iter().enumerate() {
+                let px = plot_x(i, n, area.left, width);
+                if b.throttling || b.source_change {
+                    let band = crate::shape::mix(
+                        colors.tile,
+                        if b.throttling {
+                            colors.danger
+                        } else {
+                            colors.warning
+                        },
+                        22,
+                    );
+                    fill_rect_px(
+                        dc,
+                        RECT {
+                            left: px,
+                            top: area.top,
+                            right: (px + marker_w.min(6)).min(area.right),
+                            bottom: area.bottom,
+                        },
+                        band,
+                    );
+                }
+                if b.throttling || b.source_change || b.stutter {
+                    let top_col = if b.source_change && !b.throttling {
+                        colors.warning
+                    } else {
+                        colors.danger
+                    };
+                    fill_rect_px(
+                        dc,
+                        RECT {
+                            left: px,
+                            top: area.top,
+                            right: (px + marker_w.max(3)).min(area.right),
+                            bottom: (area.top + 4).min(area.bottom),
+                        },
+                        top_col,
+                    );
+                }
+                if b.max_ms > b.avg_ms * 1.25 {
+                    let py_avg = plot_y(b.avg_ms, y_max, area.top, height);
+                    let py_max = plot_y(b.max_ms, y_max, area.top, height);
+                    fill_rect_px(
+                        dc,
+                        RECT {
+                            left: px,
+                            top: py_max,
+                            right: (px + 2).min(area.right),
+                            bottom: py_avg.max(py_max + 1),
+                        },
+                        if b.stutter {
+                            colors.danger
+                        } else {
+                            colors.warning
+                        },
+                    );
+                }
+            }
+            if let Some(ref b_vals) = b_ms {
+                stroke_series(dc, area, y_max, 1, colors.gpu, b_vals);
+            }
+            stroke_series(dc, area, y_max, 2, accent, &a_ms);
+            let cx = plot_x(cursor, n, area.left, width);
+            fill_rect_px(
+                dc,
+                RECT {
+                    left: cx,
+                    top: area.top,
+                    right: (cx + 2).min(area.right),
+                    bottom: area.bottom,
+                },
+                colors.ink,
+            );
+        });
+        self.text(
+            304,
+            283,
+            80,
+            crate::locale::tr("0.0s", "0.0с"),
+            colors.muted,
+            0,
+        );
+        self.text(
+            560,
+            283,
+            120,
+            &crate::local_format!("{:.1}s", "{:.1}с", s.duration_s * 0.5),
+            colors.muted,
+            6,
+        );
+        self.text(
+            842,
+            283,
+            100,
+            &crate::local_format!("{:.1}s", "{:.1}с", s.duration_s),
+            colors.muted,
+            3,
+        );
+
+        // Row 3: GPU & CPU Telemetry Timeline (%).
+        self.round_box((260, 318, 696, 120), 12, colors.panel, colors.bg);
+        self.text(
+            272,
+            323,
+            250,
+            crate::locale::tr("GPU & CPU Load (%)", "Нагрузка GPU и CPU (%)"),
+            colors.ink,
+            1,
+        );
+        self.text(530, 323, 70, "— GPU%", colors.gpu, 0);
+        self.text(606, 323, 70, "— CPU%", colors.highlight, 0);
+        self.text(
+            682,
+            323,
+            260,
+            crate::locale::tr(
+                "Click chart to inspect moment",
+                "Клик по графику — разбор момента",
+            ),
+            colors.muted,
+            3,
+        );
+        self.text(264, 344, 36, "100%", colors.muted, 3);
+        self.text(264, 376, 36, "50%", colors.muted, 3);
+        self.text(264, 405, 36, "0%", colors.muted, 3);
+        self.rect(304, 348, 638, 76, colors.tile);
+
+        let gpu_loads: Vec<Option<f64>> = s.bins.iter().map(|b| b.gpu_load).collect();
+        let cpu_loads: Vec<Option<f64>> = s.bins.iter().map(|b| b.cpu_load).collect();
+        let has_telem =
+            gpu_loads.iter().any(Option::is_some) || cpu_loads.iter().any(Option::is_some);
+        self.plot_area((304, 348, 638, 76), |dc, area| unsafe {
+            let width = area.right - area.left;
+            let height = area.bottom - area.top;
+            let mid_y = area.top + height / 2;
+            fill_rect_px(
+                dc,
+                RECT {
+                    left: area.left,
+                    top: mid_y,
+                    right: area.right,
+                    bottom: mid_y + 1,
+                },
+                colors.panel,
+            );
+            let n = s.bins.len();
+            if has_telem {
+                stroke_series(dc, area, 100.0, 2, colors.gpu, &gpu_loads);
+                stroke_series(dc, area, 100.0, 2, colors.highlight, &cpu_loads);
+            }
+            let cx = plot_x(cursor, n, area.left, width);
+            fill_rect_px(
+                dc,
+                RECT {
+                    left: cx,
+                    top: area.top,
+                    right: (cx + 2).min(area.right),
+                    bottom: area.bottom,
+                },
+                colors.ink,
+            );
+        });
+        if !has_telem {
+            self.text(
+                314,
+                375,
+                618,
+                crate::locale::tr(
+                    "Legacy 4-column CSV (no hardware telemetry columns)",
+                    "Старый формат CSV (нет столбцов телеметрии)",
+                ),
+                colors.muted,
+                6,
+            );
+        }
+
+        // Row 4: Selected Moment Inspector + Key Events.
+        self.round_box((260, 448, 348, 182), 12, colors.panel, colors.bg);
+        let bin = &s.bins[cursor];
+        self.text(
+            272,
+            455,
+            190,
+            &crate::local_format!("Moment @ {:.2}s", "Момент @ {:.2}с", bin.t_s),
+            colors.ink,
+            1,
+        );
+        self.text(
+            468,
+            455,
+            128,
+            if bin.source.is_empty() {
+                "—"
+            } else {
+                &bin.source
+            },
+            colors.muted,
+            3,
+        );
+        let (en, ru) = crate::analysis::diagnose_bin(bin);
+        let diag_col = if bin.throttling
+            || bin.stutter
+            || bin.gpu_c.is_some_and(|v| v >= 88.0)
+            || bin.cpu_c.is_some_and(|v| v >= 90.0)
+        {
+            colors.danger
+        } else if bin.source_change {
+            colors.warning
+        } else {
+            accent
+        };
+        self.round_box((272, 480, 324, 28), 8, colors.tile, colors.panel);
+        self.rect(272, 484, 4, 20, diag_col);
+        self.text(282, 483, 308, crate::locale::tr(en, ru), colors.ink, 1);
+
+        let opt_pct = |v: Option<f64>| v.map_or("—".to_owned(), |x| format!("{x:.0}%"));
+        let opt_c = |v: Option<f64>| v.map_or("—".to_owned(), |x| format!("{x:.0} °C"));
+        let opt_mhz = |v: Option<f64>| {
+            v.map_or("—".to_owned(), |x| {
+                crate::local_format!("{x:.0} MHz", "{x:.0} МГц")
+            })
+        };
+        let opt_mib = |v: Option<u64>| {
+            v.map_or("—".to_owned(), |x| {
+                crate::local_format!("{x} MiB", "{x} МиБ")
+            })
+        };
+        let inspector = [
+            (
+                crate::local_format!(
+                    "Frame  {:.1} ms ({:.0})",
+                    "Кадр   {:.1} мс ({:.0})",
+                    bin.avg_ms,
+                    1000.0 / bin.avg_ms.max(0.01)
+                ),
+                colors.ink,
+                crate::local_format!("Peak   {:.1} ms", "Пик    {:.1} мс", bin.max_ms),
+                colors.muted,
+            ),
+            (
+                format!("GPU    {} · {}", opt_pct(bin.gpu_load), opt_c(bin.gpu_c)),
+                colors.gpu,
+                format!("Clk    {}", opt_mhz(bin.gpu_mhz)),
+                colors.muted,
+            ),
+            (
+                format!("CPU    {} · {}", opt_pct(bin.cpu_load), opt_c(bin.cpu_c)),
+                colors.highlight,
+                format!("Clk    {}", opt_mhz(bin.cpu_mhz.map(f64::from))),
+                colors.muted,
+            ),
+            (
+                format!("VRAM   {}", opt_mib(bin.vram_mb)),
+                colors.gpu,
+                format!("RAM    {}", opt_mib(bin.ram_mb)),
+                colors.memory,
+            ),
+        ];
+        for (i, (left_txt, left_col, right_txt, right_col)) in inspector.into_iter().enumerate() {
+            let iy = 518 + i as i32 * 26;
+            self.text(272, iy, 172, &left_txt, left_col, 0);
+            self.text(448, iy, 148, &right_txt, right_col, 0);
+        }
+
+        self.round_box((620, 448, 336, 182), 12, colors.panel, colors.bg);
+        self.text(
+            632,
+            455,
+            312,
+            crate::locale::tr(
+                "Key Events (click to inspect)",
+                "Ключевые события (клик — переход)",
+            ),
+            colors.ink,
+            1,
+        );
+        if s.events.is_empty() {
+            self.text(
+                632,
+                530,
+                312,
+                crate::locale::tr(
+                    "No stutters, switches, or throttling",
+                    "Фризов, переключений и троттлинга нет",
+                ),
+                colors.muted,
+                6,
+            );
+        } else {
+            for (idx, ev) in s.events.iter().enumerate() {
+                let ey = 486 + idx as i32 * 34;
+                let active = cursor == ev.bin_index;
+                let row_bg = if active {
+                    crate::shape::mix(colors.tile, accent, 16)
+                } else {
+                    colors.tile
+                };
+                self.round_box((630, ey, 316, 30), 8, row_bg, colors.panel);
+                let dot_col = match ev.kind {
+                    crate::analysis::EventKind::SourceSwitch => colors.warning,
+                    crate::analysis::EventKind::Throttle | crate::analysis::EventKind::Stutter => {
+                        colors.danger
+                    }
+                };
+                self.rect(630, ey + 5, 4, 20, dot_col);
+                let line = crate::local_format!(
+                    "{:.1}s · {:.0}ms — {}",
+                    "{:.1}с · {:.0}мс — {}",
+                    ev.t_s,
+                    ev.frame_ms,
+                    crate::locale::tr(ev.cause_en, ev.cause_ru)
+                );
+                self.text(642, ey + 4, 298, &line, colors.ink, usize::from(active));
+            }
+        }
+        MENU
     }
     pub fn overlay(
         &self,
@@ -1823,13 +2522,162 @@ fn memory(v: Option<u64>, cap: Option<u64>) -> String {
         _ => "—".into(),
     }
 }
+fn plot_x(idx: usize, count: usize, left: i32, width: i32) -> i32 {
+    if count <= 1 {
+        left + width / 2
+    } else {
+        left + ((idx as i64 * (width - 1) as i64) / (count - 1) as i64) as i32
+    }
+}
+fn plot_y(value: f64, vmax: f64, top: i32, height: i32) -> i32 {
+    if vmax <= 0.0 || height <= 1 {
+        return top + height - 1;
+    }
+    top + height - 1 - ((value / vmax).clamp(0.0, 1.0) * (height - 1) as f64).round() as i32
+}
+unsafe fn fill_rect_px(dc: HDC, r: RECT, color: u32) {
+    unsafe {
+        let brush = CreateSolidBrush(rgb(color));
+        FillRect(dc, &r, brush);
+        DeleteObject(brush);
+    }
+}
+unsafe fn stroke_series(
+    dc: HDC,
+    area: RECT,
+    vmax: f64,
+    stroke: i32,
+    color: u32,
+    values: &[Option<f64>],
+) {
+    let width = area.right - area.left;
+    let height = area.bottom - area.top;
+    if vmax <= 0.0 || values.is_empty() || width <= 0 || height <= 0 {
+        return;
+    }
+    unsafe {
+        let pen = CreatePen(PS_SOLID, stroke.max(1), rgb(color));
+        let old = SelectObject(dc, pen);
+        let mut pts = Vec::with_capacity(values.len());
+        let flush = |pts: &mut Vec<POINT>| {
+            if pts.len() >= 2 {
+                Polyline(dc, pts.as_ptr(), pts.len() as i32);
+            } else if let Some(&p) = pts.first() {
+                fill_rect_px(
+                    dc,
+                    RECT {
+                        left: p.x - 1,
+                        top: p.y - 1,
+                        right: p.x + 2,
+                        bottom: p.y + 2,
+                    },
+                    color,
+                );
+            }
+            pts.clear();
+        };
+        for (i, item) in values.iter().enumerate() {
+            if let Some(v) = item.filter(|v| v.is_finite()) {
+                pts.push(POINT {
+                    x: plot_x(i, values.len(), area.left, width),
+                    y: plot_y(v, vmax, area.top, height),
+                });
+            } else {
+                flush(&mut pts);
+            }
+        }
+        flush(&mut pts);
+        SelectObject(dc, old);
+        DeleteObject(pen);
+    }
+}
 pub enum Action {
     Page,
     Diagnostic,
+    Benchmarks,
+    OpenBenchmarks,
     Apply,
     Cancel,
     Exit,
     None,
+}
+pub fn is_header_drag(analyzer_active: bool, x: i32, y: i32) -> bool {
+    if !(0..54).contains(&y) {
+        return false;
+    }
+    let in_btn_y = (12..44).contains(&y);
+    if analyzer_active {
+        !(in_btn_y
+            && ((20..164).contains(&x)
+                || (520..656).contains(&x)
+                || (668..808).contains(&x)
+                || (820..956).contains(&x)))
+    } else {
+        !(in_btn_y
+            && ((164..308).contains(&x)
+                || (320..464).contains(&x)
+                || (476..620).contains(&x)
+                || (816..960).contains(&x)))
+    }
+}
+pub fn benchmarks_click(state: &mut crate::analysis::AnalyzerState, x: i32, y: i32) -> Action {
+    if (12..44).contains(&y) {
+        return match x {
+            20..164 => {
+                state.active = false;
+                state.revision = state.revision.wrapping_add(1);
+                Action::None
+            }
+            520..656 => {
+                state.toggle_compare();
+                Action::None
+            }
+            668..808 => Action::Benchmarks,
+            820..956 => Action::OpenBenchmarks,
+            _ => Action::None,
+        };
+    }
+    if (32..236).contains(&x) && (114..609).contains(&y) && (y - 114) % 45 < 40 {
+        let idx = state.window_start(11) + ((y - 114) / 45) as usize;
+        if idx < state.files.len() {
+            if x >= 200 {
+                state.toggle_compare_index(idx);
+            } else {
+                state.select(idx);
+            }
+        }
+        return Action::None;
+    }
+    if (304..942).contains(&x) && ((166..280).contains(&y) || (348..424).contains(&y)) {
+        if let Some(n) = state
+            .session
+            .as_ref()
+            .map(|s| s.bins.len())
+            .filter(|&n| n > 0)
+        {
+            let idx = if n == 1 {
+                0
+            } else {
+                (((x - 304) as f64 / 637.0) * (n - 1) as f64)
+                    .round()
+                    .clamp(0.0, (n - 1) as f64) as usize
+            };
+            state.set_cursor(idx);
+        }
+        return Action::None;
+    }
+    if (630..946).contains(&x) && (486..622).contains(&y) && (y - 486) % 34 < 30 {
+        let row = ((y - 486) / 34) as usize;
+        if let Some(bin_idx) = state
+            .session
+            .as_ref()
+            .and_then(|s| s.events.get(row))
+            .map(|e| e.bin_index)
+        {
+            state.set_cursor(bin_idx);
+        }
+    }
+    Action::None
 }
 pub const MENU: (i32, i32) = (976, 646);
 // The same logical positions drive painting, pointer hit-testing and tests.
@@ -1993,6 +2841,9 @@ fn click(c: &mut Config, x: i32, y: i32) -> Action {
 }
 pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
     c.listening = None;
+    if (816..960).contains(&x) && (12..44).contains(&y) {
+        return Action::Benchmarks;
+    }
     if x >= 640 {
         return Action::None;
     }
@@ -2626,4 +3477,118 @@ fn tray_previews_follow_the_active_profile_and_theme() {
         save_preview(&canvas, 60 + i, w, h);
         cfg.theme = cfg.theme.next();
     }
+}
+
+#[test]
+fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
+    assert!(is_header_drag(false, 80, 26));
+    assert!(is_header_drag(false, 700, 26));
+    assert!(!is_header_drag(false, 212, 26));
+    assert!(!is_header_drag(false, 880, 26));
+    assert!(is_header_drag(true, 260, 26));
+    assert!(!is_header_drag(true, 80, 26));
+    assert!(!is_header_drag(true, 880, 26));
+
+    let mut cfg = Config::default();
+    assert!(matches!(click(&mut cfg, 880, 26), Action::Benchmarks));
+    assert!(matches!(click(&mut cfg, 700, 200), Action::None));
+
+    let canvas = Canvas::new(null_mut()).unwrap();
+    let mut state = crate::analysis::AnalyzerState {
+        active: true,
+        ..Default::default()
+    };
+    for lang in [
+        crate::locale::Language::English,
+        crate::locale::Language::Russian,
+    ] {
+        lang.activate();
+        assert_eq!(canvas.benchmarks(&cfg, &state), MENU);
+    }
+
+    let make_session = |name: &str, telemetry: bool| crate::analysis::SessionData {
+        name: name.into(),
+        count: 1200,
+        duration_s: 15.0,
+        avg_fps: 80.0,
+        low_1: Some(61.5),
+        low_01: Some(38.2),
+        mean_ms: 12.5,
+        max_ms: 48.0,
+        stutters: 2,
+        source_changes: 1,
+        throttle_frames: telemetry as usize,
+        bins: (0..40)
+            .map(|i| crate::analysis::Bin {
+                t_s: i as f64 * 0.375,
+                avg_ms: 11.5 + (i % 4) as f64,
+                max_ms: if i == 10 || i == 25 { 48.0 } else { 14.0 },
+                cpu_load: telemetry.then_some(54.0 + (i % 7) as f64),
+                gpu_load: telemetry.then_some(88.0 + (i % 6) as f64),
+                cpu_c: telemetry.then_some(74.0),
+                gpu_c: telemetry.then_some(69.0),
+                cpu_mhz: telemetry.then_some(4850),
+                gpu_mhz: telemetry.then_some(2520.0),
+                ram_mb: telemetry.then_some(14200),
+                vram_mb: telemetry.then_some(7800),
+                stutter: i == 10 || i == 25,
+                source_change: i == 20,
+                throttling: telemetry && i == 25,
+                source: if i >= 20 { "PresentMon" } else { "DXGI ETW" }.into(),
+            })
+            .collect(),
+        events: vec![
+            crate::analysis::Event {
+                bin_index: 10,
+                t_s: 3.75,
+                frame_ms: 48.0,
+                kind: crate::analysis::EventKind::Stutter,
+                cause_en: "Frame spike",
+                cause_ru: "Фриз кадра",
+            },
+            crate::analysis::Event {
+                bin_index: 20,
+                t_s: 7.5,
+                frame_ms: 14.0,
+                kind: crate::analysis::EventKind::SourceSwitch,
+                cause_en: "Source switch",
+                cause_ru: "Смена источника",
+            },
+        ],
+    };
+
+    state.files = vec![
+        std::path::PathBuf::from("frames-1000-10.csv"),
+        std::path::PathBuf::from("frames-2000-10.csv"),
+    ];
+    state.session = Some(make_session("A", false));
+    assert_eq!(canvas.benchmarks(&cfg, &state), MENU);
+
+    state.session = Some(make_session("A", true));
+    state.other = Some(make_session("B", true));
+    state.compare = Some(1);
+    for (lang, theme) in [
+        (crate::locale::Language::English, Theme::Midnight),
+        (crate::locale::Language::Russian, Theme::Paper),
+    ] {
+        lang.activate();
+        cfg.theme = theme;
+        assert_eq!(canvas.benchmarks(&cfg, &state), MENU);
+    }
+
+    assert!(matches!(
+        benchmarks_click(&mut state, 700, 26),
+        Action::Benchmarks
+    ));
+    assert!(matches!(
+        benchmarks_click(&mut state, 880, 26),
+        Action::OpenBenchmarks
+    ));
+    benchmarks_click(&mut state, 620, 210);
+    assert!(state.cursor > 0);
+    benchmarks_click(&mut state, 700, 500);
+    assert_eq!(state.cursor, 10);
+    benchmarks_click(&mut state, 70, 26);
+    assert!(!state.active);
+    crate::locale::Language::Auto.activate();
 }

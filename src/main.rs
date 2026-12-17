@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod analysis;
 mod benchmark;
 mod chains;
 mod checks;
@@ -39,9 +40,40 @@ use std::{
 };
 use ui::{Action, Canvas};
 use windows_sys::Win32::{
+    Foundation::{HWND, POINT, RECT},
+    Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint},
     System::LibraryLoader::GetModuleHandleW,
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
+
+fn open_benchmarks_folder(window: HWND, root: &std::path::Path) -> std::io::Result<()> {
+    let dir = root.join("benchmarks");
+    std::fs::create_dir_all(&dir)?;
+    use std::os::windows::ffi::OsStrExt;
+    let folder = dir
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect::<Vec<u16>>();
+    let rc = unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            window,
+            wide("open").as_ptr(),
+            folder.as_ptr(),
+            null_mut(),
+            null_mut(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if rc as isize <= 32 {
+        Err(std::io::Error::other(crate::locale::tr(
+            "Could not open the recordings folder",
+            "Не удалось открыть папку замеров",
+        )))
+    } else {
+        Ok(())
+    }
+}
 
 fn main() {
     locale::Language::Auto.activate();
@@ -277,8 +309,8 @@ fn run() -> Result<(), String> {
         if RegisterClassW(&wc) == 0 {
             return Err(std::io::Error::last_os_error().to_string());
         }
-        let base = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-        let overlay = base | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        let base = WS_EX_LAYERED | WS_EX_TOOLWINDOW;
+        let overlay = base | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
         let window = CreateWindowExW(
             overlay,
             class.as_ptr(),
@@ -324,6 +356,8 @@ fn run() -> Result<(), String> {
         let mut target = 0;
         let mut anchor = GetForegroundWindow();
         let mut was_editing = false;
+        let mut settings_pos: Option<(i32, i32)> = None;
+        let mut analyzer = analysis::AnalyzerState::default();
         let mut renders: usize = 0;
         let mut msg = MSG::default();
         'main: loop {
@@ -469,32 +503,9 @@ fn run() -> Result<(), String> {
                                 }
                             }
                             tray::REPORTS => {
-                                let dir = path.parent().unwrap().join("benchmarks");
-                                let result = std::fs::create_dir_all(&dir).and_then(|_| {
-                                    use std::os::windows::ffi::OsStrExt;
-                                    let folder = dir
-                                        .as_os_str()
-                                        .encode_wide()
-                                        .chain([0])
-                                        .collect::<Vec<u16>>();
-                                    let rc = windows_sys::Win32::UI::Shell::ShellExecuteW(
-                                        window,
-                                        wide("open").as_ptr(),
-                                        folder.as_ptr(),
-                                        null_mut(),
-                                        null_mut(),
-                                        SW_SHOWNORMAL,
-                                    );
-                                    if rc as isize <= 32 {
-                                        Err(std::io::Error::other(crate::locale::tr(
-                                            "Could not open the recordings folder",
-                                            "Не удалось открыть папку замеров",
-                                        )))
-                                    } else {
-                                        Ok(())
-                                    }
-                                });
-                                if let Err(e) = result {
+                                if let Err(e) =
+                                    open_benchmarks_folder(window, path.parent().unwrap())
+                                {
                                     settings = true;
                                     error = e.to_string();
                                 }
@@ -534,22 +545,54 @@ fn run() -> Result<(), String> {
                         6 => stats.update(&[], true),
                         _ => {}
                     },
-                    WM_KEYDOWN if settings && msg.wParam == VK_RETURN as usize => {
+                    WM_KEYDOWN
+                        if settings && !analyzer.active && msg.wParam == VK_RETURN as usize =>
+                    {
                         action = Action::Apply
                     }
                     WM_KEYDOWN if settings && msg.wParam == VK_ESCAPE as usize => {
-                        action = Action::Cancel
+                        if analyzer.active {
+                            analyzer.active = false;
+                        } else {
+                            action = Action::Cancel;
+                        }
+                    }
+                    WM_KEYDOWN
+                        if settings
+                            && analyzer.active
+                            && matches!(msg.wParam as u16, VK_LEFT | VK_RIGHT) =>
+                    {
+                        if msg.wParam as u16 == VK_LEFT {
+                            analyzer.set_cursor(analyzer.cursor.saturating_sub(1));
+                        } else {
+                            analyzer.set_cursor(analyzer.cursor.saturating_add(1));
+                        }
                     }
                     WM_LBUTTONDOWN if settings => {
                         let x = msg.lParam as i16 as i32 * ui::MENU.0 / size.0;
                         let y = (msg.lParam >> 16) as i16 as i32 * ui::MENU.1 / size.1;
-                        if draft.general && (320..464).contains(&x) && (12..44).contains(&y) {
-                            advanced = false;
+                        if ui::is_header_drag(analyzer.active, x, y)
+                            && GetKeyState(VK_LBUTTON as i32) < 0
+                        {
+                            ReleaseCapture();
+                            SendMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                            let mut r = RECT::default();
+                            if GetWindowRect(window, &mut r) != 0 {
+                                settings_pos = Some((r.left, r.top));
+                            }
+                            continue;
                         }
-                        let editing_key = draft.listening.is_some();
-                        action = ui::menu_click(&mut draft, x, y, advanced);
-                        if editing_key || draft.listening.is_some() {
-                            error.clear();
+                        if analyzer.active {
+                            action = ui::benchmarks_click(&mut analyzer, x, y);
+                        } else {
+                            if draft.general && (320..464).contains(&x) && (12..44).contains(&y) {
+                                advanced = false;
+                            }
+                            let editing_key = draft.listening.is_some();
+                            action = ui::menu_click(&mut draft, x, y, advanced);
+                            if editing_key || draft.listening.is_some() {
+                                error.clear();
+                            }
                         }
                     }
                     _ => {
@@ -564,6 +607,16 @@ fn run() -> Result<(), String> {
             match action {
                 Action::Exit => break,
                 Action::Page => advanced = !advanced,
+                Action::Benchmarks => {
+                    analyzer.active = true;
+                    analyzer.refresh(path.parent().unwrap());
+                    error.clear();
+                }
+                Action::OpenBenchmarks => {
+                    if let Err(e) = open_benchmarks_folder(window, path.parent().unwrap()) {
+                        error = e.to_string();
+                    }
+                }
                 Action::Diagnostic => {
                     if !diagnostic
                         .as_mut()
@@ -779,19 +832,20 @@ fn run() -> Result<(), String> {
                 cfg.profile_for(&focus.recent)
             };
             let profile = &cfg.layouts[mode];
-            let request = (smoke || visible && !settings && !display_off).then(|| {
-                (
-                    allowed && (smoke || profile.sensors),
-                    profile.extra.gpu.clone(),
-                    profile.extra.driver,
-                    allowed
-                        && (smoke
-                            || (profile.enabled[6]
-                                && profile.extra.cpu_sensors.unwrap_or(mode != 1))),
-                    smoke || profile.enabled[5],
-                    smoke || profile.enabled[13],
-                )
-            });
+            let request = (smoke || recording.is_some() || visible && !settings && !display_off)
+                .then(|| {
+                    (
+                        allowed && (smoke || profile.sensors),
+                        profile.extra.gpu.clone(),
+                        profile.extra.driver,
+                        allowed
+                            && (smoke
+                                || (profile.enabled[6]
+                                    && profile.extra.cpu_sensors.unwrap_or(mode != 1))),
+                        smoke || profile.enabled[5],
+                        smoke || profile.enabled[13],
+                    )
+                });
             if last_request != request {
                 let _ = control.send(request.clone());
                 last_request = request.clone();
@@ -841,12 +895,23 @@ fn run() -> Result<(), String> {
             } else if !stats.label.is_empty() {
                 stats.update(&[], true);
             }
-            if let Some(r) = &mut recording
-                && let Err(e) = r.append(&source, &capture.fresh)
-            {
-                recording = None;
-                error = e.to_string();
-                settings = true;
+            if let Some(r) = &mut recording {
+                let telemetry = benchmark::TelemetryRow {
+                    cpu_load: data.cpu,
+                    gpu_load: data.gpu_busy,
+                    cpu_c: data.package.celsius,
+                    gpu_c: data.sensors.core_c,
+                    cpu_mhz: data.clocks.first().map(|&(_, m)| m),
+                    gpu_mhz: data.sensors.core_mhz,
+                    ram_mb: (data.used > 0).then_some(data.used >> 20),
+                    vram_mb: data.video.map(|b| b >> 20),
+                    throttling: data.package.throttling,
+                };
+                if let Err(e) = r.append(&source, &capture.fresh, telemetry) {
+                    recording = None;
+                    error = e.to_string();
+                    settings = true;
+                }
             }
             let mut summary = if profile.lows {
                 stats.selected(&profile.extra)
@@ -950,6 +1015,7 @@ fn run() -> Result<(), String> {
             }
             if !settings {
                 advanced = false;
+                analyzer.active = false;
             }
             let viewport = viewport::Viewport::for_preference(anchor, profile.extra.monitor);
             if diagnostic
@@ -969,6 +1035,8 @@ fn run() -> Result<(), String> {
                 (
                     settings.then(|| draft.clone()),
                     advanced,
+                    analyzer.active,
+                    analyzer.revision,
                     diagnostic.is_some(),
                     package_status,
                 ),
@@ -990,31 +1058,47 @@ fn run() -> Result<(), String> {
                 };
                 let draw = |canvas: &Canvas| {
                     if settings {
-                        canvas.settings(
-                            &draft,
-                            advanced,
-                            package_status,
-                            &keys.labels(&cfg, &draft),
-                            if error.is_empty() && recording.is_some() {
-                                &summary
-                            } else {
-                                &error
-                            },
-                        )
+                        if analyzer.active {
+                            canvas.benchmarks(&draft, &analyzer)
+                        } else {
+                            canvas.settings(
+                                &draft,
+                                advanced,
+                                package_status,
+                                &keys.labels(&cfg, &draft),
+                                if error.is_empty() && recording.is_some() {
+                                    &summary
+                                } else {
+                                    &error
+                                },
+                            )
+                        }
                     } else {
                         canvas.overlay(&effective, &data, target, &source, &view, &summary)
                     }
                 };
                 let dims = draw(&canvas);
-                let (x, y, fit) =
+                let (mut x, mut y, fit) =
                     viewport.place(&effective.layouts[effective.current], settings, dims);
+                if settings && let Some((sx, sy)) = settings_pos {
+                    let mid = POINT {
+                        x: sx + fit.0 / 2,
+                        y: sy + 24,
+                    };
+                    if !MonitorFromPoint(mid, MONITOR_DEFAULTTONULL).is_null() {
+                        x = sx;
+                        y = sy;
+                    } else {
+                        settings_pos = None;
+                    }
+                }
                 size = fit;
                 if canvas.prepare(dims, fit)? {
                     draw(&canvas);
                 }
                 SetWindowPos(
                     window,
-                    if settings && diagnostic.is_some() {
+                    if settings {
                         HWND_NOTOPMOST
                     } else {
                         HWND_TOPMOST
