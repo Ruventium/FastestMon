@@ -21,6 +21,16 @@ pub struct Row {
     pub bytes: Option<u64>,
     pub extra: Option<u64>,
 }
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+pub struct BatteryReading {
+    pub pct: Option<u8>,
+    pub discharge_w: Option<f64>,
+    pub remaining_wh: Option<f64>,
+    pub full_wh: Option<f64>,
+    pub remaining_s: Option<u32>,
+    pub on_ac: bool,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Snapshot {
     pub package: crate::pawn::Reading,
@@ -43,6 +53,7 @@ pub struct Snapshot {
     pub core_mhz: Vec<(usize, u32)>,
     pub ram_rates: Vec<u32>,
     pub battery: Option<String>,
+    pub battery_state: Option<BatteryReading>,
     pub gpu_rows: Vec<Row>,
     pub ram_rows: Vec<Row>,
     pub effective: Option<f64>,
@@ -530,12 +541,43 @@ impl Sampler {
             })
             .collect();
         let mut power = Default::default();
-        if unsafe { windows_sys::Win32::System::Power::GetSystemPowerStatus(&mut power) } != 0 {
-            s.battery = battery_text(
+        let sys_ok =
+            unsafe { windows_sys::Win32::System::Power::GetSystemPowerStatus(&mut power) } != 0;
+        let mut nt = windows_sys::Win32::System::Power::SYSTEM_BATTERY_STATE::default();
+        let nt_ok = unsafe {
+            windows_sys::Win32::System::Power::CallNtPowerInformation(
+                windows_sys::Win32::System::Power::SystemBatteryState,
+                null(),
+                0,
+                (&raw mut nt).cast(),
+                std::mem::size_of::<windows_sys::Win32::System::Power::SYSTEM_BATTERY_STATE>()
+                    as u32,
+            ) == 0
+        };
+        s.battery_state = parse_battery(
+            sys_ok.then_some((
                 power.BatteryFlag,
                 power.BatteryLifePercent,
                 power.ACLineStatus,
                 power.BatteryLifeTime,
+            )),
+            nt_ok.then_some(nt),
+        );
+        if sys_ok {
+            s.battery = format_battery(
+                power.BatteryFlag,
+                power.BatteryLifePercent,
+                power.ACLineStatus,
+                power.BatteryLifeTime,
+                s.battery_state.and_then(|b| b.discharge_w),
+            );
+        } else if let Some(bs) = s.battery_state {
+            s.battery = format_battery(
+                if bs.on_ac { 8 } else { 0 },
+                bs.pct.unwrap_or(255),
+                u8::from(bs.on_ac),
+                bs.remaining_s.unwrap_or(u32::MAX),
+                bs.discharge_w,
             );
         }
         if !effective.is_empty() {
@@ -666,10 +708,96 @@ fn active_process_is_pinned_once() {
     assert!(ids(5, 0).is_empty());
 }
 
-fn battery_text(flags: u8, level: u8, ac: u8, remaining: u32) -> Option<String> {
+pub fn parse_battery(
+    status: Option<(u8, u8, u8, u32)>,
+    nt: Option<windows_sys::Win32::System::Power::SYSTEM_BATTERY_STATE>,
+) -> Option<BatteryReading> {
+    use windows_sys::Win32::System::Power::{
+        BATTERY_UNKNOWN_CAPACITY, BATTERY_UNKNOWN_RATE, BATTERY_UNKNOWN_TIME,
+    };
+
+    let sys_present = status.is_some_and(|(flags, level, _, _)| flags & 128 == 0 && level <= 100);
+    let nt_present = nt.is_some_and(|b| b.BatteryPresent);
+    if !sys_present && !nt_present {
+        return None;
+    }
+
+    let pct = status
+        .and_then(|(flags, level, _, _)| (flags & 128 == 0 && level <= 100).then_some(level))
+        .or_else(|| {
+            nt.and_then(|b| {
+                (b.MaxCapacity > 0
+                    && b.MaxCapacity != BATTERY_UNKNOWN_CAPACITY
+                    && b.RemainingCapacity != BATTERY_UNKNOWN_CAPACITY)
+                    .then(|| {
+                        ((b.RemainingCapacity as u64 * 100) / b.MaxCapacity as u64).min(100) as u8
+                    })
+            })
+        });
+
+    let on_ac = nt.is_some_and(|b| b.AcOnLine) || status.is_some_and(|(_, _, ac, _)| ac == 1);
+
+    let discharge_w = nt.and_then(|b| {
+        if !b.Discharging || b.Rate == BATTERY_UNKNOWN_RATE {
+            return None;
+        }
+        let mw = b.Rate as i32;
+        if mw >= 0 {
+            return None;
+        }
+        let w = (-(mw as i64)) as f64 / 1000.0;
+        (0.1..=500.0).contains(&w).then_some(w)
+    });
+
+    let full_wh = nt.and_then(|b| {
+        (b.MaxCapacity > 0 && b.MaxCapacity != BATTERY_UNKNOWN_CAPACITY && b.MaxCapacity <= 500_000)
+            .then_some(b.MaxCapacity as f64 / 1000.0)
+    });
+    let remaining_wh = nt.and_then(|b| {
+        (full_wh.is_some()
+            && b.RemainingCapacity != BATTERY_UNKNOWN_CAPACITY
+            && b.RemainingCapacity <= b.MaxCapacity.saturating_mul(2))
+        .then_some(b.RemainingCapacity as f64 / 1000.0)
+    });
+
+    let remaining_s = nt
+        .and_then(|b| {
+            (b.Discharging && b.EstimatedTime > 0 && b.EstimatedTime != BATTERY_UNKNOWN_TIME)
+                .then_some(b.EstimatedTime)
+        })
+        .or_else(|| {
+            status
+                .and_then(|(_, _, ac, rem)| (ac == 0 && rem > 0 && rem != u32::MAX).then_some(rem))
+        });
+
+    Some(BatteryReading {
+        pct,
+        discharge_w,
+        remaining_wh,
+        full_wh,
+        remaining_s,
+        on_ac,
+    })
+}
+
+fn format_battery(
+    flags: u8,
+    level: u8,
+    ac: u8,
+    remaining: u32,
+    discharge_w: Option<f64>,
+) -> Option<String> {
     if flags & 128 != 0 || level > 100 {
         return None;
     }
+    let watts = if ac == 0 {
+        discharge_w
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .map(|w| crate::local_format!("{w:.1} W    ", "{w:.1} Вт    "))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let status = match ac {
         1 if flags & 8 != 0 => crate::locale::tr("charging", "зарядка").into(),
         1 => crate::locale::tr("plugged in", "от сети").into(),
@@ -685,12 +813,21 @@ fn battery_text(flags: u8, level: u8, ac: u8, remaining: u32) -> Option<String> 
         _ => "—".into(),
     };
     Some(crate::local_format!(
-        "Battery   {level}%    {status}",
-        "Батарея   {level}%    {status}"
+        "Battery   {level}%    {watts}{status}",
+        "Батарея   {level}%    {watts}{status}"
     ))
+}
+
+#[cfg(test)]
+fn battery_text(flags: u8, level: u8, ac: u8, remaining: u32) -> Option<String> {
+    format_battery(flags, level, ac, remaining, None)
 }
 #[test]
 fn battery_unknown_values_do_not_become_measurements() {
+    use windows_sys::Win32::System::Power::{
+        BATTERY_UNKNOWN_CAPACITY, BATTERY_UNKNOWN_RATE, BATTERY_UNKNOWN_TIME, SYSTEM_BATTERY_STATE,
+    };
+
     assert_eq!(battery_text(128, 100, 1, 0), None);
     assert_eq!(battery_text(0, 255, 0, 0), None);
     assert_eq!(
@@ -705,6 +842,60 @@ fn battery_unknown_values_do_not_become_measurements() {
             .unwrap()
             .ends_with(crate::locale::tr("discharging", "разряд"))
     );
+
+    let desktop = SYSTEM_BATTERY_STATE::default();
+    assert_eq!(
+        parse_battery(Some((128, 255, 1, u32::MAX)), Some(desktop)),
+        None
+    );
+
+    let discharging = SYSTEM_BATTERY_STATE {
+        AcOnLine: false,
+        BatteryPresent: true,
+        Discharging: true,
+        MaxCapacity: 60_000,
+        RemainingCapacity: 43_800,
+        Rate: (-18_450i32) as u32,
+        EstimatedTime: 8_540,
+        ..Default::default()
+    };
+    let reading = parse_battery(Some((0, 73, 0, 8_500)), Some(discharging)).unwrap();
+    assert_eq!(reading.pct, Some(73));
+    assert!((reading.discharge_w.unwrap() - 18.45).abs() < 0.001);
+    assert!((reading.remaining_wh.unwrap() - 43.8).abs() < 0.001);
+    assert!((reading.full_wh.unwrap() - 60.0).abs() < 0.001);
+    assert_eq!(reading.remaining_s, Some(8_540));
+    assert!(!reading.on_ac);
+    let formatted = format_battery(0, 73, 0, 8_540, reading.discharge_w).unwrap();
+    assert!(formatted.contains("18.4 W") || formatted.contains("18.4 Вт"));
+
+    let charging = SYSTEM_BATTERY_STATE {
+        AcOnLine: true,
+        BatteryPresent: true,
+        Charging: true,
+        MaxCapacity: 60_000,
+        RemainingCapacity: 45_000,
+        Rate: 25_000,
+        ..Default::default()
+    };
+    let ac_reading = parse_battery(Some((8, 75, 1, u32::MAX)), Some(charging)).unwrap();
+    assert!(ac_reading.on_ac);
+    assert_eq!(ac_reading.discharge_w, None);
+
+    let sentinels = SYSTEM_BATTERY_STATE {
+        BatteryPresent: true,
+        Discharging: true,
+        MaxCapacity: BATTERY_UNKNOWN_CAPACITY,
+        RemainingCapacity: BATTERY_UNKNOWN_CAPACITY,
+        Rate: BATTERY_UNKNOWN_RATE,
+        EstimatedTime: BATTERY_UNKNOWN_TIME,
+        ..Default::default()
+    };
+    let s_reading = parse_battery(Some((0, 50, 0, u32::MAX)), Some(sentinels)).unwrap();
+    assert_eq!(s_reading.discharge_w, None);
+    assert_eq!(s_reading.remaining_wh, None);
+    assert_eq!(s_reading.full_wh, None);
+    assert_eq!(s_reading.remaining_s, None);
 }
 
 #[test]

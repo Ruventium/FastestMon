@@ -924,6 +924,12 @@ fn run() -> Result<(), String> {
                     ram_mb: (data.used > 0).then_some(data.used >> 20),
                     vram_mb: data.video.map(|b| b >> 20),
                     throttling: data.package.throttling,
+                    cpu_w: data.package.watts,
+                    gpu_w: data.sensors.gpu_watts,
+                    bat_pct: data.battery_state.and_then(|b| b.pct),
+                    bat_w: data.battery_state.and_then(|b| b.discharge_w),
+                    bat_wh: data.battery_state.and_then(|b| b.remaining_wh),
+                    bat_rem_s: data.battery_state.and_then(|b| b.remaining_s),
                 };
                 if let Err(e) = r.append(&source, &capture.fresh, telemetry) {
                     recording = None;
