@@ -8,9 +8,10 @@ $dist = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else 
 $inputs = @(
     'third_party/plex/IBMPlexSans-Medium.ttf','third_party/plex/IBMPlexSans-SemiBold.ttf','third_party/plex/IBMPlexSans-Bold.ttf','third_party/plex/LICENSE.txt',
     'third_party/pawnio/IntelMSR.bin','third_party/pawnio/AMDFamily17.bin','third_party/pawnio/COPYING','third_party/pawnio/source.zip',
-    '.github/workflows/ci.yml', '.github/ISSUE_TEMPLATE/bug_report.md', '.github/pull_request_template.md', '.github/dependabot.yml', '.gitignore', '.gitattributes', 'AGENTS.md', 'CONTRIBUTING.md', 'ROADMAP.md', 'FEATURE_MATRIX.md', 'SECURITY.md', 'Cargo.toml', 'build.rs', 'packaging/FastestMon.ico', 'packaging/icon.rs', 'packaging/FastestMon.png', 'Cargo.lock', 'LICENSE',
-    'README.md','README.ru.md','GUIDE.md','TESTING.md','RESULTS.md','DEVELOPMENT.md', 'THIRD-PARTY-NOTICES.txt', 'packaging/New-WizardBanner.ps1',
-    'packaging/FastestMon.iss', 'scripts/Build-Installer.ps1', 'scripts/Package-Portable.ps1',
+    '.github/workflows/ci.yml', '.github/workflows/pages.yml', '.github/ISSUE_TEMPLATE/bug_report.md', '.github/pull_request_template.md', '.github/dependabot.yml', '.gitignore', '.gitattributes', 'CONTRIBUTING.md', 'docs/ROADMAP.md', 'docs/FEATURE_MATRIX.md', 'SECURITY.md', 'Cargo.toml', 'build.rs', 'packaging/FastestMon.ico', 'packaging/icon.rs', 'packaging/FastestMon.png', 'Cargo.lock', 'LICENSE',
+    'README.md','README.ru.md','docs/GUIDE.md','docs/TESTING.md','docs/RESULTS.md','docs/DEVELOPMENT.md','docs/index.html', 'THIRD-PARTY-NOTICES.txt', 'packaging/New-WizardBanner.ps1',
+    'packaging/FastestMon.iss', 'packaging/winget/Ruventium.FastestMon.yaml', 'packaging/winget/Ruventium.FastestMon.installer.yaml', 'packaging/winget/Ruventium.FastestMon.locale.en-US.yaml', 'packaging/winget/Ruventium.FastestMon.locale.ru-RU.yaml',
+    'scripts/Build-Installer.ps1', 'scripts/Package-Portable.ps1', 'scripts/Generate-WingetManifest.ps1',
     'scripts/Test-Distribution.ps1', 'scripts/Test-Docs.ps1', 'scripts/Test-Cpu.ps1', 'scripts/Prepare-PresentMon.ps1', 'scripts/Package-Source.ps1', 'scripts/Test-Panel.ps1','scripts/Test-Diagnostics.ps1', 'scripts/fixture.rs','examples/dxgi_probe.rs','scripts/Test-Dxgi.ps1','scripts/Test-Game.ps1','scripts/Test-Release.ps1','scripts/Finalize-Release.ps1','CHANGELOG.md'
 )
 $inputs += Get-ChildItem (Join-Path $root 'src') -Filter '*.rs' -Recurse -File |

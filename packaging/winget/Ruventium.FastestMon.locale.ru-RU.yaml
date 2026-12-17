@@ -1,15 +1,15 @@
-PackageIdentifier: Ruventium.FastestMon
-PackageVersion: 1.0.0
+﻿PackageIdentifier: Ruventium.FastestMon
+PackageVersion: 1.1.0
 PackageLocale: ru-RU
-Publisher: Участники проекта FastestMon
+Publisher: РЈС‡Р°СЃС‚РЅРёРєРё РїСЂРѕРµРєС‚Р° FastestMon
 PublisherUrl: https://github.com/Ruventium/FastestMon
 PublisherSupportUrl: https://github.com/Ruventium/FastestMon/issues
 PackageName: FastestMon
 PackageUrl: https://github.com/Ruventium/FastestMon
 License: MIT
 LicenseUrl: https://github.com/Ruventium/FastestMon/blob/main/LICENSE
-ShortDescription: Лёгкий игровой оверлей производительности и анализатор времени кадра для Windows x64 на Rust.
-Description: FastestMon отображает FPS, 1%/0,1% Low, время кадра, датчики CPU/GPU, ваттность и остаток заряда батареи, а также потребление RAM и VRAM по процессам без внедрения в игры.
-ReleaseNotesUrl: https://github.com/Ruventium/FastestMon/releases/tag/v1.0.0
+ShortDescription: Р›С‘РіРєРёР№ РёРіСЂРѕРІРѕР№ РѕРІРµСЂР»РµР№ РїСЂРѕРёР·РІРѕРґРёС‚РµР»СЊРЅРѕСЃС‚Рё Рё Р°РЅР°Р»РёР·Р°С‚РѕСЂ РІСЂРµРјРµРЅРё РєР°РґСЂР° РґР»СЏ Windows x64 РЅР° Rust.
+Description: FastestMon РѕС‚РѕР±СЂР°Р¶Р°РµС‚ FPS, 1%/0,1% Low, РІСЂРµРјСЏ РєР°РґСЂР°, РґР°С‚С‡РёРєРё CPU/GPU, РІР°С‚С‚РЅРѕСЃС‚СЊ Рё РѕСЃС‚Р°С‚РѕРє Р·Р°СЂСЏРґР° Р±Р°С‚Р°СЂРµРё, Р° С‚Р°РєР¶Рµ РїРѕС‚СЂРµР±Р»РµРЅРёРµ RAM Рё VRAM РїРѕ РїСЂРѕС†РµСЃСЃР°Рј Р±РµР· РІРЅРµРґСЂРµРЅРёСЏ РІ РёРіСЂС‹.
+ReleaseNotesUrl: https://github.com/Ruventium/FastestMon/releases/tag/v1.1.0
 ManifestType: locale
 ManifestVersion: 1.6.0

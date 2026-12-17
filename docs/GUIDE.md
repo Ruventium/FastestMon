@@ -1,6 +1,6 @@
 # Руководство FastestMon
 
-[Быстрый старт](README.md) · [Диагностика](TESTING.md) · [Замеры](RESULTS.md)
+[Быстрый старт](../README.md) · [Диагностика](TESTING.md) · [Замеры](RESULTS.md)
 
 ## Что нужно установить
 
