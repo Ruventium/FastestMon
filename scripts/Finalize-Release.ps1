@@ -7,7 +7,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ps = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
-$psArgs = if ($ps -eq 'pwsh') { @('-NoProfile') } else { @('-NoProfile', '-ExecutionPolicy', 'Bypass') }
+[string[]]$psArgs = if ($ps -eq 'pwsh') { @('-NoProfile') } else { @('-NoProfile', '-ExecutionPolicy', 'Bypass') }
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root 'dist'
 $version = (Select-String -Path "$root/Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
@@ -32,6 +32,10 @@ foreach($script in 'Package-Portable','Build-Installer','Package-Source','Test-P
     $options = @(if ($script -eq 'Package-Source') { '-IncludeDiagnostics' })
     & $ps @psArgs -File "$PSScriptRoot/$script.ps1" @options
     if($LASTEXITCODE){throw "$script failed"}
+    if ($script -eq 'Build-Installer') {
+        $setupHash = (Get-FileHash -LiteralPath "$dist/$prefix-windows-x64-setup.exe").Hash
+        & "$PSScriptRoot/Generate-WingetManifest.ps1" -Version $version -InstallerSha256 $setupHash -DualScope
+    }
 }
 & "$PSScriptRoot/Test-Docs.ps1" -Archives
 & $ps @psArgs -File "$PSScriptRoot/Test-Diagnostics.ps1" -Standalone

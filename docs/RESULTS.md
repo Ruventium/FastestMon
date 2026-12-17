@@ -1,5 +1,15 @@
 # Журнал измерений
 
+## 1.1.1 · 2026-12-18 · Arc B580
+
+- Final Windows x64 binary, DX11 probe without elevation. 115.83 FPS against 115.86 reference, maximum gap 126 ms. Earlier SDK delivery stalls remain a known risk.
+- Development build, The Last of Us Part I, Arc B580. Tagged Intel XeFG samples included 110.03 displayed / 55.01 application FPS. AFMF and Reflex inference have synthetic coverage only. No universal detection claim.
+- Metro 2033 Redux recorded intervals but the external overlay was not visible over fullscreen gameplay. The window visibility flag alone is insufficient.
+
+
+DX11 probe, Windows x64. Elevated DXGI ETW → PresentMon → DXGI ETW confirmed. Measured 115.80 FPS against 115.83 reference, maximum transition gap 324 ms, normal gap 151 ms. Compositor accounting warning remains. Standard user SDK only, 116.86 vs 116.88 FPS, maximum gap 1057 ms and p95 event age 1129 ms. Delivery check failed. Probe budget 11.08 GiB for 11.83 GiB dedicated capacity. This initial run used the DX11 probe. Intel driver limit read passed, writes untested.
+
+
 Результаты относятся к указанным сборкам и стендам. Синтетический тест не доказывает совместимость с игрой. [Методика](DEVELOPMENT.md) · [План проверок](ROADMAP.md)
 
 ## Проверка поставки 0.11.0 · 17 декабря 2026

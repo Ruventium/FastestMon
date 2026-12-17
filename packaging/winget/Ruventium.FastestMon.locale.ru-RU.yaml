@@ -1,5 +1,5 @@
-﻿PackageIdentifier: Ruventium.FastestMon
-PackageVersion: 1.1.0
+PackageIdentifier: Ruventium.FastestMon
+PackageVersion: 1.1.1
 PackageLocale: ru-RU
 Publisher: РЈС‡Р°СЃС‚РЅРёРєРё РїСЂРѕРµРєС‚Р° FastestMon
 PublisherUrl: https://github.com/Ruventium/FastestMon
@@ -10,6 +10,6 @@ License: MIT
 LicenseUrl: https://github.com/Ruventium/FastestMon/blob/main/LICENSE
 ShortDescription: Р›С‘РіРєРёР№ РёРіСЂРѕРІРѕР№ РѕРІРµСЂР»РµР№ РїСЂРѕРёР·РІРѕРґРёС‚РµР»СЊРЅРѕСЃС‚Рё Рё Р°РЅР°Р»РёР·Р°С‚РѕСЂ РІСЂРµРјРµРЅРё РєР°РґСЂР° РґР»СЏ Windows x64 РЅР° Rust.
 Description: FastestMon РѕС‚РѕР±СЂР°Р¶Р°РµС‚ FPS, 1%/0,1% Low, РІСЂРµРјСЏ РєР°РґСЂР°, РґР°С‚С‡РёРєРё CPU/GPU, РІР°С‚С‚РЅРѕСЃС‚СЊ Рё РѕСЃС‚Р°С‚РѕРє Р·Р°СЂСЏРґР° Р±Р°С‚Р°СЂРµРё, Р° С‚Р°РєР¶Рµ РїРѕС‚СЂРµР±Р»РµРЅРёРµ RAM Рё VRAM РїРѕ РїСЂРѕС†РµСЃСЃР°Рј Р±РµР· РІРЅРµРґСЂРµРЅРёСЏ РІ РёРіСЂС‹.
-ReleaseNotesUrl: https://github.com/Ruventium/FastestMon/releases/tag/v1.1.0
+ReleaseNotesUrl: https://github.com/Ruventium/FastestMon/releases/tag/v1.1.1
 ManifestType: locale
 ManifestVersion: 1.6.0

@@ -160,19 +160,24 @@ fn run() -> Result<(), String> {
     let mut active_language = cfg.language;
     let mut limiter = limiter::Limiter::new(path.parent().unwrap());
     if !smoke {
-        limiter.restore_leftover();
-        if cfg.fps_limit > 0
-            && let Err(e) = limiter.apply(cfg.fps_limit)
-            && error.is_empty()
-        {
-            error = e;
-        }
         if cfg.elevate && args.len() == 1 && !admin {
             match startup::request_admin() {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(e) if error.is_empty() => error = startup::consent_message(Err(e)),
                 Err(_) => {}
+            }
+        }
+        if let Err(e) = limiter.apply(0).and_then(|()| {
+            if cfg.fps_limit == 0 {
+                Ok(())
+            } else {
+                limiter.apply(cfg.fps_limit)
+            }
+        }) {
+            cfg.fps_limit = 0;
+            if error.is_empty() {
+                error = e;
             }
         }
         cfg.startup = startup::enabled().unwrap_or(false);
@@ -186,18 +191,26 @@ fn run() -> Result<(), String> {
     let allowed = !args.iter().any(|v| v == "--no-sensors");
     let mut package_status = if allowed { "" } else { "disabled" };
     let (tx, rx) = mpsc::sync_channel(1);
-    let (control, requests) = mpsc::channel::<Option<(bool, String, u8, bool, bool, bool)>>();
+    let (control, requests) = mpsc::channel::<Option<(bool, String, u8, bool, bool, bool, u32)>>();
     let mut last_request = None;
     let worker = thread::spawn(move || {
         let mut drivers = metrics::Drivers::default();
         let mut sampler: Option<Result<Sampler, String>> = None;
         let mut idle_since: Option<std::time::Instant> = None;
-        let mut request: Option<(bool, String, u8, bool, bool, bool)> = None;
+        let mut request: Option<(bool, String, u8, bool, bool, bool, u32)> = None;
         loop {
             while let Ok(newer) = requests.try_recv() {
                 request = newer;
             }
-            if let Some((sensors, ref gpu, driver, package, want_gpu_rows, want_ram_rows)) = request
+            if let Some((
+                sensors,
+                ref gpu,
+                driver,
+                package,
+                want_gpu_rows,
+                want_ram_rows,
+                game_pid,
+            )) = request
             {
                 if idle_since
                     .take()
@@ -223,6 +236,12 @@ fn run() -> Result<(), String> {
                     .as_mut()
                     .map_err(|e| e.clone())
                     .and_then(|sampler| sampler.sample_with(gpu, want_gpu_rows, want_ram_rows));
+                if game_pid != 0
+                    && let Ok(s) = &mut result
+                    && let Some(key) = s.adapter_key.as_deref()
+                {
+                    s.game_memory = wddm::process_memory(key, game_pid).unwrap_or_default();
+                }
                 if sensors && let Ok(s) = &mut result {
                     s.read_sensors(&mut drivers, driver);
                 }
@@ -241,6 +260,7 @@ fn run() -> Result<(), String> {
                             package,
                             want_gpu_rows,
                             want_ram_rows,
+                            game_pid,
                         ),
                         result,
                     ))
@@ -262,6 +282,8 @@ fn run() -> Result<(), String> {
     });
     let mut capture = frames::Capture::new();
     let mut view = ui::FrameView::new();
+    let mut generation = service::generation::Tracker::default();
+
     let mut stats = benchmark::Statistics::default();
     let mut recording: Option<benchmark::Recording> = None;
     let mut toggle_record = false;
@@ -270,7 +292,7 @@ fn run() -> Result<(), String> {
     if verify_switch && fixed.unwrap_or(0) == 0 {
         return Err("--verify-switch requires --pid".into());
     }
-    let live = verify_switch && args.iter().any(|a| a == "--show-graph");
+    let live = smoke && fixed.is_some_and(|id| id != 0) && args.iter().any(|a| a == "--show-graph");
     if live {
         cfg = Config::default();
     }
@@ -734,6 +756,17 @@ fn run() -> Result<(), String> {
                             }
                         }
                     };
+                    let limit_changed = !smoke && cfg.fps_limit != candidate.fps_limit;
+                    if limit_changed && let Err(msg) = limiter.apply(candidate.fps_limit) {
+                        error = msg;
+                        if cfg.fps_limit != 0
+                            && let Err(e) = limiter.apply(cfg.fps_limit)
+                        {
+                            error.push_str(&format!(" • {e}"));
+                        }
+                        settings = true;
+                        continue;
+                    }
                     let startup_changed = cfg.startup != draft.startup;
                     let result = if startup_changed {
                         startup::set(draft.startup).map(|_| ())
@@ -749,7 +782,7 @@ fn run() -> Result<(), String> {
                     }) {
                         Ok(()) => {
                             keys = staged;
-                            let limit_changed = cfg.fps_limit != candidate.fps_limit;
+
                             let prompt = !smoke
                                 && !admin
                                 && !cfg.elevate
@@ -769,19 +802,14 @@ fn run() -> Result<(), String> {
                                         error = startup::consent_message(result);
                                     }
                                 }
-                            } else if !smoke
-                                && (limit_changed || cfg.fps_limit > 0)
-                                && let Err(msg) = limiter.apply(cfg.fps_limit)
-                            {
-                                draft = cfg.edit_for(&focus.recent);
-                                draft.general = true;
-                                settings = true;
-                                error = msg;
                             }
                         }
                         Err(e) => {
                             settings = true;
                             error = e.to_string();
+                            if limit_changed && let Err(msg) = limiter.apply(cfg.fps_limit) {
+                                error.push_str(&format!(" • {msg}"));
+                            }
                         }
                     }
                 }
@@ -918,14 +946,29 @@ fn run() -> Result<(), String> {
                                     && profile.extra.cpu_sensors.unwrap_or(mode != 1))),
                         smoke || profile.enabled[5],
                         smoke || profile.enabled[13],
+                        if smoke
+                            || recording.is_some()
+                            || (profile.enabled[4]
+                                && profile.extra.gpu_memory_breakdown.unwrap_or(mode != 1))
+                        {
+                            target
+                        } else {
+                            0
+                        },
                     )
                 });
             if last_request != request {
                 let _ = control.send(request.clone());
-                last_request = request.clone();
-                if request.is_none() {
+                // A previous game's readings must never appear in the new game's CSV.
+                if request.is_none()
+                    || last_request
+                        .as_ref()
+                        .zip(request.as_ref())
+                        .is_some_and(|(a, b)| a.6 != b.6 || a.1 != b.1)
+                {
                     data = Snapshot::default();
                 }
+                last_request = request.clone();
             }
             let active = smoke
                 || recording.is_some()
@@ -955,22 +998,63 @@ fn run() -> Result<(), String> {
             if let Some(events) = &capture.reference {
                 comparisons[phase / 3].observe(events);
             }
+            let fg_mode = profile.extra.frame_generation;
+            let rates = generation.poll(if active && !verify_switch && fg_mode == 0 {
+                target
+            } else {
+                0
+            });
+            let switched = view.tagged != rates.is_some();
+            if switched {
+                view = ui::FrameView::new();
+                stats.update(&[], true);
+            }
             view.configure(profile);
-            view.update(
-                target,
-                start.elapsed().as_millis(),
-                &frames,
-                &capture.fresh,
-                capture.discontinuity,
-            );
+            let now = start.elapsed().as_millis();
+            let fresh = if let Some((display, app)) = rates {
+                // Display durations and submission intervals are separate timelines.
+                view.update(target, now, &[1000. / display], &generation.fresh, false);
+                if view.refreshed_at(now) || view.app_fps.is_none() {
+                    view.mean = Some(1000. / display);
+                    view.app_fps = Some(app);
+                }
+                view.tagged = true;
+                view.fg_label = generation.label();
+                &generation.fresh
+            } else {
+                view.update(target, now, &frames, &capture.fresh, capture.discontinuity);
+                view.app_fps = None;
+                view.fg_label = "";
+                &capture.fresh
+            };
+            let estimate = if rates.is_none() && !verify_switch && view.waiting_ms == 0 {
+                view.mean.and_then(|ms| {
+                    if fg_mode == 0
+                        && let Some(base) = capture.simulation_fps()
+                    {
+                        return generation.corroborate(base, ms);
+                    }
+                    service::generation::estimate(fg_mode, &frames, ms)
+                })
+            } else {
+                None
+            };
+            view.estimated_display = estimate.map(|pair| pair.0);
+            if let Some((_, base)) = estimate {
+                view.app_fps = Some(base);
+                view.fg_label = "≈FG";
+            }
+
             stats.configure(profile.extra.stutter_ms);
             if profile.lows || profile.extra.stutter_ms > 0 {
-                stats.observe(target, !frames.is_empty(), &capture.fresh);
+                stats.observe(target, rates.is_some() || !frames.is_empty(), fresh);
             } else if !stats.label.is_empty() {
                 stats.update(&[], true);
             }
             if let Some(r) = &mut recording {
                 let telemetry = benchmark::TelemetryRow {
+                    rates: rates.or(estimate),
+                    fg_label: view.fg_label,
                     cpu_load: data.cpu,
                     gpu_load: data.gpu_busy,
                     cpu_c: data.package.celsius,
@@ -979,6 +1063,9 @@ fn run() -> Result<(), String> {
                     gpu_mhz: data.sensors.core_mhz,
                     ram_mb: (data.used > 0).then_some(data.used >> 20),
                     vram_mb: data.video.map(|b| b >> 20),
+                    gpu_shared_mib: data.gpu_shared.map(|b| b >> 20),
+                    gpu_total_mib: data.gpu_memory_total().map(|b| b >> 20),
+                    game_memory: data.game_memory,
                     throttling: data.package.throttling,
                     cpu_w: data.package.watts,
                     gpu_w: data.sensors.gpu_watts,
@@ -1017,6 +1104,17 @@ fn run() -> Result<(), String> {
                 summary.push_str(&stats.slow_label());
             }
             if smoke {
+                if let Some((display, app)) = rates
+                    && !generation.fresh.is_empty()
+                {
+                    use std::fmt::Write;
+                    let _ = writeln!(
+                        log,
+                        "{} displayed={display:.2} application={app:.2} samples={}",
+                        view.fg_label,
+                        generation.fresh.len()
+                    );
+                }
                 if capture.console_start != previous_console {
                     previous_console = capture.console_start;
                     if let Some(t) = previous_console {
@@ -1058,7 +1156,7 @@ fn run() -> Result<(), String> {
                     use std::fmt::Write;
                     let _ = writeln!(
                         log,
-                        "{:?} pid={target} source={source} frames={} cpu={:?} clocks={:?} gpu={} gpu_busy={:?} video={:?}/{:?} RAM={}/{} processes={}/{} sensors={:?} error={error}",
+                        "{:?} pid={target} source={source} frames={} cpu={:?} clocks={:?} gpu={} gpu_busy={:?} video={:?}/{:?} gpu_shared={:?} game_memory={:?} RAM={}/{} processes={}/{} sensors={:?} error={error}",
                         start.elapsed(),
                         frames.len(),
                         data.cpu,
@@ -1067,6 +1165,8 @@ fn run() -> Result<(), String> {
                         data.gpu_busy,
                         data.video,
                         data.capacity,
+                        data.gpu_shared,
+                        data.game_memory,
                         data.used,
                         data.total,
                         data.gpu_rows.len(),
@@ -1111,7 +1211,14 @@ fn run() -> Result<(), String> {
                 target,
                 samples,
                 (source.clone(), focus.api, summary.clone()),
-                (view.mean, view.bars, view.waiting_ms),
+                (
+                    view.mean,
+                    view.app_fps,
+                    view.estimated_display,
+                    view.fg_label,
+                    view.bars,
+                    view.waiting_ms,
+                ),
                 (
                     settings.then(|| draft.clone()),
                     advanced,
@@ -1215,7 +1322,8 @@ fn run() -> Result<(), String> {
                     {
                         empty_graph += 1;
                     }
-                    if !capture.fresh.is_empty()
+                    if verify_switch
+                        && !capture.fresh.is_empty()
                         && (if phase % 3 == 1 {
                             source.starts_with("PresentMon")
                         } else {
@@ -1270,6 +1378,12 @@ fn run() -> Result<(), String> {
                                 || delivery.longest >= benchmark::LATE_MS))
                     {
                         validation = Err("ETW / PresentMon / ETW verification failed".into());
+                    }
+                }
+                if live && !verify_switch {
+                    log.push_str(&format!("empty_graph={empty_graph}\n"));
+                    if empty_graph > 0 || intervals == 0 {
+                        validation = Err("No visible frame graph".into());
                     }
                 }
                 if display_off_seen

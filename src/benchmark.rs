@@ -147,6 +147,8 @@ fn gaps_are_between_packets_only() {
 }
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct TelemetryRow {
+    pub fg_label: &'static str,
+    pub rates: Option<(f64, f64)>,
     pub cpu_load: Option<f64>,
     pub gpu_load: Option<f64>,
     pub cpu_c: Option<f64>,
@@ -155,6 +157,9 @@ pub struct TelemetryRow {
     pub gpu_mhz: Option<f64>,
     pub ram_mb: Option<u64>,
     pub vram_mb: Option<u64>,
+    pub gpu_shared_mib: Option<u64>,
+    pub gpu_total_mib: Option<u64>,
+    pub game_memory: crate::wddm::ProcessMemory,
     pub throttling: Option<bool>,
     pub cpu_w: Option<f64>,
     pub gpu_w: Option<f64>,
@@ -213,6 +218,15 @@ impl Recording {
             "bat_w",
             "bat_wh",
             "bat_rem_s",
+            "gpu_shared_mib",
+            "gpu_total_mib",
+            "game_local_bytes",
+            "game_budget_bytes",
+            "game_nonlocal_bytes",
+            "game_evicted_bytes",
+            "displayed_fps",
+            "application_fps",
+            "fg_mode",
         ])?;
         writer.flush()?;
         Ok(Self {
@@ -272,6 +286,18 @@ impl Recording {
         let bat_w = f1(t.bat_w);
         let bat_wh = f2(t.bat_wh);
         let bat_rem_s = t.bat_rem_s.map(|v| v.to_string()).unwrap_or_default();
+        let shared = t.gpu_shared_mib.map(|v| v.to_string()).unwrap_or_default();
+        let total = t.gpu_total_mib.map(|v| v.to_string()).unwrap_or_default();
+        let display = f2(t.rates.map(|v| v.0));
+        let application = f2(t.rates.map(|v| v.1));
+        let g = t.game_memory;
+        let [local, budget, nonlocal, evicted] = [
+            g.local_bytes,
+            g.budget_bytes,
+            g.nonlocal_bytes,
+            g.evicted_bytes,
+        ]
+        .map(|n| n.map(|v| v.to_string()).unwrap_or_default());
         let pid = self.pid.to_string();
         for &ms in fresh {
             let idx = (self.count + 1).to_string();
@@ -296,6 +322,15 @@ impl Recording {
                 bat_w.as_str(),
                 bat_wh.as_str(),
                 bat_rem_s.as_str(),
+                shared.as_str(),
+                total.as_str(),
+                local.as_str(),
+                budget.as_str(),
+                nonlocal.as_str(),
+                evicted.as_str(),
+                display.as_str(),
+                application.as_str(),
+                t.fg_label,
             ])?;
             self.count += 1;
         }
@@ -311,9 +346,63 @@ impl Recording {
 
 // The final report covers the entire file, independently of the rolling
 // overlay. Retain only the slowest 1% while reading it back once.
+#[derive(Default)]
+struct MemorySummary {
+    min_headroom: Option<i128>,
+    max_nonlocal: Option<u64>,
+    last_evicted: Option<u64>,
+    evicted_delta: Option<u64>,
+    reset: bool,
+}
+impl MemorySummary {
+    fn observe(&mut self, [local, budget, nonlocal, evicted]: [Option<u64>; 4]) {
+        if let (Some(used), Some(limit)) = (local, budget)
+            && limit > 0
+        {
+            let left = i128::from(limit) - i128::from(used);
+            self.min_headroom = Some(self.min_headroom.unwrap_or(left).min(left));
+        }
+        self.max_nonlocal = self.max_nonlocal.max(nonlocal);
+        // One hardware sample may be repeated for hundreds of frame rows.
+        if let Some(now) = evicted
+            && let Some(old) = self.last_evicted.replace(now)
+        {
+            if now < old {
+                self.reset = true;
+                self.evicted_delta = None;
+            } else if !self.reset && now != old {
+                self.evicted_delta = Some(self.evicted_delta.unwrap_or(0) + (now - old));
+            }
+        }
+    }
+}
+#[test]
+fn memory_counters_are_not_summed_across_frames() {
+    let mut m = MemorySummary::default();
+    for e in [20, 20, 25, 25, 30] {
+        m.observe([Some(101), Some(100), Some(7), Some(e)]);
+    }
+    assert_eq!(
+        (m.min_headroom, m.max_nonlocal, m.evicted_delta),
+        (Some(-1), Some(7), Some(10))
+    );
+    m.observe([None, None, None, Some(2)]);
+    m.observe([None, None, None, Some(10)]);
+    assert_eq!(m.evicted_delta, None);
+}
+
 fn write_summary(path: &Path, pid: u32, count: u64, delivery: &Delivery) -> io::Result<()> {
     use std::{cmp::Reverse, collections::BinaryHeap};
     let mut csv = csv::Reader::from_path(path)?;
+    let headers = csv.headers()?;
+    let memory_columns = [
+        "game_local_bytes",
+        "game_budget_bytes",
+        "game_nonlocal_bytes",
+        "game_evicted_bytes",
+    ]
+    .map(|name| headers.iter().position(|h| h == name));
+    let mut memory = MemorySummary::default();
     let mut slow = BinaryHeap::new();
     let keep = count.div_ceil(100);
     let mut total = 0.;
@@ -329,6 +418,9 @@ fn write_summary(path: &Path, pid: u32, count: u64, delivery: &Delivery) -> io::
         else {
             return Err(io::ErrorKind::InvalidData.into());
         };
+        memory.observe(
+            memory_columns.map(|i| i.and_then(|n| row.get(n)).and_then(|v| v.parse().ok())),
+        );
         let source = &row[1];
         if source != previous {
             if seen != 0 {
@@ -409,6 +501,30 @@ fn write_summary(path: &Path, pid: u32, count: u64, delivery: &Delivery) -> io::
             "Пакетов данных — {}",
             delivery.batches
         )?;
+        if let Some(left) = memory.min_headroom {
+            crate::local_line!(
+                report,
+                "Minimum app budget headroom — {:.2} MiB",
+                "Минимальный запас бюджета игры — {:.2} МиБ",
+                left as f64 / 1048576.
+            )?;
+        }
+        if let Some(peak) = memory.max_nonlocal {
+            crate::local_line!(
+                report,
+                "Peak app non-local memory — {:.2} MiB",
+                "Пик нелокальной памяти игры — {:.2} МиБ",
+                peak as f64 / 1048576.
+            )?;
+        }
+        if let Some(delta) = memory.evicted_delta {
+            crate::local_line!(
+                report,
+                "Observed increase in app evictions — {:.2} MiB",
+                "Прирост вытеснений игры — {:.2} МиБ",
+                delta as f64 / 1048576.
+            )?;
+        }
         if delivery.batches > 1 {
             crate::local_line!(
                 report,
@@ -726,6 +842,8 @@ mod tests {
             .unwrap();
         r.append("DXGI ETW", &[], TelemetryRow::default()).unwrap();
         let telemetry = TelemetryRow {
+            rates: Some((88., 44.)),
+            fg_label: "XeFG",
             cpu_load: Some(32.5),
             gpu_load: Some(88.0),
             cpu_c: Some(61.2),
@@ -734,6 +852,14 @@ mod tests {
             gpu_mhz: Some(2550.0),
             ram_mb: Some(12400),
             vram_mb: Some(4200),
+            gpu_shared_mib: Some(700),
+            gpu_total_mib: Some(4900),
+            game_memory: crate::wddm::ProcessMemory {
+                local_bytes: Some(123456),
+                budget_bytes: Some(345678),
+                nonlocal_bytes: Some(800),
+                evicted_bytes: Some(0),
+            },
             throttling: Some(false),
             cpu_w: Some(28.4),
             gpu_w: Some(64.2),
@@ -755,10 +881,10 @@ mod tests {
         assert_eq!(
             text.lines().collect::<Vec<_>>(),
             [
-                "pid,source,frame,frame_ms,cpu_load,gpu_load,cpu_c,gpu_c,cpu_mhz,gpu_mhz,ram_mb,vram_mb,throttling,cpu_w,gpu_w,bat_pct,bat_w,bat_wh,bat_rem_s",
-                "42,DXGI ETW,1,5,,,,,,,,,,,,,,,",
-                "42,DXGI ETW,2,5,,,,,,,,,,,,,,,",
-                "42,PresentMon,3,8.25,32.5,88.0,61.2,67.4,4650,2550,12400,4200,0,28.4,64.2,74,98.6,44.40,1620"
+                "pid,source,frame,frame_ms,cpu_load,gpu_load,cpu_c,gpu_c,cpu_mhz,gpu_mhz,ram_mb,vram_mb,throttling,cpu_w,gpu_w,bat_pct,bat_w,bat_wh,bat_rem_s,gpu_shared_mib,gpu_total_mib,game_local_bytes,game_budget_bytes,game_nonlocal_bytes,game_evicted_bytes,displayed_fps,application_fps,fg_mode",
+                "42,DXGI ETW,1,5,,,,,,,,,,,,,,,,,,,,,,,,",
+                "42,DXGI ETW,2,5,,,,,,,,,,,,,,,,,,,,,,,,",
+                "42,PresentMon,3,8.25,32.5,88.0,61.2,67.4,4650,2550,12400,4200,0,28.4,64.2,74,98.6,44.40,1620,700,4900,123456,345678,800,0,88.00,44.00,XeFG"
             ]
         );
         let sum = summarize_csv(&path).unwrap();

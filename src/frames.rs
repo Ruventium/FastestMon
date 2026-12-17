@@ -110,7 +110,10 @@ struct ChainState {
     recent: VecDeque<Instant>,
 }
 
+// Reflex simulation starts are independent of the number of presented frames.
+const PCL: GUID = GUID::from_u128(0x0d216f06_82a6_4d49_bc4f_8f38ae56efab);
 struct Context {
+    markers: SyncSender<(u32, i64)>,
     pid: Arc<AtomicU32>,
     counts: Arc<[AtomicU32; 4]>,
     ids: Arc<[AtomicU32; 256]>,
@@ -143,6 +146,33 @@ unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
             && header.ProviderId.data3 == id.data3
             && header.ProviderId.data4 == id.data4
     };
+    if provider(PCL) {
+        // TraceLogging payloads vary by producer. Ask TDH for the named field.
+        let descriptor = PROPERTY_DATA_DESCRIPTOR {
+            PropertyName: windows_sys::w!("Marker") as u64,
+            ArrayIndex: u32::MAX,
+            Reserved: 0,
+        };
+        let mut value = [0u8; 8];
+        if unsafe {
+            TdhGetProperty(
+                event,
+                0,
+                std::ptr::null(),
+                1,
+                &descriptor,
+                8,
+                value.as_mut_ptr(),
+            )
+        } == 0
+            && u64::from_le_bytes(value) == 0
+        {
+            let _ = context
+                .markers
+                .try_send((header.ProcessId, header.TimeStamp));
+        }
+        return;
+    }
     let width = if u32::from(header.Flags) & EVENT_HEADER_FLAG_32_BIT_HEADER != 0 {
         4
     } else {
@@ -211,6 +241,8 @@ struct Etw {
     counts: Arc<[AtomicU32; 4]>,
     ids: Arc<[AtomicU32; 256]>,
     rx: Receiver<Present>,
+    markers: Receiver<(u32, i64)>,
+    simulation: VecDeque<u64>,
 }
 
 impl Etw {
@@ -226,7 +258,9 @@ impl Etw {
         let (tx, rx) = mpsc::sync_channel(4096);
         let counts = Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
         let ids = Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
+        let (markers, marker_rx) = mpsc::sync_channel(1024);
         let mut ctx = Box::new(Context {
+            markers,
             ids: ids.clone(),
             counts: counts.clone(),
             pid: pid.clone(),
@@ -253,6 +287,8 @@ impl Etw {
             frequency,
             session,
             kernel_status: 0,
+            markers: marker_rx,
+            simulation: VecDeque::new(),
             next_check: Instant::now(),
             lost: 0,
             next_flush: Instant::now(),
@@ -277,6 +313,19 @@ impl Etw {
         };
         if status != 0 {
             return Err(status);
+        }
+        // This optional provider may be unavailable. DXGI remains independent.
+        unsafe {
+            EnableTraceEx2(
+                session,
+                &PCL,
+                EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                5,
+                u64::MAX,
+                0,
+                0,
+                std::ptr::null(),
+            );
         }
         // Limit high-volume kernel tracing to the Present event alone.
         let ids = EVENT_FILTER_EVENT_ID {
@@ -680,6 +729,20 @@ impl Capture {
     pub fn etw_error(&self) -> Option<u32> {
         self.etw_error
     }
+    #[allow(dead_code)] // Overlay only.
+    pub fn simulation_fps(&self) -> Option<f64> {
+        let etw = self.etw.as_ref()?;
+        let q = &etw.simulation;
+        let end = *q.back()?;
+        let elapsed = (end - q.front()?) as f64 / etw.frequency;
+        if q.len() < 12
+            || elapsed < 0.6
+            || qpc_now().saturating_sub(end) as f64 > etw.frequency * 0.5
+        {
+            return None;
+        }
+        Some((q.len() - 1) as f64 / elapsed)
+    }
     pub fn latest_age_ms(&self) -> Option<f64> {
         let (stamp, freq) = self.latest_qpc?;
         Some(qpc_now().checked_sub(stamp)? as f64 * 1000. / freq)
@@ -894,6 +957,25 @@ impl Capture {
         if let Some(mut etw) = self.etw.take() {
             if self.pause_primary {
                 self.last.clear();
+            }
+            if self.discontinuity || self.pause_primary {
+                etw.simulation.clear();
+            }
+            while let Ok((owner, stamp)) = etw.markers.try_recv() {
+                if owner == pid
+                    && stamp > 0
+                    && !self.pause_primary
+                    && etw.simulation.back().is_none_or(|v| *v < stamp as u64)
+                {
+                    let stamp = stamp as u64;
+                    etw.simulation.push_back(stamp);
+                    let min = stamp.saturating_sub(etw.frequency as u64);
+                    while etw.simulation.len() > 1024
+                        || etw.simulation.front().is_some_and(|t| *t < min)
+                    {
+                        etw.simulation.pop_front();
+                    }
+                }
             }
             etw.pid.store(
                 if self.pause_primary && self.reference.is_none() {
@@ -1258,6 +1340,7 @@ mod tests {
     fn etw_decodes_kernel_and_dxgi_without_counting_tests_or_failed_presents() {
         let (tx, rx) = mpsc::sync_channel(8);
         let mut context = Context {
+            markers: mpsc::sync_channel(1).0,
             pid: Arc::new(AtomicU32::new(77)),
             tx,
             ids: Arc::new(std::array::from_fn(|_| AtomicU32::new(0))),

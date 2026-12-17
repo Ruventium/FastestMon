@@ -338,13 +338,15 @@ fn report() -> Result<Report, ()> {
             .map(|v| format!("{v:.dec$} {unit}"))
             .unwrap_or_else(|| "—".into())
     };
-    summary.push_str(&crate::local_format!("\r\nAccess — {mode}\r\n{}Displays — {monitors_text}\r\nVRAM via PDH — {}\r\nWDDM resident memory (non-aperture segments) — {}\r\n{}Load (4 s) — GPU {}, {}, {} | CPU {}, {}, {}\r\n\r\nChecks\r\n", "\r\nЗапуск — {mode}\r\n{}Мониторы — {monitors_text}\r\nVRAM по PDH — {}\r\nРезидентная память WDDM (сегменты без апертуры) — {}\r\n{}Нагрузка (4 с) — GPU {}, {}, {} | CPU {}, {}, {}\r\n\r\nАвтопроверка:\r\n",
+    summary.push_str(&crate::local_format!("\r\nAccess — {mode}\r\n{}Displays — {monitors_text}\r\nDedicated VRAM (PDH) — {}\r\nSystem RAM used by GPU — {}\r\nTotal GPU memory in use — {}\r\nWDDM resident memory (non-aperture segments) — {}\r\n{}Load (4 s) — GPU {}, {}, {} | CPU {}, {}, {}\r\n\r\nChecks\r\n", "\r\nЗапуск — {mode}\r\n{}Мониторы — {monitors_text}\r\nВыделенная VRAM (PDH) — {}\r\nОЗУ, занятая GPU — {}\r\nВсего памяти GPU занято — {}\r\nРезидентная память WDDM (сегменты без апертуры) — {}\r\n{}Нагрузка (4 с) — GPU {}, {}, {} | CPU {}, {}, {}\r\n\r\nАвтопроверка:\r\n",
         if data["system"]["remote_session"] == true {
             crate::locale::tr("Remote desktop — yes\r\n", "Удалённый рабочий стол — да\r\n")
         } else {
             ""
         },
         gib("vram_used_bytes"),
+        gib("gpu_shared_bytes"),
+        gib("gpu_total_used_bytes"),
         gib("wddm_resident_non_aperture_bytes"),
         hw["sample_ms_max"]
             .as_u64()

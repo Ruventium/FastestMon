@@ -42,7 +42,11 @@ pub struct Snapshot {
     pub telemetry: &'static str,
     pub sensors: crate::intel::Sensors,
     pub gpu_busy: Option<f64>,
+    /// Adapter-wide dedicated and shared usage from one PDH collection.
+    /// Process rows can share allocations and must never be summed here.
     pub video: Option<u64>,
+    pub gpu_shared: Option<u64>,
+    pub game_memory: crate::wddm::ProcessMemory,
     pub capacity: Option<u64>,
     pub used: u64,
     pub total: u64,
@@ -231,6 +235,13 @@ impl Drivers {
     }
 }
 impl Snapshot {
+    fn set_gpu_memory(&mut self, key: &str, dedicated: &Data, shared: &Data) {
+        self.video = dedicated.get(key).map(|&bytes| bytes as u64);
+        self.gpu_shared = shared.get(key).map(|&bytes| bytes as u64);
+    }
+    pub fn gpu_memory_total(&self) -> Option<u64> {
+        self.video?.checked_add(self.gpu_shared?)
+    }
     pub fn read_sensors(&mut self, drivers: &mut Drivers, driver: u8) {
         let Some(adapter) = self.adapter_key.as_deref() else {
             return;
@@ -642,7 +653,7 @@ impl Sampler {
         let dedicated = q.read("gpu");
         let shared = q.read("system_gpu");
         if let Some(key) = choose(&self.devices, &dedicated, &shared, preferred) {
-            s.video = dedicated.get(&key).map(|v| *v as u64);
+            s.set_gpu_memory(&key, &dedicated, &shared);
             s.adapter_key = Some(key.clone());
             let luid = key.split("_phys_").next().unwrap_or("");
             if let Some((name, cap, vendor)) = self.devices.get(luid) {
@@ -941,4 +952,27 @@ fn missing_dedicated_reading_does_not_mean_zero() {
         [Some(25), Some(0), None, Some(200)]
     );
     assert!(!rows[2].exceeds(Some(0)));
+}
+
+#[test]
+fn memory_is_one_physical_adapter_and_never_a_process_sum() {
+    let mut snap = Snapshot::default();
+    let local = Data::from([
+        ("a_phys_0".into(), 11.5 * 1073741824.),
+        ("a_phys_1".into(), 10.),
+    ]);
+    let shared = Data::from([
+        ("a_phys_0".into(), 1717986918.),
+        ("other_phys_0".into(), 42.),
+    ]);
+    snap.set_gpu_memory("a_phys_0", &local, &shared);
+    assert_eq!(snap.gpu_memory_total(), Some(12348030976 + 1717986918));
+    snap.set_gpu_memory("a_phys_1", &local, &shared);
+    assert_eq!((snap.video, snap.gpu_memory_total()), (Some(10), None));
+    snap.set_gpu_memory("other_phys_0", &local, &shared);
+    assert_eq!((snap.gpu_shared, snap.gpu_memory_total()), (Some(42), None));
+    snap.set_gpu_memory("a_phys_0", &local, &Data::from([("a_phys_0".into(), 0.)]));
+    assert_eq!(snap.video, snap.gpu_memory_total());
+    snap.gpu_shared = Some(u64::MAX);
+    assert!(snap.gpu_memory_total().is_none());
 }

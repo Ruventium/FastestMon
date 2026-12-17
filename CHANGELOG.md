@@ -1,3 +1,10 @@
+# FastestMon 1.1.1 · 2026-12-18
+
+- Show displayed and application FPS for XeFG and AFMF when tagged SDK data is available. Mark inferred or manually scaled readings with ≈FG. Export both readings and the mode in CSV and support a visible game probe with `--smoke <path> --pid <pid> --show-graph`.
+- Added adapter memory breakdown and per-app Windows memory budget to the overlay, plus six optional memory columns and a memory summary.
+- Kept the overlay layout stable while waiting for frames. The recording still flags delivery gaps from 500 ms.
+- Added experimental Intel and AMD driver frame limits. Preserve unreadable recovery journals and report unsupported limits. Hardware validation of writes and restoration remains open.
+
 # FastestMon 1.1.0
 
 - **Энергопотребление, батарея и обновлённый экран «Замеры» (`metrics.rs`, `benchmark.rs`, `analysis.rs`, `ui.rs`):** добавлен сбор ваттности разряда, остатка энергии (Вт·ч) и оставшегося времени через `CallNtPowerInformation(SystemBatteryState)`, расширена запись CSV до 19 столбцов (`cpu_w`, `gpu_w`, `bat_pct`, `bat_w`, `bat_wh`, `bat_rem_s` с полной обратной совместимостью), а на экране «Замеры» добавлен режим **«Питание · Вт»** (`ChartMode::Power`), карточка `БАТАРЕЯ` / `МОЩНОСТЬ` и отображение Вт/% в инспекторе момента.
