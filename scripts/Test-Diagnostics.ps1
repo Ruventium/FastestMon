@@ -34,7 +34,7 @@ try{
         Start-Sleep -Milliseconds 350
         $rect=New-Object DiagnosticTest+Rect
         [void][DiagnosticTest]::GetWindowRect($h,[ref]$rect)
-        $x=[int](540*($rect.right-$rect.left)/640)
+        $x=[int](540*($rect.right-$rect.left)/976)
         $y=[int](26*($rect.bottom-$rect.top)/646)
         [void][DiagnosticTest]::PostMessageW($h,513,1,$x+65536*$y)
         for($i=0;$i -lt 60;$i++){
@@ -59,6 +59,12 @@ try{
     if($raw -match '([A-Za-z]:\\|\.exe|"pid"|"(path|username)")'){throw 'Unexpected field'}
     $data=$raw | ConvertFrom-Json
     if(!$data.hardware.ram_bytes -or !$data.frames.presentations -or $data.version -ne (Get-Item $exe).VersionInfo.ProductVersion){throw "Incomplete report $($data.status)"}
+    if ($data.elevated -isnot [bool]) {throw 'Missing elevation state'}
+    if (!$data.hardware.PSObject.Properties['wddm_resident_non_aperture_bytes']) {throw 'Missing WDDM cross-check field'}
+    if (!$data.frames.display.state) {throw 'Missing display state'}
+    foreach ($record in $data.hardware.desktop_compositors) {
+        if ($null -ne $data.hardware.vram_used_bytes -and $record.above_adapter_total -ne ($record.dedicated_bytes -gt $data.hardware.vram_used_bytes)) {throw 'Inconsistent DWM warning'}
+    }
     if(!$data.hardware.pawnio){throw 'No PawnIO status'}
     if($data.hardware.pawnio -eq 'access_denied' -and ($null -ne $data.hardware.cpu_c -or $null -ne $data.hardware.cpu_w)){throw 'Access failure must not yield fake readings'}
     if(Test-Path "$dir/profiles.json"){throw 'Unexpected profile write'}

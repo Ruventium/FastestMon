@@ -30,18 +30,18 @@ $h=$p.MainWindowHandle
 if($h -eq [IntPtr]::Zero){throw 'missing panel'}
 $r=New-Object PanelCheck+Rect
 [void][PanelCheck]::GetWindowRect($h,[ref]$r)
-$x=[int](520*($r.right-$r.left)/640)
+$x=[int](520*($r.right-$r.left)/976)
 $y=[int](72*($r.bottom-$r.top)/646)
 [void][PanelCheck]::PostMessageW($h,513,1,$x+65536*$y)
 Start-Sleep -Milliseconds 120
-$timingX=[int](208*($r.right-$r.left)/640)
+$timingX=[int](208*($r.right-$r.left)/976)
 foreach($line in 138,194) {
     $timingY=[int]($line*($r.bottom-$r.top)/646)
     [void][PanelCheck]::PostMessageW($h,513,1,$timingX+65536*$timingY)
 }
 # Open the second page, change only this profile and apply via Alt+F7.
 foreach($pt in @(@(400,28),@(72,120),@(72,296),@(360,120),@(390,518),@(482,562),@(110,562))){
-    $ax=[int]($pt[0]*($r.right-$r.left)/640)
+    $ax=[int]($pt[0]*($r.right-$r.left)/976)
     $ay=[int]($pt[1]*($r.bottom-$r.top)/646)
     [void][PanelCheck]::PostMessageW($h,513,1,$ax+65536*$ay)
 }
@@ -121,7 +121,7 @@ foreach($binding in 1,2){
         Start-Sleep -Milliseconds 300
     }
     foreach($pt in @(@(212,26),@(470,215),@(480,608))){
-        $ax=[int]($pt[0]*($r.right-$r.left)/640)
+        $ax=[int]($pt[0]*($r.right-$r.left)/976)
         $ay=[int]($pt[1]*($r.bottom-$r.top)/646)
         [void][PanelCheck]::PostMessageW($h,513,1,$ax+65536*$ay)
     }

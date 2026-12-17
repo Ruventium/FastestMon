@@ -427,7 +427,44 @@ fn push(history: &mut VecDeque<f64>, value: f64) {
     history.push_back(value);
 }
 
+// One late ETW batch does not prove the primary stream has recovered.
+// Hold the backup until a second independent batch arrives within WARMUP.
+#[derive(Default)]
+struct Recovery(Option<Instant>);
+impl Recovery {
+    fn ready(&mut self, now: Instant, has_batch: bool, backup: Option<Instant>) -> bool {
+        if backup.is_none_or(|t| now.duration_since(t) >= STALE) {
+            self.0 = None;
+            return true;
+        }
+        if !has_batch {
+            return false;
+        }
+        if let Some(first) = self.0 {
+            let span = now.duration_since(first);
+            if span < WARMUP {
+                return span >= Duration::from_millis(40);
+            }
+        }
+        self.0 = Some(now);
+        false
+    }
+}
+#[test]
+fn late_primary_burst_does_not_displace_live_backup() {
+    let mut r = Recovery::default();
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    assert!(!r.ready(t, true, Some(t)));
+    assert!(!r.ready(at(5), true, Some(t)));
+    assert!(!r.ready(at(100), false, Some(t)));
+    assert!(!r.ready(at(300), true, Some(t)));
+    assert!(r.ready(at(380), true, Some(t)));
+    assert!(r.ready(at(1900), true, Some(t)));
+    assert!(r.ready(at(2000), true, None));
+}
 pub struct Capture {
+    recovery: Recovery,
     pub fresh: Vec<f64>,
     pub latest_etw: Option<i64>,
     pub latest_qpc: Option<(u64, f64)>,
@@ -460,6 +497,7 @@ pub struct Capture {
 impl Capture {
     pub fn new() -> Self {
         Self {
+            recovery: Recovery::default(),
             pid: 0,
             fresh: Vec::new(),
             latest_etw: None,
@@ -490,13 +528,14 @@ impl Capture {
         }
     }
 
-    // Use short waits only until the first console batch. Once it arrives,
-    // both sources run at the same display cadence.
+    // The console owns a separate ETW buffer. Flush it twice per normal
+    // display tick, with a shorter burst while waiting for the first batch.
     pub fn wait_ms(&self) -> u32 {
         if let Some(t) = self.console_start
             && self.external.is_some()
         {
-            return startup_wait(t.elapsed(), self.last_backup.is_some_and(|last| last >= t));
+            return startup_wait(t.elapsed(), self.last_backup.is_some_and(|last| last >= t))
+                .min(50);
         }
         if self.etw.is_some()
             && !self.primary.is_empty()
@@ -563,6 +602,7 @@ impl Capture {
         self.discontinuity = self.pid != pid;
         if self.pid != pid {
             self.pid = pid;
+            self.recovery = Recovery::default();
             self.external = None;
             self.console_start = None;
             self.console_failed = false;
@@ -694,7 +734,18 @@ impl Capture {
         } else {
             "DXGI ETW"
         };
-        if !self.primary.is_empty() && age < WARMUP {
+        let recovered = self
+            .recovery
+            .ready(now, !self.fresh.is_empty(), self.last_backup);
+        if !recovered {
+            // These timestamps are already covered by the active backup.
+            // Do not send them to graphs, statistics or CSV twice.
+            self.fresh.clear();
+            self.latest_etw = None;
+            self.discontinuity = false;
+        }
+        if recovered && !self.primary.is_empty() && age < WARMUP {
+            self.recovery = Recovery::default();
             self.external = None;
             self.console_start = None;
             self.console_failed = false;

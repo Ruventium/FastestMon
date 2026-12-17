@@ -94,6 +94,47 @@ pub fn sample(key: &str) -> Option<Sensors> {
     }
     Some(convert(data, node))
 }
+/// Cross-check PDH with resident bytes in non-aperture segments of this LUID.
+/// This diagnostic is adapter-wide, never a per-process ownership estimate.
+pub fn resident_segments(key: &str) -> Option<u64> {
+    let (luid, index) = parse(key)?;
+    if index != 0 {
+        return None;
+    }
+    let mut q = D3DKMT_QUERYSTATISTICS {
+        Type: D3DKMT_QUERYSTATISTICS_ADAPTER,
+        AdapterLuid: luid,
+        ..Default::default()
+    };
+    unsafe {
+        if D3DKMTQueryStatistics(&raw mut q) != 0 {
+            return None;
+        }
+        let count = q.QueryResult.AdapterInformation.NbSegments;
+        if !(1..=128).contains(&count) {
+            return None;
+        }
+        let mut total = None;
+        for id in 0..count {
+            let mut segment = D3DKMT_QUERYSTATISTICS {
+                Type: D3DKMT_QUERYSTATISTICS_SEGMENT,
+                AdapterLuid: luid,
+                Anonymous: D3DKMT_QUERYSTATISTICS_0 {
+                    QuerySegment: D3DKMT_QUERYSTATISTICS_QUERY_SEGMENT { SegmentId: id },
+                },
+                ..Default::default()
+            };
+            if D3DKMTQueryStatistics(&raw mut segment) != 0 {
+                return None;
+            }
+            let info = segment.QueryResult.SegmentInformation;
+            if info.Aperture == 0 {
+                total = Some(info.BytesResident.checked_add(total.unwrap_or(0))?);
+            }
+        }
+        total
+    }
+}
 #[test]
 fn units_and_missing_values() {
     let data = D3DKMT_ADAPTER_PERFDATA {

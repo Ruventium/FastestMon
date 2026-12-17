@@ -1,8 +1,8 @@
 use crate::{config::*, metrics::*};
 use std::ptr::null_mut;
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*};
-const BG: u32 = 0x120f1c;
-const BOX: u32 = 0x252035;
+const BG: u32 = 0x10111b;
+const BOX: u32 = 0x222437;
 const INK: u32 = 0xf0f4fb;
 const DIM: u32 = 0xaab7c9;
 const ACCENT: u32 = 0xbb9aff;
@@ -600,8 +600,92 @@ impl Canvas {
             self.pill(x, 590, 192, 36, 10, if i == 2 { ACCENT } else { BOX });
             self.text(x + 14, 597, 164, label, if i == 2 { BG } else { INK }, 1);
         }
+        self.preview(c);
         MENU
     }
+
+    fn preview(&self, c: &Config) {
+        self.rect(640, 0, 336, 646, 0x191b2a);
+        self.text(660, 16, 200, "Предпросмотр", INK, 1);
+        self.text(828, 16, 128, "Пример данных", DIM, 3);
+        let layout = &c.layouts[c.current];
+        let data = example_data();
+        let mut view = FrameView::new();
+        view.mean = Some(8.33);
+        for (i, bar) in view.bars.iter_mut().enumerate() {
+            *bar = if i % 43 == 21 {
+                14.
+            } else {
+                8. + (i % 7) as f64 * 0.1
+            }
+        }
+        let mut stats = crate::benchmark::Statistics::default();
+        stats.update(&[8.33; 1000], true);
+        let mut summary = if layout.lows {
+            stats.selected(&layout.extra)
+        } else {
+            String::new()
+        };
+        if layout.extra.stutter_ms > 0 {
+            summary.push_str(&format!("\n≥ {} мс    0 / 1 000", layout.extra.stutter_ms));
+        }
+        let render = || self.overlay(c, &data, 1, "DXGI ETW", &view, &summary);
+        // Measure without painting, then render with the same GDI path as the
+        // overlay. Keep the preview inside the card even on mixed DPI screens.
+        unsafe {
+            let saved = SaveDC(self.dc);
+            if saved == 0 {
+                return;
+            }
+            IntersectClipRect(self.dc, 0, 0, 0, 0);
+            let (w, h) = render();
+            RestoreDC(self.dc, saved);
+            let scale = (layout.scale as f64 / 100.)
+                .min(304. / w as f64)
+                .min(542. / h as f64);
+            let (pw, ph) = ((w as f64 * scale) as i32, (h as f64 * scale) as i32);
+            let x = if layout.right { 960 - pw } else { 656 };
+            let y = if layout.bottom { 598 - ph } else { 56 };
+            let mut pts = [
+                POINT { x, y },
+                POINT {
+                    x: x + pw,
+                    y: y + ph,
+                },
+            ];
+            if LPtoDP(self.dc, pts.as_mut_ptr(), 2) == 0 {
+                return;
+            }
+            let saved = SaveDC(self.dc);
+            if saved == 0 {
+                return;
+            }
+            IntersectClipRect(self.dc, x, y, x + pw, y + ph);
+            SetMapMode(self.dc, MM_ANISOTROPIC);
+            SetWindowExtEx(self.dc, w, h, null_mut());
+            SetViewportExtEx(
+                self.dc,
+                pts[1].x - pts[0].x,
+                pts[1].y - pts[0].y,
+                null_mut(),
+            );
+            SetViewportOrgEx(self.dc, pts[0].x, pts[0].y, null_mut());
+            render();
+            RestoreDC(self.dc, saved);
+        }
+        self.text(
+            656,
+            608,
+            300,
+            &format!(
+                "{}    ·    {}%    ·    Непрозрачность {}%",
+                MODES[c.current], layout.scale, layout.opacity
+            ),
+            DIM,
+            0,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn graph(&self, x: i32, y: i32, w: i32, h: i32, values: &[f64], max: f64, c: u32) {
         self.rect(x, y, w, h, BOX);
@@ -620,12 +704,17 @@ impl Canvas {
                 return;
             }
             SetMapMode(self.dc, MM_TEXT);
+            SetViewportOrgEx(self.dc, 0, 0, null_mut());
             let width = (bounds[1].x - bounds[0].x).max(1);
             let height = (bounds[1].y - bounds[0].y).max(1);
             let n = values.len() as i32;
             let brush = CreateSolidBrush(rgb(c));
+            let area = CreateSolidBrush(rgb(0x44375e));
+            let trace = c == ACCENT;
+            let mut previous = None;
             for (i, v) in values.iter().enumerate() {
                 if *v <= 0. {
+                    previous = None;
                     continue;
                 }
                 let left = bounds[0].x + i as i32 * width / n;
@@ -637,8 +726,25 @@ impl Canvas {
                     top: bounds[1].y - len,
                     bottom: bounds[1].y,
                 };
-                FillRect(self.dc, &rect, brush);
+                if trace {
+                    let mut band = rect;
+                    band.right = right.max(left + 1);
+                    FillRect(self.dc, &band, area);
+                    let top = band.top;
+                    band.bottom = (top + 2).min(bounds[1].y);
+                    FillRect(self.dc, &band, brush);
+                    if let Some(last) = previous {
+                        band.right = left + 1;
+                        band.top = top.min(last);
+                        band.bottom = top.max(last) + 1;
+                        FillRect(self.dc, &band, brush);
+                    }
+                    previous = Some(top);
+                } else {
+                    FillRect(self.dc, &rect, brush);
+                }
             }
+            DeleteObject(area);
             DeleteObject(brush);
             RestoreDC(self.dc, saved);
         }
@@ -782,10 +888,10 @@ impl Canvas {
         }
         if e[0] || e[1] || e[2] {
             if e[0] {
-                self.text(12, y, 150, &fps, ACCENT, 2);
+                self.text(12, y, 150, &fps, INK, 2);
             }
             if e[1] {
-                self.text(w - 140, y + 5, 128, &ms, INK, 4);
+                self.text(w - 140, y + 5, 128, &ms, LILAC, 4);
             }
             if e[0] || e[1] {
                 y += 32;
@@ -806,10 +912,20 @@ impl Canvas {
                     WAIT_COLOR,
                     3,
                 );
-            } else {
+                y += 22;
+            } else if full || view.mean.is_none() || !e[0] || !e[1] {
                 self.text(12, y, w - 24, status, DIM, 0);
+                y += 22;
+            } else {
+                let short = match source {
+                    "DXGI ETW" => "ETW",
+                    "DxgKrnl ETW" => "KMT",
+                    "PresentMon SDK" => "PM SDK",
+                    "PresentMon" => "PM",
+                    _ => "",
+                };
+                self.text(130, y - 27, w - 244, short, DIM, 0);
             }
-            y += 24;
         }
         y = extras(y);
         self.details(c, s, pid, frames, &clocks, false, (w, y))
@@ -828,9 +944,155 @@ impl Canvas {
         let p = &c.layouts[c.current];
         let full = c.current == 2;
         let e = p.enabled;
+        let table = |video: bool, mut y: i32| {
+            for (i, rows, label, extra, col) in [
+                (5, &s.gpu_rows, "VRAM", "Из ОЗУ", BLUE),
+                (13, &s.ram_rows, "RAM", "Коммит", LILAC),
+            ] {
+                if !e[i] || (i == 5) != video {
+                    continue;
+                }
+                y += 6;
+
+                let (limit, column, percent) = if i == 5 {
+                    (p.extra.gpu_rows, p.extra.shared, p.extra.gpu_percent)
+                } else {
+                    (p.extra.ram_rows, p.extra.commit, p.extra.ram_percent)
+                };
+                let column = column.unwrap_or(full);
+                let percent = percent.unwrap_or(full);
+                let right = w - if column { 108 } else { 12 };
+                if full || strip || column || !e[i - 1] {
+                    self.rect(12, y, w - 24, 1, BOX);
+                    self.text(
+                        12,
+                        y + 1,
+                        146,
+                        if full {
+                            "Процесс / PID"
+                        } else {
+                            "Процесс"
+                        },
+                        DIM,
+                        0,
+                    );
+                    self.text(right - 90, y + 1, 90, label, col, 4);
+                    if column {
+                        self.text(right, y + 1, 96, extra, DIM, 3);
+                    }
+                    y += 24;
+                }
+                if rows.is_empty() {
+                    self.text(12, y, w - 24, "Нет данных", DIM, 0);
+                    y += if full { 22 } else { 19 };
+                }
+                let mut warning = false;
+                for r in ranked(rows, pid, if limit == 0 { p.rows } else { limit }, i == 5) {
+                    let invalid = i == 5 && s.video.is_some_and(|used| r.bytes > used);
+                    warning |= invalid;
+                    let name = r.name.trim_end_matches(".exe");
+                    self.text(
+                        12,
+                        y,
+                        right - 106,
+                        name,
+                        if pid == r.pid { col } else { INK },
+                        0,
+                    );
+                    self.text(
+                        right - 94,
+                        y,
+                        94,
+                        &if invalid {
+                            "— *".into()
+                        } else {
+                            size(r.bytes)
+                        },
+                        INK,
+                        3,
+                    );
+                    if column {
+                        self.text(right, y, 96, &r.extra.map_or("—".into(), size), DIM, 3);
+                    }
+                    if full || percent {
+                        if full {
+                            self.text(12, y + 18, 140, &format!("PID {}", r.pid), DIM, 0);
+                        }
+                        let capacity = if i == 5 { s.capacity } else { Some(s.total) };
+                        if percent
+                            && let Some(total) =
+                                capacity.filter(|&t| !invalid && t > 0 && r.bytes <= t)
+                        {
+                            let ratio = r.bytes as f64 / total as f64;
+                            self.text(
+                                w - 106,
+                                y + 18,
+                                94,
+                                &format!("{:.1}%", ratio * 100.),
+                                DIM,
+                                3,
+                            );
+                            let start = if full { 144 } else { 12 };
+                            let bar = w - 112 - start;
+                            self.rect(start, y + 27, bar, 3, BOX);
+                            if r.bytes > 0 {
+                                self.rect(
+                                    start,
+                                    y + 27,
+                                    ((ratio * bar as f64).round() as i32).max(1),
+                                    3,
+                                    col,
+                                );
+                            }
+                        }
+                        y += 18;
+                    }
+                    y += if full { 22 } else { 19 };
+                }
+                if i == 5 {
+                    for r in rows.iter().filter(|r| r.compositor()) {
+                        self.text(12, y, right - 106, "DWM · вкл. общие", DIM, 0);
+                        let invalid = s.video.is_some_and(|used| r.bytes > used);
+                        warning |= invalid;
+                        if invalid {
+                            self.text(right - 94, y, 94, "— *", WAIT_COLOR, 3);
+                        } else {
+                            self.text(right - 94, y, 94, &size(r.bytes), DIM, 3);
+                        }
+                        if column {
+                            self.text(right, y, 96, &r.extra.map_or("—".into(), size), DIM, 3);
+                        }
+                        y += if full { 22 } else { 19 };
+                        if full {
+                            self.text(12, y, 140, &format!("PID {}", r.pid), DIM, 0);
+                            y += 20;
+                        }
+                    }
+                }
+                if warning {
+                    self.text(12, y, w - 24, "* Счётчик выше итога VRAM", DIM, 0);
+                    y += if full { 22 } else { 19 };
+                }
+            }
+            y
+        };
+        let meter = |used: Option<u64>, total: Option<u64>, y: i32, color| {
+            if let (Some(n), Some(d)) = (used, total)
+                && d > 0
+            {
+                self.rect(12, y, w - 24, 3, BOX);
+                self.rect(
+                    12,
+                    y,
+                    ((n.min(d) as f64 / d as f64) * (w - 24) as f64).round() as i32,
+                    3,
+                    color,
+                );
+            }
+        };
         if e[2] {
             let height = if p.extra.graph_height == 0 {
-                44
+                if full { 44 } else { 34 }
             } else {
                 p.extra.graph_height as i32
             };
@@ -846,12 +1108,6 @@ impl Canvas {
             y += 4;
             self.text(12, y, 90, "GPU", BLUE, 1);
             self.text(104, y, w - 116, &pct(s.gpu_busy), INK, 4);
-            y += 23;
-        }
-        if !strip && e[4] {
-            y += 4;
-            self.text(12, y, 90, "VRAM", BLUE, 1);
-            self.text(104, y, w - 116, &memory(s.video, s.capacity), INK, 4);
             y += 23;
         }
         if p.sensors {
@@ -894,8 +1150,8 @@ impl Canvas {
                     lines.push("WDDM    нет показаний".into());
                 }
                 for line in lines {
-                    self.text(12, y, w - 24, &line, BLUE, 0);
-                    y += 22;
+                    self.text(12, y, w - 24, &line, DIM, 0);
+                    y += 19;
                 }
             } else if s.telemetry.is_empty() {
                 self.text(12, y, w - 24, "Датчики GPU недоступны", DIM, 0);
@@ -903,7 +1159,7 @@ impl Canvas {
             } else {
                 let lines = [
                     format!(
-                        "GPU    {} °C    {} МГц    {} Вт",
+                        "{} °C    {} МГц    {} Вт",
                         value(t.core_c),
                         value(t.core_mhz),
                         value(t.gpu_watts)
@@ -927,12 +1183,25 @@ impl Canvas {
                     },
                 ];
                 for line in lines {
-                    self.text(12, y, w - 24, &line, BLUE, 0);
-                    y += 22;
+                    self.text(12, y, w - 24, &line, DIM, 0);
+                    y += 19;
                 }
             }
         }
+        if !strip && e[4] {
+            y += 4;
+            self.text(12, y, 90, "VRAM", BLUE, 1);
+            self.text(104, y, w - 116, &memory(s.video, s.capacity), INK, 4);
+            y += 23;
+            meter(s.video, s.capacity, y, BLUE);
+            y += 2;
+        }
+        y = table(true, y);
         if !strip && e[6] {
+            if y > 8 {
+                self.rect(12, y + 4, w - 24, 1, BOX);
+                y += 7;
+            }
             y += 4;
             self.text(12, y, 90, "CPU", ACCENT, 1);
             self.text(104, y, w - 116, &pct(s.cpu), INK, 4);
@@ -942,18 +1211,18 @@ impl Canvas {
             && p.extra.cpu_sensors.unwrap_or(c.current != 1)
             && (s.package.celsius.is_some() || s.package.watts.is_some())
         {
-            let name = if s.package.amd { "CPU Tctl" } else { "CPU" };
+            let name = if s.package.amd { "Tctl   " } else { "" };
             let temp = s.package.celsius.map_or("—".into(), |t| format!("{t:.0}"));
             let watts = s.package.watts.map_or("—".into(), |w| format!("{w:.1}"));
             self.text(
                 12,
                 y,
                 w - 24,
-                &format!("{name}    {temp} °C    {watts} Вт"),
-                ACCENT,
+                &format!("{name}{temp} °C    {watts} Вт"),
+                DIM,
                 0,
             );
-            y += 22;
+            y += 19;
         }
         if !clocks.is_empty() {
             self.text(
@@ -1019,6 +1288,10 @@ impl Canvas {
             }
         }
         if !strip && e[12] {
+            if y > 8 {
+                self.rect(12, y + 4, w - 24, 1, BOX);
+                y += 7;
+            }
             y += 4;
             self.text(12, y, 90, "RAM", LILAC, 1);
             self.text(
@@ -1030,6 +1303,8 @@ impl Canvas {
                 4,
             );
             y += 23;
+            meter(Some(s.used), Some(s.total), y, LILAC);
+            y += 2;
         }
         if p.extra.ram_speed {
             let rates = s
@@ -1052,131 +1327,7 @@ impl Canvas {
             );
             y += 22;
         }
-        for (i, rows, label, extra, col) in [
-            (5, &s.gpu_rows, "VRAM", "Из ОЗУ", BLUE),
-            (13, &s.ram_rows, "RAM", "Коммит", LILAC),
-        ] {
-            if !e[i] {
-                continue;
-            }
-            y += 6;
-            self.rect(0, y, w, 25, BOX);
-            let (limit, column, percent) = if i == 5 {
-                (p.extra.gpu_rows, p.extra.shared, p.extra.gpu_percent)
-            } else {
-                (p.extra.ram_rows, p.extra.commit, p.extra.ram_percent)
-            };
-            let column = column.unwrap_or(full);
-            let percent = percent.unwrap_or(full);
-            let right = w - if column { 108 } else { 12 };
-            self.text(
-                12,
-                y + 1,
-                146,
-                if full {
-                    "Процесс / PID"
-                } else {
-                    "Процесс"
-                },
-                DIM,
-                0,
-            );
-            self.text(right - 90, y + 1, 90, label, col, 4);
-            if column {
-                self.text(right, y + 1, 96, extra, DIM, 3);
-            }
-            y += 28;
-            if rows.is_empty() {
-                self.text(12, y, w - 24, "Нет данных", DIM, 0);
-                y += 22;
-            }
-            let mut warning = false;
-            for r in ranked(rows, pid, if limit == 0 { p.rows } else { limit }, i == 5) {
-                let invalid = i == 5 && s.video.is_some_and(|used| r.bytes > used);
-                warning |= invalid;
-                let name = r.name.trim_end_matches(".exe");
-                self.text(
-                    12,
-                    y,
-                    right - 106,
-                    name,
-                    if pid == r.pid { col } else { INK },
-                    0,
-                );
-                self.text(
-                    right - 94,
-                    y,
-                    94,
-                    &if invalid {
-                        "— *".into()
-                    } else {
-                        size(r.bytes)
-                    },
-                    INK,
-                    3,
-                );
-                if column {
-                    self.text(right, y, 96, &r.extra.map_or("—".into(), size), DIM, 3);
-                }
-                if full || percent {
-                    if full {
-                        self.text(12, y + 18, 140, &format!("PID {}", r.pid), DIM, 0);
-                    }
-                    let capacity = if i == 5 { s.capacity } else { Some(s.total) };
-                    if percent
-                        && let Some(total) = capacity.filter(|&t| !invalid && t > 0 && r.bytes <= t)
-                    {
-                        let ratio = r.bytes as f64 / total as f64;
-                        self.text(
-                            w - 106,
-                            y + 18,
-                            94,
-                            &format!("{:.1}%", ratio * 100.),
-                            DIM,
-                            3,
-                        );
-                        let start = if full { 144 } else { 12 };
-                        let bar = w - 112 - start;
-                        self.rect(start, y + 27, bar, 3, BOX);
-                        if r.bytes > 0 {
-                            self.rect(
-                                start,
-                                y + 27,
-                                ((ratio * bar as f64).round() as i32).max(1),
-                                3,
-                                col,
-                            );
-                        }
-                    }
-                    y += 18;
-                }
-                y += 22;
-            }
-            if i == 5 {
-                for r in rows.iter().filter(|r| r.compositor()) {
-                    self.text(12, y, right - 106, "DWM · вкл. общие", DIM, 0);
-                    let invalid = s.video.is_some_and(|used| r.bytes > used);
-                    warning |= invalid;
-                    if invalid {
-                        self.text(right - 94, y, 94, "— *", WAIT_COLOR, 3);
-                    } else {
-                        self.text(right - 94, y, 94, &size(r.bytes), DIM, 3);
-                    }
-                    if column {
-                        self.text(right, y, 96, &r.extra.map_or("—".into(), size), DIM, 3);
-                    }
-                    y += 22;
-                    if full {
-                        self.text(12, y, 140, &format!("PID {}", r.pid), DIM, 0);
-                        y += 20;
-                    }
-                }
-            }
-            if warning {
-                self.text(12, y, w - 24, "* Счётчик выше итога VRAM", DIM, 0);
-                y += 22;
-            }
-        }
+        y = table(false, y);
         if y == 8 {
             self.text(12, y, w - 24, "Нет выбранных показателей", DIM, 0);
             y += 24;
@@ -1225,7 +1376,7 @@ pub enum Action {
     Exit,
     None,
 }
-pub const MENU: (i32, i32) = (640, 646);
+pub const MENU: (i32, i32) = (976, 646);
 // The same logical positions drive painting, pointer hit-testing and tests.
 // Indices 0..14 retain the on-disk order of older profiles.
 const CONTROLS: [(i32, i32); 16] = [
@@ -1353,6 +1504,9 @@ fn click(c: &mut Config, x: i32, y: i32) -> Action {
     menu_click(c, x, y, false)
 }
 pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
+    if x >= 640 {
+        return Action::None;
+    }
     if (12..44).contains(&y) {
         return match x {
             164..308 => {
@@ -1545,7 +1699,7 @@ fn click_targets_match_every_profile() {
 #[test]
 fn monitor_scale_reuses_buffer_and_maps_device_pixels() {
     let mut panel = Canvas::new(null_mut()).unwrap();
-    let logical = (640, 646);
+    let logical = MENU;
     for size in [(960, 969), (1600, 1615), (640, 646), (800, 808)] {
         assert!(panel.prepare(logical, size).unwrap());
         assert!(!panel.prepare(logical, size).unwrap());
@@ -1584,10 +1738,8 @@ fn global_controls_preserve_layout_and_do_not_serialize_ui_state() {
     assert!(loaded.elevate && loaded.everywhere && !loaded.general && !loaded.startup);
     assert!(matches!(click(&mut c, 540, 610), Action::Apply));
 }
-#[test]
-fn render_profiles() {
-    let mut canvas = Canvas::new(null_mut()).unwrap();
-    let mut c = Config::default();
+// Only the settings preview and rendering tests use illustrative data.
+fn example_data() -> Snapshot {
     let data = Snapshot {
         package: crate::pawn::Reading {
             celsius: Some(48.),
@@ -1625,19 +1777,26 @@ fn render_profiles() {
         },
     };
     let mut data = data;
-    for (i, name) in ["Megabonk", "steamwebhelper", "firefox", "dwm"]
+    for (i, name) in ["Game", "Browser", "Chat", "Music", "dwm"]
         .iter()
         .enumerate()
     {
         let r = Row {
             name: name.to_string(),
             pid: i as u32 + 1,
-            bytes: (750 >> i) << 20,
+            bytes: (1200 >> i) << 20,
             extra: Some(108 << 20),
         };
         data.ram_rows.push(r.clone());
         data.gpu_rows.push(r);
     }
+    data
+}
+#[test]
+fn render_profiles() {
+    let mut canvas = Canvas::new(null_mut()).unwrap();
+    let mut c = Config::default();
+    let data = example_data();
     let frames = (0..150)
         .map(|i| 8. + (i % 7) as f64 / 10. + if i % 39 == 0 { 6. } else { 0. })
         .collect::<Vec<_>>();
@@ -1661,6 +1820,7 @@ fn render_profiles() {
             );
             physical
         } else if i == 3 {
+            c.current = 0;
             canvas.settings(
                 &c,false,"",
                 "Профиль Ctrl+Alt+F7    Вид Ctrl+Alt+F8    Меню Ctrl+Alt+F10    Выход Alt+F12    Запись CSV Alt+F11    Сброс статистики Alt+F5",

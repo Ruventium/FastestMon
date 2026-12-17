@@ -54,6 +54,7 @@ pub const EXIT: usize = 103;
 pub const PROFILE: usize = 104;
 pub const RESET: usize = 105;
 pub const RESTORE: usize = 106;
+pub const RECENT: usize = 200;
 pub const AUTO: usize = 108;
 pub const ALLOW: usize = 109;
 pub const DENY: usize = 110;
@@ -134,8 +135,8 @@ impl Tray {
         &self,
         visible: bool,
         editing: bool,
-        recent: &str,
-        rule: Option<bool>,
+        focus: &crate::visibility::Focus,
+        cfg: &crate::config::Config,
         shortcut: &str,
     ) -> usize {
         unsafe {
@@ -144,6 +145,8 @@ impl Tray {
             if menu.is_null() {
                 return 0;
             }
+            let recent = &focus.recent;
+            let rule = cfg.rules.get(recent).copied();
             if !recent.is_empty() {
                 let title = crate::visibility::name(recent).replace('&', "&&");
                 AppendMenuW(menu, MF_GRAYED, 0, wide(&title).as_ptr());
@@ -160,6 +163,50 @@ impl Tray {
                     );
                 }
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            }
+            if focus.history.len() > 1 {
+                let list = CreatePopupMenu();
+                if !list.is_null() {
+                    for (index, path) in focus.history.iter().enumerate() {
+                        let sub = CreatePopupMenu();
+                        if sub.is_null() {
+                            continue;
+                        }
+                        for (offset, (title, value)) in [
+                            ("Авто", None),
+                            ("Показывать", Some(true)),
+                            ("Скрывать", Some(false)),
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            let flags = if cfg.rules.get(path).copied() == *value {
+                                MF_CHECKED
+                            } else {
+                                MF_STRING
+                            };
+                            AppendMenuW(
+                                sub,
+                                flags,
+                                RECENT + index * 3 + offset,
+                                wide(title).as_ptr(),
+                            );
+                        }
+                        let title = crate::visibility::name(path).replace('&', "&&");
+                        if AppendMenuW(list, MF_POPUP, sub as usize, wide(&title).as_ptr()) == 0 {
+                            DestroyMenu(sub);
+                        }
+                    }
+                    if AppendMenuW(
+                        menu,
+                        MF_POPUP,
+                        list as usize,
+                        wide("Недавние приложения").as_ptr(),
+                    ) == 0
+                    {
+                        DestroyMenu(list);
+                    }
+                }
             }
             for (id, label) in [
                 (SETTINGS, "Настройки"),

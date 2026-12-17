@@ -312,13 +312,20 @@ fn run() -> Result<(), String> {
                                 t.menu(
                                     visible,
                                     settings,
-                                    &focus.recent,
-                                    cfg.rules.get(&focus.recent).copied(),
+                                    &focus,
+                                    &cfg,
                                     keys[1].trim_start_matches("Вид "),
                                 )
                             })
                         } else {
                             msg.wParam
+                        };
+                        let (choice, app) = if let Some(i) = choice.checked_sub(tray::RECENT)
+                            && let Some(path) = focus.history.get(i / 3)
+                        {
+                            ([tray::AUTO, tray::ALLOW, tray::DENY][i % 3], path)
+                        } else {
+                            (choice, &focus.recent)
                         };
                         match choice {
                             tray::SETTINGS => {
@@ -329,13 +336,12 @@ fn run() -> Result<(), String> {
                                 }
                                 SetForegroundWindow(window);
                             }
-                            tray::AUTO | tray::ALLOW | tray::DENY if !focus.recent.is_empty() => {
+                            tray::AUTO | tray::ALLOW | tray::DENY if !app.is_empty() => {
                                 let mut next = cfg.clone();
                                 if choice == tray::AUTO {
-                                    next.rules.remove(&focus.recent);
+                                    next.rules.remove(app);
                                 } else {
-                                    next.rules
-                                        .insert(focus.recent.clone(), choice == tray::ALLOW);
+                                    next.rules.insert(app.clone(), choice == tray::ALLOW);
                                 }
                                 match next.save(&path) {
                                     Ok(()) => {

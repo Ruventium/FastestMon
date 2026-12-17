@@ -49,8 +49,15 @@ fn collect() -> Option<Value> {
         }
     }
 }
-fn report() -> Result<PathBuf, ()> {
+struct Report {
+    path: PathBuf,
+    details: String,
+    retry_admin: bool,
+}
+fn report() -> Result<Report, ()> {
     let mut data = collect().unwrap_or(json!({"status":"worker_unavailable"}));
+    let admin = unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 };
+    data["elevated"] = json!(admin);
     data["version"] = json!(env!("CARGO_PKG_VERSION"));
     let f = &data["frames"];
     let number = |key: &str| {
@@ -86,7 +93,7 @@ fn report() -> Result<PathBuf, ()> {
         "no_data" => "нет показаний",
         _ => "не удалось проверить",
     };
-    let summary = format!(
+    let mut summary = format!(
         "\u{feff}FastestMon {} • DirectX 11\r\nРезультат теста кадров — {}\r\nЭкран — {}. Счётчик DXGI PresentCount — {}\r\nКонтрольный FPS — {}\r\nFPS монитора — {}\r\nСреднее время кадра — {} мс\r\nИсточники — {}\r\nМакс. интервал между пакетами — {}\r\nПри принудительном переключении — {}\r\nИнтервалы доставки данных не измеряют длительность игровых кадров.\r\nETW → PresentMon → ETW — {}\r\n\r\nPawnIO — {}\r\nCPU {} — {}\r\nМощность CPU Package — {}\r\n\r\nПропуск измерения не означает нулевое значение. Подробности в report.json.\r\n",
         env!("CARGO_PKG_VERSION"),
         match data["fps_status"]
@@ -149,11 +156,38 @@ fn report() -> Result<PathBuf, ()> {
         display("cpu_c", "°C"),
         display("cpu_w", "Вт")
     );
-    report_zip::save(
+    let gib = |key: &str| {
+        hw[key]
+            .as_u64()
+            .map(|n| format!("{:.3} ГиБ", n as f64 / 1073741824.))
+            .unwrap_or_else(|| "нет данных".into())
+    };
+    let mode = if admin {
+        "администратор"
+    } else {
+        "обычный"
+    };
+    summary.push_str(&format!("\r\nЗапуск — {mode}\r\nVRAM по PDH — {}\r\nРезидентная память WDDM (сегменты без апертуры) — {}\r\n",gib("vram_used_bytes"),gib("wddm_resident_non_aperture_bytes")));
+    let path = report_zip::save(
         &serde_json::to_string_pretty(&data).map_err(|_| ())?,
         &summary,
     )
-    .map_err(|_| ())
+    .map_err(|_| ())?;
+    let details = format!(
+        "FPS   {}    /    Контроль   {}    ·    {} мс\nETW → PresentMon → ETW    {}\nCPU   {}     {}    ·    PawnIO {}",
+        number("fps"),
+        number("probe_fps"),
+        number("mean_frame_ms"),
+        switch,
+        display("cpu_c", "°C"),
+        display("cpu_w", "Вт"),
+        driver
+    );
+    Ok(Report {
+        path,
+        details,
+        retry_admin: !admin && (f["etw_error"] == 5 || hw["pawnio"] == "access_denied"),
+    })
 }
 pub fn dispatch(standalone: bool) -> bool {
     match std::env::args_os()
@@ -167,8 +201,9 @@ pub fn dispatch(standalone: bool) -> bool {
             }
         }
         Some("--worker") => println!("{}", checks::run()),
-        Some("--diagnostics") => window(),
-        _ if standalone => window(),
+        Some("--diagnostics") => window(false),
+        Some("--diagnostics-run") => window(true),
+        _ if standalone => window(false),
         _ => return false,
     }
     true
@@ -176,8 +211,8 @@ pub fn dispatch(standalone: bool) -> bool {
 
 enum State {
     Ready,
-    Busy(Instant, std::thread::JoinHandle<Result<PathBuf, ()>>),
-    Done(PathBuf),
+    Busy(Instant, std::thread::JoinHandle<Result<Report, ()>>),
+    Done(Report),
     Failed,
 }
 thread_local! { static STATE:std::cell::RefCell<State>=const{std::cell::RefCell::new(State::Ready)}; }
@@ -236,11 +271,8 @@ fn paint(h: HWND, state: &State) {
                 body.push_str(&format!("Идёт тест DirectX и сбор показателей. Оставьте тестовое окно открытым.\n\nПрошло {} с",t.elapsed().as_secs()));
                 ("Измеряем время кадра", "Проверка…")
             }
-            State::Done(path) => {
-                body.push_str(&format!(
-                    "Перешлите этот архив тому, кто попросил провести тест.\n\n{}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ));
+            State::Done(result) => {
+                body.push_str(&result.details);
                 ("Отчёт готов", "Показать ZIP")
             }
             State::Failed => {
@@ -258,20 +290,44 @@ fn paint(h: HWND, state: &State) {
             0xb9aaa6,
             DT_SINGLELINE,
         );
-        let button = rect(28, 230, 512, 280);
+        let retry = matches!(state,State::Done(r) if r.retry_admin);
+        if retry {
+            let alt = rect(222, 230, 512, 280);
+            fill(alt, 0x393029);
+            text(
+                "Повторить от администратора",
+                alt,
+                16,
+                0xfbf6f6,
+                DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+            );
+        }
+        if let State::Busy(t, _) = state {
+            fill(rect(28, 166, 512, 170), 0x393029);
+            fill(
+                rect(
+                    28,
+                    166,
+                    28 + (t.elapsed().as_millis().min(12000) * 484 / 12000) as i32,
+                    170,
+                ),
+                0xff9abb,
+            );
+        }
+        let button = rect(28, 230, if retry { 210 } else { 512 }, 280);
         fill(
             button,
             if matches!(state, State::Busy(..)) {
                 0x564134
             } else {
-                0xd64073
+                0xff9abb
             },
         );
         text(
             label,
             button,
             18,
-            0xffffff,
+            0x1b1110,
             DT_CENTER | DT_SINGLELINE | DT_VCENTER,
         );
         EndPaint(h, &ps);
@@ -285,11 +341,11 @@ fn activate(h: HWND) {
                 SetTimer(h, 1, 250, None);
             }
         }
-        State::Done(path) => {
+        State::Done(result) => {
             if let Some(root) = std::env::var_os("SystemRoot") {
                 let _ = Command::new(PathBuf::from(root).join("explorer.exe"))
                     .arg("/select,")
-                    .arg(path)
+                    .arg(&result.path)
                     .spawn();
             }
         }
@@ -307,7 +363,22 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, w: usize, l: isize) -> isiz
             WM_LBUTTONUP => {
                 let (x, y) = (l as i16 as i32, (l >> 16) as i16 as i32);
                 if (px(28)..px(512)).contains(&x) && (px(230)..px(280)).contains(&y) {
-                    activate(h);
+                    let retry = STATE.with_borrow(|s| matches!(s,State::Done(r) if r.retry_admin));
+                    if retry && x >= px(222) {
+                        // Keep the original ZIP and window available if consent is declined.
+                        if let Ok(exe) = std::env::current_exe() {
+                            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                                h,
+                                wide("runas").as_ptr(),
+                                wide(&exe.to_string_lossy()).as_ptr(),
+                                wide("--diagnostics-run").as_ptr(),
+                                null_mut(),
+                                SW_SHOWNORMAL,
+                            );
+                        }
+                    } else if !retry || x < px(210) {
+                        activate(h);
+                    }
                 }
             }
             WM_TIMER => {
@@ -329,7 +400,7 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, w: usize, l: isize) -> isiz
     }
     0
 }
-fn window() {
+fn window(run: bool) {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
         let instance = GetModuleHandleW(null_mut());
@@ -364,6 +435,9 @@ fn window() {
             return;
         }
         ShowWindow(h, SW_SHOW);
+        if run {
+            activate(h);
+        }
         let mut m = MSG::default();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
             TranslateMessage(&m);

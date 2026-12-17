@@ -11,6 +11,7 @@ pub struct Focus {
     pid: u32,
     path: String,
     pub recent: String,
+    pub history: Vec<String>,
 }
 fn path(pid: u32) -> String {
     unsafe {
@@ -45,7 +46,13 @@ fn shell(p: &str) -> bool {
             | "sihost.exe"
     )
 }
-fn decide(c: &Config, p: &str, fullscreen: bool) -> bool {
+fn engine(class: &str, exe: &str) -> bool {
+    matches!(
+        class,
+        "UnityWndClass" | "UnrealWindow" | "Godot" | "Godot_Engine"
+    ) || exe.ends_with("-shipping.exe")
+}
+fn decide(c: &Config, p: &str, evidence: bool) -> bool {
     if shell(p) {
         return false;
     }
@@ -57,7 +64,21 @@ fn decide(c: &Config, p: &str, fullscreen: bool) -> bool {
     }
     match name(p) {
         "megabonk.exe" | "deadlock.exe" | "project8.exe" => true,
-        "chrome.exe"
+        "blender.exe"
+        | "obs64.exe"
+        | "unity.exe"
+        | "unrealeditor.exe"
+        | "wallpaper32.exe"
+        | "wallpaper64.exe"
+        | "losslessscaling.exe"
+        | "steamerrorreporter.exe"
+        | "fastestmon-diagnostics.exe"
+        | "powerpnt.exe"
+        | "photoshop.exe"
+        | "devenv.exe"
+        | "telegram.exe"
+        | "mpc-hc64.exe"
+        | "chrome.exe"
         | "msedge.exe"
         | "firefox.exe"
         | "brave.exe"
@@ -80,7 +101,7 @@ fn decide(c: &Config, p: &str, fullscreen: bool) -> bool {
             ]
             .iter()
             .any(|folder| p.contains(folder))
-                || fullscreen
+                || evidence
         }
     }
 }
@@ -94,7 +115,10 @@ impl Focus {
             self.path = path(pid);
             self.pid = pid;
             if !shell(&self.path) {
-                self.recent.clone_from(&self.path)
+                self.recent.clone_from(&self.path);
+                self.history.retain(|old| old != &self.path);
+                self.history.insert(0, self.path.clone());
+                self.history.truncate(8);
             }
         }
         if shell(&self.path) {
@@ -119,12 +143,26 @@ impl Focus {
                         && rect.right == m.right
                         && rect.bottom == m.bottom
                 };
-            decide(c, &self.path, full)
+            let mut class = [0u16; 128];
+            let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+            decide(
+                c,
+                &self.path,
+                full || engine(&String::from_utf16_lossy(&class[..n]), name(&self.path)),
+            )
         }
     }
 }
 #[test]
 fn scoped_rules() {
+    assert!(engine("UnityWndClass", "foo.exe"));
+    assert!(engine("", "foo-win64-shipping.exe"));
+    assert!(!engine("Chrome_WidgetWin_1", "app.exe"));
+    assert!(!decide(
+        &Config::default(),
+        r"d:\steamapps\common\example\wallpaper64.exe",
+        true
+    ));
     let mut c = Config::default();
     let game = r"d:\steamapps\common\game\game.exe";
     assert!(decide(&c, game, false));

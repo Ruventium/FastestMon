@@ -15,7 +15,7 @@ $generator = Start-Process -FilePath $probe -ArgumentList "$SyncInterval $($seco
 $launch = @{FilePath=$exe; WorkingDirectory=$dir.FullName; WindowStyle='Hidden'; PassThru=$true}
 if ($Elevated) { $launch.Verb = 'RunAs' }
 $options = "--smoke `"$dir/monitor.log`" --pid $($generator.Id) --seconds $seconds --require-frames"
-if ($VerifySwitch) { $options += ' --verify-switch' }
+if ($VerifySwitch) { $options += ' --verify-switch --show-graph' }
 try {
     $monitor = Start-Process @launch -ArgumentList $options
     [IO.File]::WriteAllText($gate,'')
@@ -39,5 +39,13 @@ $measured = [double]$Matches[2]
 # Different startup times can affect pacer averages. Reject partial or unrelated streams.
 if ($fps -le 0 -or $count -lt $fps*3 -or [math]::Abs($fps-$measured)/$fps -gt 0.15) {
     throw 'Probe and capture disagree by over 15 percent or too few intervals were received.'
+}
+if ($VerifySwitch) {
+    $switch = Get-Content "$dir/monitor.log" | Where-Object {$_ -match '^switch_counts='}
+    if ($switch -notmatch 'batches=\[(\d+), (\d+), (\d+)\] empty_graph=0$') { throw 'Missing graph evidence' }
+    foreach ($index in 1,2,3) {
+        if ([int]$Matches[$index] -lt 3) { throw "Insufficient live graph updates in phase $index" }
+    }
+    'Visible graph verified across both source changes.'
 }
 Write-Output 'Live DXGI comparison passed.'
