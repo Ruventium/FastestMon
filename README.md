@@ -1,10 +1,10 @@
 # FastestMon
 
-[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) · **0.11.1 · тестовая сборка · Windows x64** · [MIT](LICENSE)
+[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) · **0.12.0 · тестовая сборка · Windows x64** · [MIT](LICENSE)
 
 Игровой оверлей на Rust. Показывает FPS, время кадра, AVG и Low, загрузку и датчики CPU и GPU, расход RAM и VRAM по процессам. Поддерживает три профиля и запись CSV.
 
-В сборке 0.11.1 отсеиваются старые события PresentMon. В F10 → «Общие» можно выбрать IBM Plex Sans с цифрами одинаковой ширины или Segoe UI. [Проверки захвата](RESULTS.md).
+В сборке 0.12.0 загрузка GPU переведена с 840-экземплярного счётчика PDH на `D3DKMTQueryStatistics`, опросы списков процессов и `Toolhelp32` включаются лениво, опросник сохраняется при кратких паузах, переключение swapchain опирается на 250 мс окно активности, добавлены выбор монитора, подсветка строки игры, `Commit`, `THROT` Intel и матрица функций. [Замеры по версиям](RESULTS.md).
 
 ## Скачать [0.11.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.11.0)
 
@@ -34,3 +34,4 @@
 | [Инструкция тестера](TESTING.md) | [План до 1.0](ROADMAP.md) |
 | [Замеры по версиям](RESULTS.md) | [Участие в проекте](CONTRIBUTING.md) |
 | [Что изменилось](CHANGELOG.md) | [Лицензии компонентов](THIRD-PARTY-NOTICES.txt) |
+| [Матрица функций](FEATURE_MATRIX.md) | [Политика безопасности](SECURITY.md) |

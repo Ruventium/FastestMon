@@ -72,6 +72,8 @@ Source: "{#SourceRoot}TESTING.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}RESULTS.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}DEVELOPMENT.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}ROADMAP.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}FEATURE_MATRIX.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}SECURITY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}CONTRIBUTING.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
