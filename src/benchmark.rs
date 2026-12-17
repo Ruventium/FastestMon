@@ -145,6 +145,18 @@ fn gaps_are_between_packets_only() {
     }
     assert_eq!((d.batches, d.delayed, d.longest), (5, 2, 999));
 }
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+pub struct TelemetryRow {
+    pub cpu_load: Option<f64>,
+    pub gpu_load: Option<f64>,
+    pub cpu_c: Option<f64>,
+    pub gpu_c: Option<f64>,
+    pub cpu_mhz: Option<u32>,
+    pub gpu_mhz: Option<f64>,
+    pub ram_mb: Option<u64>,
+    pub vram_mb: Option<u64>,
+    pub throttling: Option<bool>,
+}
 pub struct Recording {
     start: Instant,
     delivery: Delivery,
@@ -175,7 +187,21 @@ impl Recording {
         let path = dir.join(format!("frames-{stamp}-{pid}.csv"));
         let file = File::create_new(&path)?;
         let mut writer = csv::Writer::from_writer(file);
-        writer.write_record(["pid", "source", "frame", "frame_ms"])?;
+        writer.write_record([
+            "pid",
+            "source",
+            "frame",
+            "frame_ms",
+            "cpu_load",
+            "gpu_load",
+            "cpu_c",
+            "gpu_c",
+            "cpu_mhz",
+            "gpu_mhz",
+            "ram_mb",
+            "vram_mb",
+            "throttling",
+        ])?;
         writer.flush()?;
         Ok(Self {
             pid,
@@ -192,14 +218,56 @@ impl Recording {
             WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_OBJECT_0
         })
     }
-    pub fn append(&mut self, source: &str, fresh: &[f64]) -> io::Result<()> {
+    pub fn append(&mut self, source: &str, fresh: &[f64], t: TelemetryRow) -> io::Result<()> {
         if fresh.is_empty() {
             return Ok(());
         }
         self.delivery.receive(self.start.elapsed().as_millis());
+        let f1 = |v: Option<f64>| {
+            v.filter(|x| x.is_finite())
+                .map(|x| format!("{x:.1}"))
+                .unwrap_or_default()
+        };
+        let f0 = |v: Option<f64>| {
+            v.filter(|x| x.is_finite())
+                .map(|x| format!("{x:.0}"))
+                .unwrap_or_default()
+        };
+        let cpu_load = f1(t.cpu_load);
+        let gpu_load = f1(t.gpu_load);
+        let cpu_c = f1(t.cpu_c);
+        let gpu_c = f1(t.gpu_c);
+        let cpu_mhz = t.cpu_mhz.map(|v| v.to_string()).unwrap_or_default();
+        let gpu_mhz = f0(t.gpu_mhz);
+        let ram_mb = t
+            .ram_mb
+            .filter(|&v| v > 0)
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let vram_mb = t.vram_mb.map(|v| v.to_string()).unwrap_or_default();
+        let throttling = t
+            .throttling
+            .map(|v| if v { "1" } else { "0" })
+            .unwrap_or_default();
+        let pid = self.pid.to_string();
         for &ms in fresh {
-            self.writer
-                .serialize((self.pid, source, self.count + 1, ms))?;
+            let idx = (self.count + 1).to_string();
+            let ms_str = ms.to_string();
+            self.writer.write_record([
+                pid.as_str(),
+                source,
+                idx.as_str(),
+                ms_str.as_str(),
+                cpu_load.as_str(),
+                gpu_load.as_str(),
+                cpu_c.as_str(),
+                gpu_c.as_str(),
+                cpu_mhz.as_str(),
+                gpu_mhz.as_str(),
+                ram_mb.as_str(),
+                vram_mb.as_str(),
+                throttling,
+            ])?;
             self.count += 1;
         }
         self.writer.flush()
@@ -546,9 +614,12 @@ mod report_tests {
         let dir = std::env::temp_dir().join(format!("FastestMon-report-{}", std::process::id()));
         let mut r = Recording::start(&dir, 47).unwrap();
         let path = r.path.clone();
-        r.append("DXGI ETW", &[10.; 990]).unwrap();
-        r.append("PresentMon", &[20.; 9]).unwrap();
-        r.append("PresentMon", &[40.]).unwrap();
+        r.append("DXGI ETW", &[10.; 990], TelemetryRow::default())
+            .unwrap();
+        r.append("PresentMon", &[20.; 9], TelemetryRow::default())
+            .unwrap();
+        r.append("PresentMon", &[40.], TelemetryRow::default())
+            .unwrap();
         r.finish().unwrap();
         let report = fs::read_to_string(path.with_extension("txt")).unwrap();
         assert!(report.contains("1% Low — 45.45 FPS"));
@@ -622,9 +693,21 @@ mod tests {
     fn csv_keeps_identical_intervals_and_marks_source_changes() {
         let root = std::env::temp_dir().join(format!("FastestMon-csv-{}", std::process::id()));
         let mut r = Recording::start(&root, 42).unwrap();
-        r.append("DXGI ETW", &[5., 5.]).unwrap();
-        r.append("DXGI ETW", &[]).unwrap();
-        r.append("PresentMon", &[8.25]).unwrap();
+        r.append("DXGI ETW", &[5., 5.], TelemetryRow::default())
+            .unwrap();
+        r.append("DXGI ETW", &[], TelemetryRow::default()).unwrap();
+        let telemetry = TelemetryRow {
+            cpu_load: Some(32.5),
+            gpu_load: Some(88.0),
+            cpu_c: Some(61.2),
+            gpu_c: Some(67.4),
+            cpu_mhz: Some(4650),
+            gpu_mhz: Some(2550.0),
+            ram_mb: Some(12400),
+            vram_mb: Some(4200),
+            throttling: Some(false),
+        };
+        r.append("PresentMon", &[8.25], telemetry).unwrap();
         r.finish().unwrap();
         let path = fs::read_dir(root.join("benchmarks"))
             .unwrap()
@@ -637,12 +720,14 @@ mod tests {
         assert_eq!(
             text.lines().collect::<Vec<_>>(),
             [
-                "pid,source,frame,frame_ms",
-                "42,DXGI ETW,1,5.0",
-                "42,DXGI ETW,2,5.0",
-                "42,PresentMon,3,8.25"
+                "pid,source,frame,frame_ms,cpu_load,gpu_load,cpu_c,gpu_c,cpu_mhz,gpu_mhz,ram_mb,vram_mb,throttling",
+                "42,DXGI ETW,1,5,,,,,,,,,",
+                "42,DXGI ETW,2,5,,,,,,,,,",
+                "42,PresentMon,3,8.25,32.5,88.0,61.2,67.4,4650,2550,12400,4200,0"
             ]
         );
+        let sum = summarize_csv(&path).unwrap();
+        assert_eq!((sum.count, sum.switches), (3, 1));
         fs::remove_file(path).unwrap();
         fs::remove_dir(root.join("benchmarks")).unwrap();
         fs::remove_dir(root).unwrap();
