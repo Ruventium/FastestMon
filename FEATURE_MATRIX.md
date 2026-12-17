@@ -26,13 +26,14 @@
 | Частоты ядер CPU (P / E / LPE, потоки, эффективная) | Реализована | `src/metrics.rs` (`classes`), PDH + `GetSystemCpuSetInformation` |
 | Загрузка GPU без PDH GPU Engine (`D3DKMT`) | Реализована | `src/wddm.rs` (`D3DKMT_QUERYSTATISTICS_NODE`), подтверждено на Arc B580, RX 6700 XT, RTX 3060 |
 | Телеметрия Intel Arc (`IGCL`) | Реализована | `src/intel.rs`, подтверждено на Intel Arc B580 |
-| Телеметрия NVIDIA (`NVML`, вкл. резерв вентилятора %) | Реализована | `src/nvidia.rs`, подтверждено на RTX 3060 (`51,0 °C`, `18,8 Вт`, `[0, 0]` RPM) |
+| Телеметрия NVIDIA (`NVML`, вкл. вентилятор % и `THM/PWR/HW`) | Реализована | `src/nvidia.rs`, `src/ui.rs`, подтверждено на RTX 3060 (`51,0 °C`, `18,8 Вт`), модульный тест `throttle_label` |
+| Определение графического API (`DX12`, `Vulkan`, `DX11`, `OpenGL`, `DX9`) | Реализована | `src/visibility.rs`, `Toolhelp32`, вывод рядом с источником кадров, тест приоритета |
 | Телеметрия AMD Radeon (`WDDM`) | Частично (WDDM без ADL) | `src/wddm.rs`, подтверждено на RX 6700 XT в простое; требуется замер под 3D-нагрузкой |
 | Таблицы VRAM/RAM по процессам, `shared` и `commit` | Реализована | `src/metrics.rs`, отделение `null` от 0, системный `Commit`, подсветка активной игры |
 | Отделение композиторов (DWM / CSRSS) от игр | Реализована | `Row::compositor` (`dwm`/`csrss`), флаг `above_adapter_total`, [GUIDE](GUIDE.md) |
 | Выбор монитора, угол, масштаб 70–160%, DPI | Реализована | `src/viewport.rs`, `src/shape.rs`, матрица 5 разрешений × 4 DPI |
 | Автодетект игр, правила и профиль на приложение | Реализована | `src/visibility.rs`, `src/tray.rs`, `Config::profile_for` |
-| Языки интерфейса (RU / EN), 4 темы, акценты, порядок блоков, °C | Реализована | `src/locale.rs`, `src/theme.rs`, `src/ui.rs`, `Test-Panel.ps1` |
+| Перемещение настроек (`HWND_NOTOPMOST`), темы, акценты, RU/EN, °C | Реализована | `src/main.rs`, `src/locale.rs`, `src/theme.rs`, `src/ui.rs`, `Test-Panel.ps1` |
 | Переназначение горячих клавиш с проверкой конфликтов | Реализована | `src/hotkeys.rs` (6 сочетаний), модульные тесты |
 | Тематическое меню трея в отдельном потоке и повышение прав по согласию | Реализована | `src/popup.rs`, `src/tray.rs`, `src/startup.rs`, запись CSV без пауз при открытом меню |
 | Автономная диагностика (`FastestMon-Diagnostics.exe`) и 4 с нагрузка | Реализована | `src/checks.rs`, `examples/dxgi_probe.rs`, `src/diagnostic_ui.rs`, `Test-Diagnostics.ps1` |

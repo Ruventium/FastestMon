@@ -1,8 +1,8 @@
 use crate::config::Config;
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HWND, RECT},
+    Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, RECT},
     Graphics::Gdi::*,
-    System::Threading::*,
+    System::{Diagnostics::ToolHelp::*, Threading::*},
     UI::WindowsAndMessaging::*,
 };
 
@@ -10,8 +10,79 @@ use windows_sys::Win32::{
 pub struct Focus {
     pid: u32,
     path: String,
+    pub api: &'static str,
     pub recent: String,
     pub history: Vec<String>,
+}
+fn api_bit(module: &str) -> u8 {
+    if module.eq_ignore_ascii_case("d3d12core.dll") || module.eq_ignore_ascii_case("d3d12.dll") {
+        1
+    } else if module.eq_ignore_ascii_case("vulkan-1.dll") {
+        2
+    } else if module.eq_ignore_ascii_case("d3d11.dll") {
+        4
+    } else if module.eq_ignore_ascii_case("opengl32.dll") {
+        8
+    } else if module.eq_ignore_ascii_case("d3d9.dll") {
+        16
+    } else {
+        0
+    }
+}
+fn api_from_mask(mask: u8) -> &'static str {
+    if mask & 1 != 0 {
+        "DX12"
+    } else if mask & 2 != 0 {
+        "Vulkan"
+    } else if mask & 4 != 0 {
+        "DX11"
+    } else if mask & 8 != 0 {
+        "OpenGL"
+    } else if mask & 16 != 0 {
+        "DX9"
+    } else {
+        ""
+    }
+}
+#[cfg(test)]
+fn detect_api<'a>(modules: impl IntoIterator<Item = &'a str>) -> &'static str {
+    let mut mask = 0u8;
+    for module in modules {
+        mask |= api_bit(module);
+    }
+    api_from_mask(mask)
+}
+fn graphics_api(pid: u32) -> &'static str {
+    if pid == 0 {
+        return "";
+    }
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return "";
+        }
+        let mut entry = MODULEENTRY32W {
+            dwSize: size_of::<MODULEENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut mask = 0u8;
+        if Module32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .szModule
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szModule.len());
+                let name = String::from_utf16_lossy(&entry.szModule[..len]);
+                mask |= api_bit(&name);
+                if Module32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+        api_from_mask(mask)
+    }
 }
 fn path(pid: u32) -> String {
     unsafe {
@@ -109,11 +180,17 @@ impl Focus {
     pub fn allowed(&mut self, c: &Config, hwnd: HWND, pid: u32) -> bool {
         if pid == 0 || hwnd.is_null() {
             self.pid = 0;
+            self.api = "";
             return false;
         }
         if self.pid != pid {
             self.path = path(pid);
             self.pid = pid;
+            self.api = if shell(&self.path) {
+                ""
+            } else {
+                graphics_api(pid)
+            };
             if !shell(&self.path) {
                 self.recent.clone_from(&self.path);
                 self.history.retain(|old| old != &self.path);
@@ -176,4 +253,16 @@ fn scoped_rules() {
     c.everywhere = true;
     assert!(!decide(&c, game, true));
     assert!(!decide(&c, "explorer.exe", true));
+}
+#[test]
+fn detects_graphics_api_priority() {
+    assert_eq!(detect_api(["kernel32.dll"]), "");
+    assert_eq!(detect_api(["d3d9.dll"]), "DX9");
+    assert_eq!(detect_api(["opengl32.dll", "d3d9.dll"]), "OpenGL");
+    assert_eq!(detect_api(["d3d11.dll", "opengl32.dll"]), "DX11");
+    assert_eq!(detect_api(["vulkan-1.dll", "d3d11.dll"]), "Vulkan");
+    assert_eq!(
+        detect_api(["D3D12Core.DLL", "d3d11.dll", "vulkan-1.dll"]),
+        "DX12"
+    );
 }

@@ -1030,7 +1030,7 @@ fn run() -> Result<(), String> {
                 mode,
                 target,
                 samples,
-                (source.clone(), summary.clone()),
+                (source.clone(), focus.api, summary.clone()),
                 (view.mean, view.bars, view.waiting_ms),
                 (
                     settings.then(|| draft.clone()),
@@ -1074,7 +1074,14 @@ fn run() -> Result<(), String> {
                             )
                         }
                     } else {
-                        canvas.overlay(&effective, &data, target, &source, &view, &summary)
+                        canvas.overlay_with_api(
+                            &effective,
+                            &data,
+                            target,
+                            (focus.api, &source),
+                            &view,
+                            &summary,
+                        )
                     }
                 };
                 let dims = draw(&canvas);

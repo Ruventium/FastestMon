@@ -18,6 +18,7 @@ pub struct Sensors {
     pub fan_percent: Option<u32>,
     pub power_percent: Option<f64>,
     pub voltage_mv: Option<u32>,
+    pub throttle: &'static str,
 }
 
 type Handle = *mut c_void;
@@ -246,6 +247,7 @@ impl Intel {
                 .map(|v| v.round() as u32)
                 .collect(),
             fan_percent: None,
+            throttle: "",
         }
     }
 }

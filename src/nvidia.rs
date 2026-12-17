@@ -15,6 +15,7 @@ type Lifecycle = unsafe extern "C" fn() -> i32;
 type Find = unsafe extern "C" fn(*const i8, *mut Device) -> i32;
 type Read = unsafe extern "C" fn(Device, *mut u32) -> i32;
 type Query = unsafe extern "C" fn(Device, u32, *mut u32) -> i32;
+type FlagsQuery = unsafe extern "C" fn(Device, *mut u64) -> i32;
 type FanRead = unsafe extern "C" fn(Device, *mut Fan) -> i32;
 #[repr(C)]
 struct Fan {
@@ -40,6 +41,7 @@ pub struct Nvml {
     fan_count: Option<Read>,
     fan_rpm: Option<FanRead>,
     fan_percent: Option<Read>,
+    throttle_reasons: Option<FlagsQuery>,
 }
 impl Drop for Nvml {
     fn drop(&mut self) {
@@ -50,6 +52,17 @@ impl Drop for Nvml {
 }
 fn reading(status: i32, value: u32, max: u32) -> Option<u32> {
     (status == 0 && value <= max).then_some(value)
+}
+fn throttle_label(bits: u64) -> &'static str {
+    if bits & 0x60 != 0 {
+        "THM"
+    } else if bits & 0x84 != 0 {
+        "PWR"
+    } else if bits & 0x08 != 0 {
+        "HW"
+    } else {
+        ""
+    }
 }
 impl Nvml {
     pub fn open() -> Option<Self> {
@@ -87,6 +100,7 @@ impl Nvml {
                 fan_count: symbol!("nvmlDeviceGetNumFans", Read),
                 fan_rpm: symbol!("nvmlDeviceGetFanSpeedRPM", FanRead),
                 fan_percent: symbol!("nvmlDeviceGetFanSpeed", Read),
+                throttle_reasons: symbol!("nvmlDeviceGetCurrentClocksThrottleReasons", FlagsQuery),
             })
         }
     }
@@ -124,6 +138,11 @@ impl Nvml {
         } else {
             None
         };
+        let mut reasons = 0u64;
+        let throttle = self
+            .throttle_reasons
+            .filter(|f| unsafe { f(device, &mut reasons) } == 0)
+            .map_or("", |_| throttle_label(reasons));
         let d = Sensors {
             core_c: query(self.temperature, 0, 150),
             core_mhz: query(self.clock, 0, 10000),
@@ -131,6 +150,7 @@ impl Nvml {
             gpu_watts: read(self.power, 2_000_000).map(|v| v as f64 / 1000.),
             fans,
             fan_percent,
+            throttle,
             ..Default::default()
         };
         (d.core_c.is_some()
@@ -138,7 +158,8 @@ impl Nvml {
             || d.memory_mhz.is_some()
             || d.gpu_watts.is_some()
             || !d.fans.is_empty()
-            || d.fan_percent.is_some())
+            || d.fan_percent.is_some()
+            || !d.throttle.is_empty())
         .then_some(d)
     }
 }
@@ -150,4 +171,10 @@ fn reject_failed_or_sentinel_values() {
     assert_eq!(reading(0, 100, 100), Some(100));
     assert_eq!(reading(0, 101, 100), None);
     assert_eq!(size_of::<Fan>(), 12);
+    assert_eq!(throttle_label(0x03), "");
+    assert_eq!(throttle_label(0x08), "HW");
+    assert_eq!(throttle_label(0x04), "PWR");
+    assert_eq!(throttle_label(0x80), "PWR");
+    assert_eq!(throttle_label(0x20), "THM");
+    assert_eq!(throttle_label(0x44), "THM");
 }

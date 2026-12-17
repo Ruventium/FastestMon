@@ -1152,7 +1152,7 @@ impl Canvas {
             );
         }
 
-        let Some(s) = &state.session else {
+        let Some(s) = state.session.as_ref().filter(|s| !s.bins.is_empty()) else {
             self.round_box((260, 56, 696, 574), 12, colors.panel, colors.bg);
             self.text(
                 284,
@@ -1674,6 +1674,17 @@ impl Canvas {
         view: &FrameView,
         summary: &str,
     ) -> (i32, i32) {
+        self.overlay_with_api(c, s, pid, ("", source), view, summary)
+    }
+    pub fn overlay_with_api(
+        &self,
+        c: &Config,
+        s: &Snapshot,
+        pid: u32,
+        (api, source): (&str, &str),
+        view: &FrameView,
+        summary: &str,
+    ) -> (i32, i32) {
         let colors = c.theme.palette(c.accent);
         self.palette.set(colors);
         self.system_font.set(c.system_font);
@@ -1826,8 +1837,19 @@ impl Canvas {
                 "Waiting for frames" => crate::locale::tr("Waiting for frames", "Ожидание кадров"),
                 _ => source,
             };
+            let status_line = if !api.is_empty()
+                && matches!(
+                    source,
+                    "DXGI ETW" | "DxgKrnl ETW" | "PresentMon SDK" | "PresentMon"
+                ) {
+                format!("{api} · {status}")
+            } else if !api.is_empty() && source.is_empty() {
+                api.to_owned()
+            } else {
+                status.to_owned()
+            };
             if view.waiting_ms > 0 {
-                self.text(12, y, w - 170, status, colors.muted, 0);
+                self.text(12, y, w - 170, &status_line, colors.muted, 0);
                 self.text(
                     w - 170,
                     y,
@@ -1838,7 +1860,7 @@ impl Canvas {
                 );
                 y += 22;
             } else if full || view.mean.is_none() || !e[0] || !e[1] {
-                self.text(12, y, w - 24, status, colors.muted, 0);
+                self.text(12, y, w - 24, &status_line, colors.muted, 0);
                 y += 22;
             } else {
                 let short = match source {
@@ -1848,7 +1870,14 @@ impl Canvas {
                     "PresentMon" => "PM",
                     _ => "",
                 };
-                self.text(134, y - 27, w - 236, short, colors.muted, 0);
+                let badge = if !api.is_empty() && !short.is_empty() {
+                    format!("{api} · {short}")
+                } else if !api.is_empty() {
+                    api.to_owned()
+                } else {
+                    short.to_owned()
+                };
+                self.text(122, y - 27, w - 216, &badge, colors.muted, 0);
             }
         }
         y = extras(y);
@@ -2213,6 +2242,19 @@ impl Canvas {
                         } else {
                             let hot_gpu = is_hot(t.core_c);
                             let hot_vram = is_hot(t.memory_c);
+                            let gpu_tag = match (!t.throttle.is_empty(), hot_gpu) {
+                                (true, true) => format!("  ·  {} !", t.throttle),
+                                (true, false) => format!("  ·  {}", t.throttle),
+                                (false, true) => "  !".into(),
+                                (false, false) => String::new(),
+                            };
+                            let gpu_col = if hot_gpu {
+                                colors.danger
+                            } else if !t.throttle.is_empty() {
+                                colors.warning
+                            } else {
+                                colors.muted
+                            };
                             let lines = [
                                 (
                                     crate::local_format!(
@@ -2221,9 +2263,9 @@ impl Canvas {
                                         value(t.core_c),
                                         value(t.core_mhz),
                                         value(t.gpu_watts),
-                                        if hot_gpu { "  !" } else { "" }
+                                        gpu_tag
                                     ),
-                                    if hot_gpu { colors.danger } else { colors.muted },
+                                    gpu_col,
                                 ),
                                 (
                                     crate::local_format!(
@@ -3126,6 +3168,7 @@ fn example_data() -> Snapshot {
             fan_percent: None,
             power_percent: None,
             voltage_mv: None,
+            throttle: "",
         },
     };
     let mut data = data;
@@ -3562,6 +3605,11 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
         std::path::PathBuf::from("frames-2000-10.csv"),
     ];
     state.session = Some(make_session("A", false));
+    assert_eq!(canvas.benchmarks(&cfg, &state), MENU);
+
+    let mut empty_bins = make_session("Empty", false);
+    empty_bins.bins.clear();
+    state.session = Some(empty_bins);
     assert_eq!(canvas.benchmarks(&cfg, &state), MENU);
 
     state.session = Some(make_session("A", true));

@@ -116,7 +116,13 @@ pub fn session_label(path: &Path) -> (String, String) {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let parts: Vec<&str> = stem.split('-').collect();
-    if parts.len() == 3 && parts[0] == "frames" && parts[2].bytes().all(|b| b.is_ascii_digit()) {
+    if parts.len() == 3
+        && parts[0] == "frames"
+        && !parts[1].is_empty()
+        && parts[1].bytes().all(|b| b.is_ascii_digit())
+        && !parts[2].is_empty()
+        && parts[2].bytes().all(|b| b.is_ascii_digit())
+    {
         let tail = &parts[1][parts[1].len().saturating_sub(6)..];
         (format!("PID {}", parts[2]), format!("#{tail}"))
     } else {
@@ -203,7 +209,7 @@ fn avg_opt_u64<I: Iterator<Item = u64>>(it: I) -> Option<u64> {
 }
 
 pub fn load_session(path: &Path) -> io::Result<SessionData> {
-    let mut rdr = csv::Reader::from_path(path)?;
+    let mut rdr = csv::ReaderBuilder::new().flexible(true).from_path(path)?;
     let headers = rdr.headers()?.clone();
     let find = |candidates: &[&str]| {
         headers.iter().position(|h| {
@@ -232,13 +238,23 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
     let mut throttle_frames = 0usize;
     let mut rec = csv::StringRecord::new();
 
-    while rdr.read_record(&mut rec)? {
+    loop {
+        match rdr.read_record(&mut rec) {
+            Ok(false) => break,
+            Err(e) => {
+                if e.is_io_error() {
+                    return Err(e.into());
+                }
+                continue;
+            }
+            Ok(true) => {}
+        }
         let Some(ms) = rec
             .get(ms_col)
             .and_then(|v| v.trim().parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.0)
         else {
-            return Err(io::ErrorKind::InvalidData.into());
+            continue;
         };
         let src = src_col
             .and_then(|c| rec.get(c))
@@ -286,7 +302,7 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
     let mean_ms = total_ms / count as f64;
     let avg_fps = 1000.0 / mean_ms;
     let stutter_limit = (mean_ms * 2.0).max(25.0);
-    let stutters = times.iter().filter(|&&v| v >= 25.0).count();
+    let stutters = times.iter().filter(|&&v| v >= stutter_limit).count();
 
     let n_low_1 = count.div_ceil(100);
     let k_1 = count - n_low_1;
@@ -610,5 +626,42 @@ mod tests {
         assert!(diagnose_bin(&b).0.contains("source handoff"));
         b.throttling = true;
         assert!(diagnose_bin(&b).0.contains("throttling"));
+    }
+
+    #[test]
+    fn utf8_filename_bad_rows_and_stutter_threshold_are_consistent() {
+        let utf8 = Path::new("frames-тест123-42.csv");
+        assert_eq!(
+            session_label(utf8),
+            ("frames-тест123-42".to_owned(), "CSV".to_owned())
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("FastestMon-analysis-edge-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("frames-тест123-42.csv");
+        let mut body = String::from("pid,source,frame,frame_ms\n");
+        body.push_str("42,DXGI ETW,1,invalid\n");
+        body.push_str("42,DXGI ETW,2,-5.0\n");
+        for i in 3..=122 {
+            // mean_ms will be ~20ms -> stutter_limit ~40ms, so 30ms is not counted
+            // while 60ms is counted consistently across stutters and bins.
+            let ms = if i == 50 {
+                60.0
+            } else if i == 60 {
+                30.0
+            } else {
+                20.0
+            };
+            body.push_str(&format!("42,DXGI ETW,{i},{ms}\n"));
+        }
+        body.push_str("42,DXGI ETW,123\n");
+        fs::write(&file, body).unwrap();
+
+        let loaded = load_session(&file).unwrap();
+        assert_eq!(loaded.count, 120);
+        assert_eq!(loaded.stutters, 1);
+        assert_eq!(loaded.bins.iter().filter(|b| b.stutter).count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
