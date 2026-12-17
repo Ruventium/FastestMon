@@ -25,7 +25,7 @@ Verified across Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` Zen 2,
 | Single-file PC diagnostics | [Diagnostics](https://github.com/Ruventium/FastestMon/releases/download/v1.0.0/FastestMon-Diagnostics.exe) |
 | Verify downloads (`Get-FileHash`) | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.0.0/SHA256SUMS.txt) |
 
-> Builds are currently unsigned. Windowed or borderless fullscreen is recommended; exclusive fullscreen may hide desktop overlays.
+> Code signing policy via [SignPath Foundation](https://signpath.org/) is documented in [SECURITY.md](SECURITY.md) (free open-source signing enrollment in progress; verify `v1.0.0` against `SHA256SUMS.txt`). Windowed or borderless fullscreen is recommended; exclusive fullscreen may hide desktop overlays.
 
 ## Quick Start
 

@@ -140,12 +140,17 @@
     </section>
 
     <section class="install-box">
-      <h3><span data-lang="en">Verify Downloads (PowerShell)</span><span data-lang="ru">Проверка контрольной суммы (PowerShell)</span></h3>
+      <h3><span data-lang="en">Verify Downloads &amp; Code Signing (PowerShell)</span><span data-lang="ru">Проверка контрольной суммы и подпись кода (PowerShell)</span></h3>
       <pre>Get-FileHash FastestMon-1.0.0-windows-x64-setup.exe -Algorithm SHA256</pre>
+      <p style="margin:12px 0 0;color:var(--muted);font-size:0.9rem">
+        <span data-lang="en">Free open-source code signing pipeline via <a style="color:var(--accent-strong)" href="https://signpath.org/">SignPath.io</a> (certificate by SignPath Foundation, enrollment in progress; verify current builds via <code>SHA256SUMS.txt</code>).</span>
+        <span data-lang="ru">Открытая подпись кода через <a style="color:var(--accent-strong)" href="https://signpath.org/">SignPath.io</a> (сертификат SignPath Foundation, заявка на подключении; текущие сборки сверяйте по <code>SHA256SUMS.txt</code>).</span>
+        · <a style="color:var(--accent-strong)" href="https://github.com/Ruventium/FastestMon/blob/main/SECURITY.md">SECURITY.md</a>
+      </p>
     </section>
 
     <footer>
-      <span>FastestMon · MIT License</span>
+      <span>FastestMon · MIT License · <a href="https://signpath.org/">SignPath Foundation</a></span>
       <span>
         <a href="https://github.com/Ruventium/FastestMon/blob/main/GUIDE.md">Guide</a> ·
         <a href="https://github.com/Ruventium/FastestMon/blob/main/SECURITY.md">Security</a> ·
