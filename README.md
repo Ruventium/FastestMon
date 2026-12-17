@@ -2,30 +2,30 @@
 
 # FastestMon
 
-[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.0.0) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
+[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.1.0) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
 
 Lightweight native Windows x64 gaming performance overlay written in Rust with zero game DLL injection.
 
 ## Highlights
 
 - **Zero-injection capture & API badge:** DXGI / DxgKrnl ETW frame tracking with seamless PresentMon fallback, active swapchain selection across multi-window titles, active Graphics API detection (`DX12` / `Vulkan` / `DX11` / `DX10` / `OpenGL` / `DX9`), and rolling 1% / 0.1% lows preserved across handoffs.
-- **Hardware telemetry & FPS limiter:** Intel Arc (`IGCL`), NVIDIA (`NVML`, including `THM`/`PWR`/`HW` throttle flags, plus driver-level `NVIDIA DRS` FPS limit without injection), AMD Radeon & cross-vendor `WDDM / D3DKMT`, optional Intel/AMD `PawnIO` (`CPU Package / Tctl`, package power, Intel `THROT` bit), per-core `P/E/LPE` clocks, and DDR/MT/s rate.
-- **Process memory clarity & Benchmarks analyzer:** per-process RAM (`Commit` / working set) and VRAM (`Shared` / `Dedicated`, separating `DWM` / `CSRSS`), plus 13-column telemetry CSV recording and built-in interactive **Benchmarks** viewer (`A vs B` compare, timeline charts, and spike root-cause diagnosis).
+- **Hardware telemetry & FPS limiter:** Intel Arc (`IGCL`), NVIDIA (`NVML`, including `THM`/`PWR`/`HW` throttle flags, plus driver-level `NVIDIA DRS` FPS limit without injection), AMD Radeon (`ADL2` read-only telemetry with `WDDM` fallback), optional Intel/AMD `PawnIO` (`CPU Package / Tctl`, package power, Intel `THROT` bit), per-core `P/E/LPE` clocks, DDR/MT/s rate, and battery discharge watts/runtime (`CallNtPowerInformation`).
+- **Process memory clarity & Benchmarks analyzer:** per-process RAM (`Commit` / working set) and VRAM (`Shared` / `Dedicated`, separating `DWM` / `CSRSS`), plus 19-column telemetry CSV recording and built-in interactive **Benchmarks** viewer (`A vs B` compare, smoothed FPS, Temp/Load and Battery Power/Runtime charts, and moment diagnosis).
 - **Configurable UI:** movable non-topmost Settings (`F10`), three independent layouts, active-game profile binding, English / Russian UI, 4 accessible themes with 5 accents, pixel-crisp DPI scaling (`100–200%`), 6 remappable shortcuts, and non-blocking themed tray menu.
 - **One-click diagnostics:** standalone `FastestMon-Diagnostics.exe` runs a 12s DirectX 11 frame test + 4s GPU/CPU load test (`--load`), checks multi-monitor DPI fit and sensor consistency, and exports a privacy-safe local ZIP.
 
-Verified across Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` Zen 2, `Ryzen 5 7500F` Zen 4), and NVIDIA (`RTX 3060`). [Measurements log](RESULTS.md).
+Verified across Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` Zen 2, `Ryzen 5 7500F` Zen 4), and NVIDIA (`RTX 3060`). [Measurements log](docs/RESULTS.md).
 
-## Download [1.0.0](https://github.com/Ruventium/FastestMon/releases/tag/v1.0.0)
+## Download [1.1.0](https://github.com/Ruventium/FastestMon/releases/tag/v1.1.0)
 
 | Purpose | File |
 |---|---|
-| Per-user installer | [Installer](https://github.com/Ruventium/FastestMon/releases/download/v1.0.0/FastestMon-1.0.0-windows-x64-setup.exe) |
-| Run without installation | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.0.0/FastestMon-1.0.0-windows-x64-portable.zip) |
-| Single-file PC diagnostics | [Diagnostics](https://github.com/Ruventium/FastestMon/releases/download/v1.0.0/FastestMon-Diagnostics.exe) |
-| Verify downloads (`Get-FileHash`) | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.0.0/SHA256SUMS.txt) |
+| Per-user or all-users installer | [Installer](https://github.com/Ruventium/FastestMon/releases/download/v1.1.0/FastestMon-1.1.0-windows-x64-setup.exe) |
+| Run without installation | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.1.0/FastestMon-1.1.0-windows-x64-portable.zip) |
+| Single-file PC diagnostics | [Diagnostics](https://github.com/Ruventium/FastestMon/releases/download/v1.1.0/FastestMon-Diagnostics.exe) |
+| Verify downloads (`Get-FileHash`) | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.1.0/SHA256SUMS.txt) |
 
-> Code signing policy via [SignPath Foundation](https://signpath.org/) is documented in [SECURITY.md](SECURITY.md) (free open-source signing enrollment in progress; verify `v1.0.0` against `SHA256SUMS.txt`). Windowed or borderless fullscreen is recommended; exclusive fullscreen may hide desktop overlays.
+> Code signing policy via [SignPath Foundation](https://signpath.org/) is documented in [SECURITY.md](SECURITY.md) (verify `v1.1.0` against `SHA256SUMS.txt`). Windowed or borderless fullscreen is recommended; exclusive fullscreen may hide desktop overlays.
 
 ## Quick Start
 
@@ -38,8 +38,8 @@ Verified across Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` Zen 2,
 
 | Users | Developers |
 |---|---|
-| [Guide: settings, hotkeys, sensors & DWM (RU)](GUIDE.md) | [Development & build guide (RU)](DEVELOPMENT.md) |
-| [Tester instructions (RU)](TESTING.md) | [Roadmap to 1.0 (RU)](ROADMAP.md) |
-| [Benchmarks & test results (RU)](RESULTS.md) | [Contributing (RU)](CONTRIBUTING.md) |
+| [Guide: settings, hotkeys, sensors & DWM (RU)](docs/GUIDE.md) | [Development & build guide (RU)](docs/DEVELOPMENT.md) |
+| [Tester instructions (RU)](docs/TESTING.md) | [Roadmap (RU)](docs/ROADMAP.md) |
+| [Benchmarks & test results (RU)](docs/RESULTS.md) | [Contributing (RU)](CONTRIBUTING.md) |
 | [Changelog (RU)](CHANGELOG.md) | [Third-party notices](THIRD-PARTY-NOTICES.txt) |
-| [Feature & verification matrix (RU)](FEATURE_MATRIX.md) | [Security policy](SECURITY.md) |
+| [Feature & verification matrix (RU)](docs/FEATURE_MATRIX.md) | [Security policy](SECURITY.md) |

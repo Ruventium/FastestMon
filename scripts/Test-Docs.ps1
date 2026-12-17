@@ -2,13 +2,13 @@
 param([switch]$Archives)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$docs = Get-ChildItem -LiteralPath $root -File -Filter '*.md' | Where-Object Name -ne 'AGENTS.md'
+$docs = @(Get-ChildItem -LiteralPath $root -File -Filter '*.md') + @(Get-ChildItem -LiteralPath (Join-Path $root 'docs') -File -Filter '*.md')
 foreach ($doc in $docs) {
     $body = Get-Content -LiteralPath $doc.FullName -Raw
     foreach ($link in [regex]::Matches($body, '\]\(([^)#\s]+)')) {
         $path = $link.Groups[1].Value
         if ($path -match '^https?://') { continue }
-        if (!(Test-Path -LiteralPath (Join-Path $root $path))) { throw "Broken link in $($doc.Name) to $path" }
+        if (!(Test-Path -LiteralPath (Join-Path $doc.DirectoryName $path))) { throw "Broken link in $($doc.Name) to $path" }
     }
 }
 if (!$Archives) { return }
@@ -18,12 +18,13 @@ foreach ($suffix in 'source','windows-x64-portable') {
     $zip = [IO.Compression.ZipFile]::OpenRead("$root/dist/FastestMon-$version-$suffix.zip")
     try {
         foreach ($doc in $docs) {
-            $entry = $zip.GetEntry($doc.Name)
-            if (!$entry) { throw "Missing $($doc.Name) in $suffix" }
+            $rel = $doc.FullName.Substring($root.Length).TrimStart('\','/').Replace('\','/')
+            $entry = $zip.Entries | Where-Object { $_.FullName.Replace('\','/') -eq $rel } | Select-Object -First 1
+            if (!$entry) { throw "Missing $rel in $suffix" }
             $stream = $entry.Open()
             try {
                 if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash -LiteralPath $doc.FullName).Hash) {
-                    throw "Stale $($doc.Name) in $suffix"
+                    throw "Stale $rel in $suffix"
                 }
             } finally { $stream.Dispose() }
         }

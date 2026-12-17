@@ -24,20 +24,29 @@ try {
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'FastestMon.exe')
     New-Item -ItemType File -Path (Join-Path $stage 'portable.flag') | Out-Null
-    foreach ($file in 'README.md','README.ru.md','GUIDE.md','TESTING.md','RESULTS.md','DEVELOPMENT.md', 'ROADMAP.md', 'FEATURE_MATRIX.md', 'SECURITY.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'LICENSE', 'THIRD-PARTY-NOTICES.txt') {
+    New-Item -ItemType Directory -Path (Join-Path $stage 'docs') -Force | Out-Null
+    foreach ($file in 'README.md','README.ru.md','SECURITY.md','CONTRIBUTING.md','CHANGELOG.md','LICENSE','THIRD-PARTY-NOTICES.txt') {
         $source = Join-Path $root $file
         if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Required release file is missing: $file" }
         Copy-Item -LiteralPath $source -Destination $stage
+    }
+    foreach ($file in 'docs/GUIDE.md','docs/TESTING.md','docs/RESULTS.md','docs/DEVELOPMENT.md','docs/ROADMAP.md','docs/FEATURE_MATRIX.md') {
+        $source = Join-Path $root $file
+        if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Required release file is missing: $file" }
+        Copy-Item -LiteralPath $source -Destination (Join-Path $stage 'docs')
     }
     New-Item -ItemType Directory -Path $OutputRoot -Force | Out-Null
     New-Item -ItemType Directory -Path $destination -Force | Out-Null
     # A tester can keep an identical portable build open while we package it.
     # Build the archive exclusively from staging, never from live user files.
-    foreach ($item in Get-ChildItem -LiteralPath $stage -File) {
-        $existing = Join-Path $destination $item.Name
+    foreach ($item in Get-ChildItem -LiteralPath $stage -File -Recurse) {
+        $rel = $item.FullName.Substring($stage.Length).TrimStart('\','/')
+        $existing = Join-Path $destination $rel
+        $parent = Split-Path -Parent $existing
+        if (!(Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
         if ((Test-Path -LiteralPath $existing -PathType Leaf) -and
             (Get-FileHash -LiteralPath $existing).Hash -eq (Get-FileHash -LiteralPath $item.FullName).Hash) { continue }
-        Copy-Item -LiteralPath $item.FullName -Destination $destination -Force
+        Copy-Item -LiteralPath $item.FullName -Destination $existing -Force
     }
     $archive = "$destination.zip"
     Copy-Item -LiteralPath $stage -Destination $archiveStage -Recurse
