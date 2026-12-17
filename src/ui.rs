@@ -388,29 +388,44 @@ impl Canvas {
             }
             self.text(
                 20,
-                536,
-                600,
+                534,
+                398,
                 &crate::local_format!(
-                    "App rules — {}   ·   CPU — {}   ·   {}",
-                    "Правил — {}   ·   CPU — {}   ·   {}",
+                    "Rules: {} · CPU: {} · {}",
+                    "Правил: {} · CPU: {} · {}",
                     c.rules.len(),
                     match package_status {
-                        "ok" => crate::locale::tr("PawnIO ready", "PawnIO работает"),
-                        "missing" => crate::locale::tr("PawnIO missing", "нет PawnIO"),
-                        "access_denied" => crate::locale::tr("access required", "нужны права"),
-                        "unsupported" => crate::locale::tr("unsupported", "нет поддержки"),
-                        "disabled" => crate::locale::tr("off", "отключён"),
-                        _ => crate::locale::tr("unavailable", "нет данных"),
+                        "ok" => crate::locale::tr("PawnIO OK", "PawnIO OK"),
+                        "missing" => crate::locale::tr("no PawnIO", "нет PawnIO"),
+                        "access_denied" => crate::locale::tr("access", "права"),
+                        "unsupported" => crate::locale::tr("unsupported", "нет подд."),
+                        "disabled" => crate::locale::tr("off", "выкл"),
+                        _ => crate::locale::tr("n/a", "нет"),
                     },
                     if unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } != 0 {
-                        crate::locale::tr("Administrator", "Администратор")
+                        crate::locale::tr("Admin", "Админ")
                     } else {
-                        crate::locale::tr("Standard access", "Обычный доступ")
+                        crate::locale::tr("Std", "Обыч.")
                     }
                 ),
                 colors.muted,
                 0,
             );
+            let limit = if c.fps_limit == 0 {
+                crate::locale::tr("FPS limit · Off", "Лимит FPS: Выкл").to_owned()
+            } else {
+                crate::local_format!("FPS limit · {}", "Лимит: {} FPS", c.fps_limit)
+            };
+            self.pill(426, 531, 194, 28, 10, colors.tile);
+            self.text(
+                436,
+                534,
+                160,
+                &limit,
+                if c.fps_limit > 0 { accent } else { colors.ink },
+                0,
+            );
+            self.text(600, 534, 14, "›", accent, 1);
             self.text(
                 20,
                 560,
@@ -1255,8 +1270,12 @@ impl Canvas {
             (
                 crate::locale::tr("Events", "События"),
                 crate::local_format!("{} spk", "{} фриз", s.stutters),
-                format!("{} sw · {} th", s.source_changes, s.throttle_frames),
-                if issues > 0 {
+                if s.skipped_rows > 0 {
+                    format!("{} sw · {} sk", s.source_changes, s.skipped_rows)
+                } else {
+                    format!("{} sw · {} th", s.source_changes, s.throttle_frames)
+                },
+                if issues > 0 || s.skipped_rows > 0 {
                     colors.warning
                 } else {
                     colors.muted
@@ -1284,26 +1303,39 @@ impl Canvas {
             colors.ink,
             1,
         );
-        self.text(
-            584,
-            141,
-            358,
-            &if other.is_some() {
-                crate::local_format!(
-                    "— A    — B    | peak    {:.1}s",
-                    "— A    — B    | пик    {:.1}с",
+        if other.is_some() {
+            self.text(712, 141, 46, "— A", accent, 0);
+            self.text(760, 141, 46, "— B", colors.gpu, 0);
+            self.text(
+                808,
+                141,
+                134,
+                &crate::local_format!("| peak   {:.1}s", "| пик   {:.1}с", s.duration_s),
+                colors.muted,
+                3,
+            );
+        } else {
+            self.text(
+                640,
+                141,
+                84,
+                crate::locale::tr("— avg", "— сред."),
+                accent,
+                3,
+            );
+            self.text(
+                726,
+                141,
+                216,
+                &crate::local_format!(
+                    "| peak   [!] events   {:.1}s",
+                    "| пик   [!] события   {:.1}с",
                     s.duration_s
-                )
-            } else {
-                crate::local_format!(
-                    "— avg    | peak    [!] events    {:.1}s",
-                    "— среднее    | пик    [!] события    {:.1}с",
-                    s.duration_s
-                )
-            },
-            colors.muted,
-            3,
-        );
+                ),
+                colors.muted,
+                3,
+            );
+        }
         let raw_max = s
             .bins
             .iter()
@@ -1315,23 +1347,23 @@ impl Canvas {
             )
             .fold(0.0_f64, f64::max);
         let y_max = (raw_max * 1.08).clamp(20.0, 250.0);
-        self.text(264, 162, 36, &format!("{y_max:.0}"), colors.muted, 3);
+        self.text(262, 162, 42, &format!("{y_max:.0}"), colors.muted, 3);
         self.text(
-            264,
+            262,
             212,
-            36,
+            42,
             &format!("{:.0}", y_max * 0.5),
             colors.muted,
             3,
         );
-        self.text(264, 260, 36, "0", colors.muted, 3);
-        self.rect(304, 166, 638, 114, colors.tile);
+        self.text(262, 260, 42, "0", colors.muted, 3);
+        self.rect(308, 166, 634, 114, colors.tile);
 
         let a_ms: Vec<Option<f64>> = s.bins.iter().map(|b| Some(b.avg_ms)).collect();
         let b_ms: Option<Vec<Option<f64>>> =
             other.map(|o| o.bins.iter().map(|b| Some(b.avg_ms)).collect());
         let cursor = state.cursor.min(s.bins.len().saturating_sub(1));
-        self.plot_area((304, 166, 638, 114), |dc, area| unsafe {
+        self.plot_area((308, 166, 634, 114), |dc, area| unsafe {
             let width = area.right - area.left;
             let height = area.bottom - area.top;
             let mid_y = area.top + height / 2;
@@ -1387,7 +1419,7 @@ impl Canvas {
                         top_col,
                     );
                 }
-                if b.max_ms > b.avg_ms * 1.25 {
+                if b.max_ms >= (b.avg_ms * 1.5).max(b.avg_ms + 4.0) {
                     let py_avg = plot_y(b.avg_ms, y_max, area.top, height);
                     let py_max = plot_y(b.max_ms, y_max, area.top, height);
                     fill_rect_px(
@@ -1423,7 +1455,7 @@ impl Canvas {
             );
         });
         self.text(
-            304,
+            308,
             283,
             80,
             crate::locale::tr("0.0s", "0.0с"),
@@ -1458,28 +1490,25 @@ impl Canvas {
             1,
         );
         self.text(530, 323, 70, "— GPU%", colors.gpu, 0);
-        self.text(606, 323, 70, "— CPU%", colors.highlight, 0);
+        self.text(606, 323, 70, "— CPU%", accent, 0);
         self.text(
             682,
             323,
             260,
-            crate::locale::tr(
-                "Click chart to inspect moment",
-                "Клик по графику — разбор момента",
-            ),
+            crate::locale::tr("Click chart to inspect", "Клик по графику — момент"),
             colors.muted,
             3,
         );
-        self.text(264, 344, 36, "100%", colors.muted, 3);
-        self.text(264, 376, 36, "50%", colors.muted, 3);
-        self.text(264, 405, 36, "0%", colors.muted, 3);
-        self.rect(304, 348, 638, 76, colors.tile);
+        self.text(262, 344, 42, "100%", colors.muted, 3);
+        self.text(262, 376, 42, "50%", colors.muted, 3);
+        self.text(262, 405, 42, "0%", colors.muted, 3);
+        self.rect(308, 348, 634, 76, colors.tile);
 
         let gpu_loads: Vec<Option<f64>> = s.bins.iter().map(|b| b.gpu_load).collect();
         let cpu_loads: Vec<Option<f64>> = s.bins.iter().map(|b| b.cpu_load).collect();
         let has_telem =
             gpu_loads.iter().any(Option::is_some) || cpu_loads.iter().any(Option::is_some);
-        self.plot_area((304, 348, 638, 76), |dc, area| unsafe {
+        self.plot_area((308, 348, 634, 76), |dc, area| unsafe {
             let width = area.right - area.left;
             let height = area.bottom - area.top;
             let mid_y = area.top + height / 2;
@@ -1496,7 +1525,7 @@ impl Canvas {
             let n = s.bins.len();
             if has_telem {
                 stroke_series(dc, area, 100.0, 2, colors.gpu, &gpu_loads);
-                stroke_series(dc, area, 100.0, 2, colors.highlight, &cpu_loads);
+                stroke_series(dc, area, 100.0, 2, accent, &cpu_loads);
             }
             let cx = plot_x(cursor, n, area.left, width);
             fill_rect_px(
@@ -1595,7 +1624,7 @@ impl Canvas {
             ),
             (
                 format!("CPU    {} · {}", opt_pct(bin.cpu_load), opt_c(bin.cpu_c)),
-                colors.highlight,
+                accent,
                 format!("Clk    {}", opt_mhz(bin.cpu_mhz.map(f64::from))),
                 colors.muted,
             ),
@@ -2690,7 +2719,7 @@ pub fn benchmarks_click(state: &mut crate::analysis::AnalyzerState, x: i32, y: i
         }
         return Action::None;
     }
-    if (304..942).contains(&x) && ((166..280).contains(&y) || (348..424).contains(&y)) {
+    if (308..942).contains(&x) && ((166..280).contains(&y) || (348..424).contains(&y)) {
         if let Some(n) = state
             .session
             .as_ref()
@@ -2700,7 +2729,7 @@ pub fn benchmarks_click(state: &mut crate::analysis::AnalyzerState, x: i32, y: i
             let idx = if n == 1 {
                 0
             } else {
-                (((x - 304) as f64 / 637.0) * (n - 1) as f64)
+                (((x - 308) as f64 / 633.0) * (n - 1) as f64)
                     .round()
                     .clamp(0.0, (n - 1) as f64) as usize
             };
@@ -2930,6 +2959,9 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
                 426..620 => c.block_order = (c.block_order + 1) % 3,
                 _ => {}
             }
+        }
+        if (531..559).contains(&y) && (426..620).contains(&x) {
+            c.fps_limit = next_value(&FPS_LIMITS, c.fps_limit);
         }
         return Action::None;
     }
@@ -3442,7 +3474,11 @@ fn appearance_thermal_and_order_controls_cycle_and_persist() {
     menu_click(&mut c, 100, 510, false);
     menu_click(&mut c, 320, 510, false);
     menu_click(&mut c, 520, 510, false);
-    assert_eq!((c.accent, c.temp_warn_c, c.block_order), (1, 75, 1));
+    menu_click(&mut c, 520, 545, false);
+    assert_eq!(
+        (c.accent, c.temp_warn_c, c.block_order, c.fps_limit),
+        (1, 75, 1, 30)
+    );
     let mut data = example_data();
     data.sensors.core_c = Some(82.);
     data.package.celsius = Some(86.);
@@ -3454,8 +3490,13 @@ fn appearance_thermal_and_order_controls_cycle_and_persist() {
     let saved = serde_json::to_string(&c).unwrap();
     let loaded: Config = serde_json::from_str(&saved).unwrap();
     assert_eq!(
-        (loaded.accent, loaded.temp_warn_c, loaded.block_order),
-        (1, 75, 2)
+        (
+            loaded.accent,
+            loaded.temp_warn_c,
+            loaded.block_order,
+            loaded.fps_limit
+        ),
+        (1, 75, 2, 30)
     );
 }
 
@@ -3559,17 +3600,31 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
         mean_ms: 12.5,
         max_ms: 48.0,
         stutters: 2,
+        skipped_rows: 0,
         source_changes: 1,
         throttle_frames: telemetry as usize,
         bins: (0..40)
             .map(|i| crate::analysis::Bin {
                 t_s: i as f64 * 0.375,
-                avg_ms: 11.5 + (i % 4) as f64,
-                max_ms: if i == 10 || i == 25 { 48.0 } else { 14.0 },
-                cpu_load: telemetry.then_some(54.0 + (i % 7) as f64),
-                gpu_load: telemetry.then_some(88.0 + (i % 6) as f64),
-                cpu_c: telemetry.then_some(74.0),
-                gpu_c: telemetry.then_some(69.0),
+                avg_ms: 11.2
+                    + (i as f64 * 0.25).sin() * 1.4
+                    + if name == "B" { 1.6 } else { 0.0 }
+                    + if i == 10 { 3.5 } else { 0.0 },
+                max_ms: if i == 10 {
+                    39.5
+                } else if i == 25 {
+                    48.0
+                } else {
+                    12.6
+                },
+                cpu_load: telemetry.then_some(46.0 + (i as f64 * 0.35).cos().abs() * 34.0),
+                gpu_load: telemetry.then_some(if i == 10 {
+                    99.0
+                } else {
+                    82.0 + (i % 7) as f64 * 2.0
+                }),
+                cpu_c: telemetry.then_some(71.0 + (i / 10) as f64),
+                gpu_c: telemetry.then_some(68.0 + (i / 12) as f64),
                 cpu_mhz: telemetry.then_some(4850),
                 gpu_mhz: telemetry.then_some(2520.0),
                 ram_mb: telemetry.then_some(14200),
@@ -3615,13 +3670,18 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
     state.session = Some(make_session("A", true));
     state.other = Some(make_session("B", true));
     state.compare = Some(1);
-    for (lang, theme) in [
-        (crate::locale::Language::English, Theme::Midnight),
-        (crate::locale::Language::Russian, Theme::Paper),
-    ] {
+    state.cursor = 25;
+    for (idx, (lang, theme)) in [
+        (crate::locale::Language::Russian, Theme::Midnight),
+        (crate::locale::Language::English, Theme::Paper),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         lang.activate();
         cfg.theme = theme;
         assert_eq!(canvas.benchmarks(&cfg, &state), MENU);
+        save_preview(&canvas, 70 + idx, MENU.0, MENU.1);
     }
 
     assert!(matches!(

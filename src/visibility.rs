@@ -1,4 +1,5 @@
 use crate::config::Config;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, RECT},
     Graphics::Gdi::*,
@@ -11,6 +12,7 @@ pub struct Focus {
     pid: u32,
     path: String,
     pub api: &'static str,
+    api_checked_at: Option<Instant>,
     pub recent: String,
     pub history: Vec<String>,
 }
@@ -21,10 +23,15 @@ fn api_bit(module: &str) -> u8 {
         2
     } else if module.eq_ignore_ascii_case("d3d11.dll") {
         4
-    } else if module.eq_ignore_ascii_case("opengl32.dll") {
+    } else if module.eq_ignore_ascii_case("d3d10.dll")
+        || module.eq_ignore_ascii_case("d3d10core.dll")
+        || module.eq_ignore_ascii_case("d3d10_1.dll")
+    {
         8
-    } else if module.eq_ignore_ascii_case("d3d9.dll") {
+    } else if module.eq_ignore_ascii_case("opengl32.dll") {
         16
+    } else if module.eq_ignore_ascii_case("d3d9.dll") {
+        32
     } else {
         0
     }
@@ -37,8 +44,10 @@ fn api_from_mask(mask: u8) -> &'static str {
     } else if mask & 4 != 0 {
         "DX11"
     } else if mask & 8 != 0 {
-        "OpenGL"
+        "DX10"
     } else if mask & 16 != 0 {
+        "OpenGL"
+    } else if mask & 32 != 0 {
         "DX9"
     } else {
         ""
@@ -181,22 +190,31 @@ impl Focus {
         if pid == 0 || hwnd.is_null() {
             self.pid = 0;
             self.api = "";
+            self.api_checked_at = None;
             return false;
         }
         if self.pid != pid {
             self.path = path(pid);
             self.pid = pid;
-            self.api = if shell(&self.path) {
-                ""
+            if shell(&self.path) {
+                self.api = "";
+                self.api_checked_at = None;
             } else {
-                graphics_api(pid)
-            };
-            if !shell(&self.path) {
+                self.api = graphics_api(pid);
+                self.api_checked_at = Some(Instant::now());
                 self.recent.clone_from(&self.path);
                 self.history.retain(|old| old != &self.path);
                 self.history.insert(0, self.path.clone());
                 self.history.truncate(8);
             }
+        } else if self.api.is_empty()
+            && !shell(&self.path)
+            && self
+                .api_checked_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            self.api = graphics_api(pid);
+            self.api_checked_at = Some(Instant::now());
         }
         if shell(&self.path) {
             return false;
@@ -259,7 +277,11 @@ fn detects_graphics_api_priority() {
     assert_eq!(detect_api(["kernel32.dll"]), "");
     assert_eq!(detect_api(["d3d9.dll"]), "DX9");
     assert_eq!(detect_api(["opengl32.dll", "d3d9.dll"]), "OpenGL");
-    assert_eq!(detect_api(["d3d11.dll", "opengl32.dll"]), "DX11");
+    assert_eq!(detect_api(["d3d10core.dll", "opengl32.dll"]), "DX10");
+    assert_eq!(
+        detect_api(["d3d11.dll", "d3d10.dll", "opengl32.dll"]),
+        "DX11"
+    );
     assert_eq!(detect_api(["vulkan-1.dll", "d3d11.dll"]), "Vulkan");
     assert_eq!(
         detect_api(["D3D12Core.DLL", "d3d11.dll", "vulkan-1.dll"]),
