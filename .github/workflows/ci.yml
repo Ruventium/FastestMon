@@ -14,6 +14,15 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Locate Windows SDK resource compiler
+        shell: pwsh
+        run: |
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
+          $rc = Get-ChildItem "$sdk/10.*/x64/rc.exe" -File |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (!$rc) { throw 'Windows SDK x64 resource compiler missing' }
+          "RC=$($rc.FullName)" >> $env:GITHUB_ENV
       - name: Verify pinned CPU sensor modules
         shell: pwsh
         run: |
