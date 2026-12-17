@@ -110,7 +110,7 @@ fn report() -> Result<Report, ()> {
             "probe_failed" | "probe_start_failed" => "тест DirectX не завершён",
             "short_sample" | "partial_capture" => "кадры получены только на части теста",
             "fps_mismatch" => "расхождение FPS больше 15 %",
-            "delivery_gap" => "перерыв в получении кадров больше 500 мс",
+            "delivery_gap" => "перерыв в получении кадров от 500 мс",
             "switch_incomplete" => "не удалось подтвердить переключение источников",
             "timeout" => "истекло время проверки",
             _ => "ошибка модуля диагностики",
@@ -192,7 +192,7 @@ fn report() -> Result<Report, ()> {
             "pawnio_missing" => "драйвер PawnIO не установлен",
             "cpu_unsupported" => "CPU не поддерживается",
             "no_provider" => "компоненты PresentMon не найдены",
-            "transition_gap" => "пауза переключения > 500 мс",
+            "transition_gap" => "пауза переключения ≥ 500 мс",
             "no_gpu_load" => "нет показаний загрузки GPU",
             "no_gpu_telemetry" => "нет расширенной телеметрии GPU",
             "sensor_out_of_range" => "показания вне допустимого диапазона",
@@ -206,13 +206,18 @@ fn report() -> Result<Report, ()> {
             "high_cpu" => "высокая нагрузка CPU (> 5 %)",
             "high_ram" => "высокое потребление RAM (> 128 МиБ)",
             "slow_sampler" => "медленный опрос датчиков (> 1500 мс)",
+            "partial" => "не все датчики доступны",
+            "partial_load" => "неполные показания под нагрузкой",
+            "load_test_failed" => "тест нагрузки завершился с ошибкой",
+            "insufficient_batches" => "недостаточно пакетов для проверки переключения",
+            "missing_overhead" => "нет данных о расходе ресурсов",
             "load_test_skipped" => "тест нагрузки не выполнен",
             "low_load_response" => "слабый отклик датчиков под нагрузкой",
             "probe_failed" | "probe_start_failed" => "тест DirectX не завершён",
             "no_frames" => "кадры не получены",
             "short_sample" | "partial_capture" => "получена только часть интервала",
             "fps_mismatch" => "расхождение FPS > 15 %",
-            "delivery_gap" => "пауза доставки > 500 мс",
+            "delivery_gap" => "пауза доставки ≥ 500 мс",
             other => other,
         }
     }
@@ -282,6 +287,7 @@ fn report() -> Result<Report, ()> {
     let overall_text = match checks["overall"].as_str() {
         Some("pass") => "пройдена",
         Some("warn") => "есть предупреждения",
+        Some("partial") => "часть проверок пропущена",
         Some("fail") => "есть ошибки",
         _ => "не выполнена",
     };
@@ -346,7 +352,7 @@ pub fn dispatch(standalone: bool) -> bool {
                 .nth(2)
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(4);
-            if probe::load(secs).is_err() {
+            if probe::load(secs, std::env::args().nth(3).as_deref()).is_err() {
                 std::process::exit(1)
             }
         }

@@ -18,7 +18,7 @@ pub fn wide(s: &str) -> Vec<u16> {
 pub struct Row {
     pub pid: u32,
     pub name: String,
-    pub bytes: u64,
+    pub bytes: Option<u64>,
     pub extra: Option<u64>,
 }
 #[derive(Debug, Default, Clone)]
@@ -51,19 +51,13 @@ pub struct Snapshot {
 // Retain implausible per-process values for inspection without letting
 // them displace credible allocations in a short list.
 fn rank_rows(rows: &mut [Row], used: Option<u64>) {
-    rows.sort_by_key(|r| {
-        (
-            used.is_some_and(|limit| r.bytes > limit),
-            std::cmp::Reverse(r.bytes),
-            r.pid,
-        )
-    });
+    rows.sort_by_key(|r| (r.exceeds(used), std::cmp::Reverse(r.bytes), r.pid));
 }
 #[test]
 fn unverified_gpu_readings_rank_last() {
     let mut rows = [(1, 500), (2, 20), (3, 80)].map(|(pid, bytes)| Row {
         pid,
-        bytes,
+        bytes: Some(bytes),
         name: String::new(),
         extra: None,
     });
@@ -88,6 +82,9 @@ pub fn top(rows: &[Row], pid: u32, n: usize) -> Vec<&Row> {
     ranked(rows, pid, n, false)
 }
 impl Row {
+    pub fn exceeds(&self, used: Option<u64>) -> bool {
+        self.bytes.zip(used).is_some_and(|(n, limit)| n > limit)
+    }
     pub fn compositor(&self) -> bool {
         self.name.eq_ignore_ascii_case("dwm.exe")
             || self.name.eq_ignore_ascii_case("dwm")
@@ -472,8 +469,16 @@ impl Sampler {
             if GlobalMemoryStatusEx(&mut mem) != 0 {
                 s.total = mem.ullTotalPhys;
                 s.used = s.total.saturating_sub(mem.ullAvailPhys);
-                s.commit_total = mem.ullTotalPageFile;
-                s.commit_used = s.commit_total.saturating_sub(mem.ullAvailPageFile);
+            }
+            // MEMORYSTATUSEX can be limited by the caller's job. Query the
+            // system-wide commit charge and limit from the same measurement.
+            use windows_sys::Win32::System::ProcessStatus::{
+                K32GetPerformanceInfo, PERFORMANCE_INFORMATION,
+            };
+            let mut info = PERFORMANCE_INFORMATION::default();
+            if K32GetPerformanceInfo(&mut info, size_of_val(&info) as u32) != 0 {
+                s.commit_total = info.CommitLimit.saturating_mul(info.PageSize) as u64;
+                s.commit_used = info.CommitTotal.saturating_mul(info.PageSize) as u64;
             }
             if PdhCollectQueryData(self.q.handle) != 0 {
                 return Err("PDH sample failed".into());
@@ -551,13 +556,13 @@ impl Sampler {
             ));
         }
         let procs = (want_gpu_rows || want_ram_rows).then(names);
-        let row = |pid: u32, v: f64, extra: Option<f64>| Row {
+        let row = |pid: u32, v: Option<f64>, extra: Option<f64>| Row {
             pid,
             name: procs
                 .as_ref()
                 .and_then(|map| map.get(&pid).cloned())
                 .unwrap_or_else(|| format!("PID {pid}")),
-            bytes: v as u64,
+            bytes: v.map(|x| x as u64),
             extra: extra.map(|x| x as u64),
         };
         if want_ram_rows {
@@ -575,7 +580,8 @@ impl Sampler {
                         && v > 0.
                         && k != "_total"
                     {
-                        s.ram_rows.push(row(id as u32, v, commit.get(&k).copied()));
+                        s.ram_rows
+                            .push(row(id as u32, Some(v), commit.get(&k).copied()));
                     }
                 }
             }
@@ -623,9 +629,9 @@ impl Sampler {
                             && let Ok(pid) = id.parse::<u32>()
                             && pid > 0
                         {
-                            let v = dedicated.get(k).copied().unwrap_or(0.);
+                            let v = dedicated.get(k).copied();
                             let other = shared.get(k).copied();
-                            if v > 0. || other.unwrap_or_default() > 0. {
+                            if v.is_some_and(|n| n > 0.) || other.is_some_and(|n| n > 0.) {
                                 s.gpu_rows.push(row(pid, v, other));
                             }
                         }
@@ -644,7 +650,7 @@ fn active_process_is_pinned_once() {
         .map(|pid| Row {
             pid,
             name: String::new(),
-            bytes: 10 - pid as u64,
+            bytes: Some(10 - pid as u64),
             extra: None,
         })
         .collect();
@@ -706,4 +712,19 @@ fn adapter_choice_respects_preference_and_shared_usage() {
         Some("a_phys_0")
     );
     assert_eq!(choose(&devices, &d, &s, "Missing"), None);
+}
+
+#[test]
+fn missing_dedicated_reading_does_not_mean_zero() {
+    let mut rows = [None, Some(0), Some(25), Some(200)].map(|bytes| Row {
+        bytes,
+        extra: Some(8),
+        ..Default::default()
+    });
+    rank_rows(&mut rows, Some(100));
+    assert_eq!(
+        rows.each_ref().map(|r| r.bytes),
+        [Some(25), Some(0), None, Some(200)]
+    );
+    assert!(!rows[2].exceeds(Some(0)));
 }

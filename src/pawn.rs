@@ -65,7 +65,7 @@ pub struct Reading {
     pub celsius: Option<f64>,
     pub watts: Option<f64>,
     pub amd: bool,
-    pub throttling: bool,
+    pub throttling: Option<bool>,
     pub error: Option<u32>,
 }
 #[derive(Default)]
@@ -246,7 +246,7 @@ impl Session {
                     intel_throttling(status),
                 )
             }
-            Cpu::Amd => (self.amd_temp(), false),
+            Cpu::Amd => (self.amd_temp(), None),
         };
         let energy = self.msr(match self.cpu {
             Cpu::Intel => 0x611,
@@ -275,8 +275,10 @@ impl Session {
         }
     }
 }
-fn intel_throttling(status: Option<u32>) -> bool {
-    status.is_some_and(|st| st != 0 && st != u32::MAX && (st & 1) != 0)
+fn intel_throttling(status: Option<u32>) -> Option<bool> {
+    status
+        .filter(|&st| st != 0 && st != u32::MAX)
+        .map(|st| st & 1 != 0)
 }
 fn intel_package(tj: u32, status: u32) -> Option<f64> {
     if status == u32::MAX || status == 0 {
@@ -304,11 +306,11 @@ fn power(before: u32, after: u32, joules: f64, dt: f64) -> Option<f64> {
 }
 #[test]
 fn intel_throttling_bit_and_invalid_guards() {
-    assert!(!intel_throttling(None));
-    assert!(!intel_throttling(Some(0)));
-    assert!(!intel_throttling(Some(u32::MAX)));
-    assert!(!intel_throttling(Some(64 << 16)));
-    assert!(intel_throttling(Some((64 << 16) | 1)));
+    for invalid in [None, Some(0), Some(u32::MAX)] {
+        assert_eq!(intel_throttling(invalid), None);
+    }
+    assert_eq!(intel_throttling(Some(64 << 16)), Some(false));
+    assert_eq!(intel_throttling(Some((64 << 16) | 1)), Some(true));
 }
 #[test]
 fn temperature_decoding() {

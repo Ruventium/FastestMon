@@ -940,7 +940,7 @@ impl Canvas {
                 }
                 let mut warning = false;
                 for r in ranked(rows, pid, if limit == 0 { p.rows } else { limit }, i == 5) {
-                    let invalid = i == 5 && s.video.is_some_and(|used| r.bytes > used);
+                    let invalid = i == 5 && r.exceeds(s.video);
                     warning |= invalid;
                     let active_row = pid != 0 && r.pid == pid;
                     if active_row {
@@ -963,7 +963,7 @@ impl Canvas {
                         &if invalid {
                             "— *".into()
                         } else {
-                            size(r.bytes)
+                            r.bytes.map_or_else(|| "—".to_owned(), size)
                         },
                         INK,
                         3,
@@ -977,10 +977,12 @@ impl Canvas {
                         }
                         let capacity = if i == 5 { s.capacity } else { Some(s.total) };
                         if percent
-                            && let Some(total) =
-                                capacity.filter(|&t| !invalid && t > 0 && r.bytes <= t)
+                            && let Some((bytes, total)) = r
+                                .bytes
+                                .zip(capacity)
+                                .filter(|&(bytes, t)| !invalid && t > 0 && bytes <= t)
                         {
-                            let ratio = r.bytes as f64 / total as f64;
+                            let ratio = bytes as f64 / total as f64;
                             self.text(
                                 w - 106,
                                 y + 18,
@@ -992,7 +994,7 @@ impl Canvas {
                             let start = if full { 144 } else { 12 };
                             let bar = w - 112 - start;
                             self.rect(start, y + 27, bar, 3, BOX);
-                            if r.bytes > 0 {
+                            if bytes > 0 {
                                 self.rect(
                                     start,
                                     y + 27,
@@ -1016,12 +1018,19 @@ impl Canvas {
                             "DWM · вкл. общие"
                         };
                         self.text(12, y, right - 106, label, DIM, 0);
-                        let invalid = s.video.is_some_and(|used| r.bytes > used);
+                        let invalid = r.exceeds(s.video);
                         warning |= invalid;
                         if invalid {
                             self.text(right - 94, y, 94, "— *", WAIT_COLOR, 3);
                         } else {
-                            self.text(right - 94, y, 94, &size(r.bytes), DIM, 3);
+                            self.text(
+                                right - 94,
+                                y,
+                                94,
+                                &r.bytes.map_or_else(|| "—".to_owned(), size),
+                                DIM,
+                                3,
+                            );
                         }
                         if column {
                             self.text(right, y, 96, &r.extra.map_or("—".into(), size), DIM, 3);
@@ -1222,13 +1231,13 @@ impl Canvas {
                         && p.extra.cpu_sensors.unwrap_or(c.current != 1)
                         && (s.package.celsius.is_some()
                             || s.package.watts.is_some()
-                            || s.package.throttling)
+                            || s.package.throttling == Some(true))
                     {
                         let name = if s.package.amd { "Tctl   " } else { "" };
                         let temp = s.package.celsius.map_or("—".into(), |t| format!("{t:.0}"));
                         let watts = s.package.watts.map_or("—".into(), |w| format!("{w:.1}"));
                         let hot_cpu = is_hot(s.package.celsius);
-                        let tag = match (s.package.throttling, hot_cpu) {
+                        let tag = match (s.package.throttling == Some(true), hot_cpu) {
                             (true, true) => "  ·  THROT !",
                             (true, false) => "  ·  THROT",
                             (false, true) => "  !",
@@ -1236,7 +1245,7 @@ impl Canvas {
                         };
                         let col = if hot_cpu {
                             WARN_COLOR
-                        } else if s.package.throttling {
+                        } else if s.package.throttling == Some(true) {
                             0xffaf89
                         } else {
                             DIM
@@ -1837,7 +1846,7 @@ fn example_data() -> Snapshot {
         let r = Row {
             name: name.to_string(),
             pid: i as u32 + 1,
-            bytes: (1200 >> i) << 20,
+            bytes: Some((1200 >> i) << 20),
             extra: Some(108 << 20),
         };
         data.ram_rows.push(r.clone());
