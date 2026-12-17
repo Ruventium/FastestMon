@@ -14,6 +14,14 @@
 
 ## Измерения по версиям
 
+### FastestMon 1.0.0
+
+17 декабря 2026 года на Windows 11 x64 (`Intel Arc B580`) выполнены живые проверки в запущенной игре **Megabonk** на сборке `main` (`0801c5c`):
+
+- **Живой тест переключения (`Test-Game.ps1 -ProcessName Megabonk -Cycles 2 -Backup Auto`, 30 с с повышением прав):** `result=OK`, `6 242` интервала, средний FPS `212,61` (`4,703 мс`), `renders=456`, `samples=29`. Оба цикла `DXGI ETW -> PresentMon Console -> DXGI ETW` пройдены: цикл 1 `1 385 / 1 385` в пределах `50 мкс` (`205,709 == 205,709 FPS`, `p95_frame_error=2,90 мкс`), цикл 2 `1 481 / 1 481` в пределах `50 мкс` (`220,466 == 220,466 FPS`, `p95_frame_error=2,90 мкс`), `switch_counts=[595, 1368, 1141, 756, 1462, 884]`, `batches=[26, 74, 45, 28, 70, 46]`, `empty_graph=0`, `rejected_overlap=0`, `gaps_500ms=0`, `max_gap_ms=341`, время переключений `340 / 341 мс` (`ETW -> PresentMon`) и `98 / 99 мс` (`PresentMon -> ETW`), `pawnio=ok` (`39–55 °C`, `76,6–88,6 Вт`).
+- **Сравнительный прогон Console + SDK (`Test-Game.ps1 -ProcessName Megabonk -Cycles 2 -Backup Both`, 60 с с повышением прав):** все `4/4` циклов прошли по точности (`1 321/1 321` `193,277 FPS`, `1 321/1 321` `194,136 FPS`, `1 464/1 464` `214,407 FPS`, `1 561/1 561` `229,364 FPS`, ошибка `p95` `0,30–3,00 мкс`, `empty_graph=0`, `switch_counts >= 556`, переключения `59–344 мс`). На `PresentMon Console` задержек `>= 500 мс` не было; в принудительных фазах `PresentMon SDK` зафиксированы 3 системные буферизации службы `PresentMon Service` (`997 / 1 016 / 1 100 мс`, `sdk_max_gap_ms=965` при `sdk_max_call_us=247` и `0` потерянных кадров).
+- **Ресурсы в фоне при запущенной Megabonk (10 с, изолированная копия с `portable.flag`):** `0%` CPU, `19 МиБ` рабочий набор (`2,72 МиБ` private), `10` потоков, `243` дескриптора, `15` GDI-объектов и `5` User-объектов.
+
 ### FastestMon 0.17.0
 
 17 декабря 2026 года на Windows 11 x64 (`Intel Arc B580`) выполнены модульные, интерфейсные и UAC-проверки сборки `FastestMon.exe` (`SHA-256: EC53EB38743556EEDE52A91CFD04E5667F6F5E863ED14B4D24A14660E0040D11`) и `FastestMon-Diagnostics.exe` (`SHA-256: 2660D8521E1A90A96109B87F99A643758D5E70A44382DD0B8708EDC59322D32A`):

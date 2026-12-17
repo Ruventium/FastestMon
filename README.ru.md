@@ -2,20 +2,20 @@
 
 # FastestMon
 
-[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?include_prereleases&label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v0.18.0) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
+[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.0.0) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
 
-Лёгкий игровой оверлей производительности для Windows x64 на Rust без инжекта DLL в процесс игры. Показывает FPS, время кадра, графический API (`DX12` / `Vulkan` / `DX11` / `OpenGL` / `DX9`), скользящие 1% и 0,1% Low, живой график кадра, датчики CPU и GPU (включая индикаторы `THROT` / `THM` / `PWR`), расход RAM и VRAM по процессам (с отделением `DWM` / `CSRSS`), три профиля макетов, перетаскиваемые настройки, встроенный анализатор CSV-замеров с графиками и сравнением `A vs B`, привязку к приложениям, русский/английский интерфейс и 4 темы.
+Лёгкий игровой оверлей производительности для Windows x64 на Rust без инжекта DLL в процесс игры. Показывает FPS, время кадра, графический API (`DX12` / `Vulkan` / `DX11` / `DX10` / `OpenGL` / `DX9`), скользящие 1% и 0,1% Low, живой график кадра, датчики CPU и GPU (включая индикаторы `THROT` / `THM` / `PWR`), расход RAM и VRAM по процессам (с отделением `DWM` / `CSRSS`), драйверный ограничитель FPS (`NVIDIA DRS`), три профиля макетов, перетаскиваемые настройки, встроенный анализатор CSV-замеров с графиками и сравнением `A vs B`, привязку к приложениям, русский/английский интерфейс и 4 темы.
 
 Встроенная диагностика (`FastestMon-Diagnostics.exe`) автоматически выполняет 12-секундный тест DirectX 11 и 4-секундную фазу нагрузки GPU+CPU (`--load`), проверяя переключение `ETW → PresentMon → ETW`, вместимость оверлея на всех мониторах с DPI, согласованность `RAM / VRAM / WDDM`, `PawnIO` и датчики GPU (`IGCL`, `NVML`, `WDDM / D3DKMT`). Работа подтверждена на Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700`, `Ryzen 5 7500F`) и NVIDIA (`RTX 3060`). [Замеры по версиям](RESULTS.md).
 
-## Скачать [0.18.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.18.0)
+## Скачать [1.0.0](https://github.com/Ruventium/FastestMon/releases/tag/v1.0.0)
 
 | Задача | Файл |
 |---|---|
-| Установить для текущего пользователя | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v0.18.0/FastestMon-0.18.0-windows-x64-setup.exe) |
-| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v0.18.0/FastestMon-0.18.0-windows-x64-portable.zip) |
-| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v0.18.0/FastestMon-Diagnostics.exe) |
-| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v0.18.0/SHA256SUMS.txt) |
+| Установить для текущего пользователя | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v1.0.0/FastestMon-1.0.0-windows-x64-setup.exe) |
+| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.0.0/FastestMon-1.0.0-windows-x64-portable.zip) |
+| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v1.0.0/FastestMon-Diagnostics.exe) |
+| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.0.0/SHA256SUMS.txt) |
 
 > Сборка без цифровой подписи. Рекомендуется оконный или безрамочный режим. Эксклюзивный полный экран может скрывать оверлей.
 

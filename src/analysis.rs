@@ -43,6 +43,28 @@ pub struct Event {
     pub cause_ru: &'static str,
 }
 
+impl Event {
+    pub fn short_label(&self) -> (&'static str, &'static str) {
+        match self.kind {
+            EventKind::Throttle => ("CPU throttle", "Троттлинг CPU"),
+            EventKind::SourceSwitch => ("Source handoff", "Смена захвата"),
+            EventKind::Stutter => {
+                if self.cause_en.starts_with("GPU-bound") {
+                    ("GPU-bound", "Упор в GPU")
+                } else if self.cause_en.starts_with("CPU bottleneck") {
+                    ("CPU bottleneck", "Упор в CPU")
+                } else if self.cause_en.starts_with("GPU temp") {
+                    ("GPU >= 88 °C", "GPU >= 88 °C")
+                } else if self.cause_en.starts_with("CPU temp") {
+                    ("CPU >= 90 °C", "CPU >= 90 °C")
+                } else {
+                    ("Frame spike", "Фриз кадра")
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionData {
     pub name: String,
@@ -53,6 +75,15 @@ pub struct SessionData {
     pub low_01: Option<f64>,
     pub mean_ms: f64,
     pub max_ms: f64,
+    pub stability_pct: f64,
+    pub gpu_c_avg: Option<f64>,
+    pub gpu_c_peak: Option<f64>,
+    pub cpu_c_avg: Option<f64>,
+    pub cpu_c_peak: Option<f64>,
+    pub gpu_load_avg: Option<f64>,
+    pub cpu_load_avg: Option<f64>,
+    pub vram_peak_mb: Option<u64>,
+    pub ram_peak_mb: Option<u64>,
     pub stutters: usize,
     pub skipped_rows: usize,
     pub source_changes: usize,
@@ -63,50 +94,29 @@ pub struct SessionData {
 
 pub fn diagnose_bin(b: &Bin) -> (&'static str, &'static str) {
     if b.throttling {
-        (
-            "CPU thermal throttling (frequency cap)",
-            "Тепловой троттлинг CPU (сброс частот)",
-        )
+        ("CPU thermal throttling", "Тепловой троттлинг CPU")
     } else if b.source_change {
-        (
-            "Capture source handoff (ETW / PresentMon)",
-            "Смена источника захвата (ETW / PresentMon)",
-        )
+        ("Capture source handoff", "Смена источника захвата")
     } else if b.gpu_c.is_some_and(|c| c >= 88.0) {
-        (
-            "High GPU temperature (>= 88 °C)",
-            "Высокая температура GPU (>= 88 °C)",
-        )
+        ("GPU temp >= 88 °C", "Нагрев GPU >= 88 °C")
     } else if b.cpu_c.is_some_and(|c| c >= 90.0) {
-        (
-            "High CPU temperature (>= 90 °C)",
-            "Высокая температура CPU (>= 90 °C)",
-        )
+        ("CPU temp >= 90 °C", "Нагрев CPU >= 90 °C")
     } else if b.gpu_load.is_some_and(|g| g >= 95.0) {
-        (
-            "GPU-bound load (>= 95% GPU busy)",
-            "Упор в видеокарту (GPU >= 95%)",
-        )
+        ("GPU-bound (>= 95%)", "Упор в GPU (>= 95%)")
     } else if b.cpu_load.is_some_and(|c| c >= 85.0)
         || (b.stutter
             && b.gpu_load.is_some_and(|g| g < 80.0)
             && b.cpu_load.is_some_and(|c| c >= 40.0))
     {
-        (
-            "CPU bottleneck / thread saturation",
-            "Упор в процессор / потоки CPU",
-        )
+        ("CPU bottleneck", "Упор в CPU")
     } else if b.stutter {
-        (
-            "Frame spike (shaders, I/O or engine)",
-            "Фриз кадра (шейдеры, подгрузка или движок)",
-        )
+        ("Frame spike", "Фриз кадра")
     } else if b.gpu_load.is_some() || b.cpu_load.is_some() {
         ("Smooth frame pacing", "Ровное время кадра")
     } else {
         (
-            "Frame timing only (legacy CSV without telemetry)",
-            "Только кадры (в CSV нет столбцов телеметрии)",
+            "Timing only (no telemetry)",
+            "Только кадры (без телеметрии)",
         )
     }
 }
@@ -307,6 +317,17 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
     let avg_fps = 1000.0 / mean_ms;
     let stutter_limit = (mean_ms * 2.0).max(25.0);
     let stutters = times.iter().filter(|&&v| v >= stutter_limit).count();
+    let steady_limit = (mean_ms / 0.9).max(mean_ms + 1.5);
+    let steady = times.iter().filter(|&&v| v <= steady_limit).count();
+    let stability_pct = 100.0 * steady as f64 / count as f64;
+    let gpu_c_avg = avg_opt(rows.iter().filter_map(|r| r.gpu_c));
+    let gpu_c_peak = rows.iter().filter_map(|r| r.gpu_c).reduce(f64::max);
+    let cpu_c_avg = avg_opt(rows.iter().filter_map(|r| r.cpu_c));
+    let cpu_c_peak = rows.iter().filter_map(|r| r.cpu_c).reduce(f64::max);
+    let gpu_load_avg = avg_opt(rows.iter().filter_map(|r| r.gpu_load));
+    let cpu_load_avg = avg_opt(rows.iter().filter_map(|r| r.cpu_load));
+    let vram_peak_mb = rows.iter().filter_map(|r| r.vram_mb).max();
+    let ram_peak_mb = rows.iter().filter_map(|r| r.ram_mb).max();
 
     let n_low_1 = count.div_ceil(100);
     let k_1 = count - n_low_1;
@@ -413,6 +434,15 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
         low_01,
         mean_ms,
         max_ms,
+        stability_pct,
+        gpu_c_avg,
+        gpu_c_peak,
+        cpu_c_avg,
+        cpu_c_peak,
+        gpu_load_avg,
+        cpu_load_avg,
+        vram_peak_mb,
+        ram_peak_mb,
         stutters,
         skipped_rows,
         source_changes,
@@ -458,19 +488,6 @@ impl AnalyzerState {
         }
     }
 
-    pub fn toggle_compare_index(&mut self, index: usize) {
-        if index >= self.files.len() || index == self.selected {
-            return;
-        }
-        self.compare = if self.compare == Some(index) {
-            None
-        } else {
-            Some(index)
-        };
-        self.other = self.compare.and_then(|i| load_session(&self.files[i]).ok());
-        self.revision = self.revision.wrapping_add(1);
-    }
-
     pub fn toggle_compare(&mut self) {
         if self.files.len() < 2 || self.compare.is_some() {
             self.compare = None;
@@ -492,13 +509,13 @@ impl AnalyzerState {
         }
     }
 
-    pub fn window_start(&self, rows: usize) -> usize {
-        if rows == 0 || self.files.len() <= rows {
-            return 0;
+    pub fn step_session(&mut self, delta: isize) {
+        if self.files.len() <= 1 {
+            return;
         }
-        self.selected
-            .saturating_sub(rows - 1)
-            .min(self.files.len() - rows)
+        let len = self.files.len() as isize;
+        let next = (self.selected as isize + delta).rem_euclid(len) as usize;
+        self.select(next);
     }
 
     fn reload(&mut self) {
@@ -547,7 +564,7 @@ mod tests {
         assert!(d_legacy.bins[59].stutter);
         assert_eq!(
             diagnose_bin(&d_legacy.bins[0]).0,
-            "Frame timing only (legacy CSV without telemetry)"
+            "Timing only (no telemetry)"
         );
 
         let rich = bench.join("frames-2000-20.csv");
@@ -581,6 +598,11 @@ mod tests {
         assert_eq!(st.files.len(), 2);
         let s_rich = st.session.as_ref().unwrap();
         assert_eq!(s_rich.count, 200);
+        assert!(s_rich.stability_pct > 90.0 && s_rich.stability_pct <= 100.0);
+        assert_eq!(s_rich.vram_peak_mb, Some(3072));
+        assert_eq!(s_rich.ram_peak_mb, Some(8192));
+        assert!(s_rich.cpu_c_peak.unwrap() >= 85.0);
+        assert!(s_rich.gpu_c_peak.unwrap() >= 66.0);
         assert_eq!(s_rich.source_changes, 1);
         assert_eq!(s_rich.throttle_frames, 1);
         assert!(!s_rich.events.is_empty());
