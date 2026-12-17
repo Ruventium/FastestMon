@@ -66,6 +66,8 @@ try{
     }
     if(!$data.hardware.pawnio){throw 'No PawnIO status'}
     if($data.hardware.pawnio -eq 'access_denied' -and ($null -ne $data.hardware.cpu_c -or $null -ne $data.hardware.cpu_w)){throw 'Access failure must not yield fake readings'}
+    if (-not $data.hardware.backends.igcl -or -not $data.hardware.backends.nvml) { throw 'Missing GPU backend status' }
+    if ($data.hardware.sample_count -lt 1) { throw 'Missing sampler telemetry count' }
     if ($data.checks.overall -notin @('pass','warn','fail')) { throw "Unexpected checks overall: $($data.checks.overall)" }
     if (-not $data.system.displays -or $data.system.displays.Count -lt 1) { throw 'Missing display topology' }
     foreach ($disp in $data.system.displays) {

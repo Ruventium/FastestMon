@@ -208,6 +208,18 @@ pub struct Drivers {
     intel: Option<Option<crate::intel::Intel>>,
     nvidia: Option<Option<crate::nvidia::Nvml>>,
 }
+fn driver_state<T>(slot: &Option<Option<T>>) -> &'static str {
+    match slot {
+        None => "not_probed",
+        Some(None) => "unavailable",
+        Some(Some(_)) => "loaded",
+    }
+}
+impl Drivers {
+    pub fn backend_status(&self) -> (&'static str, &'static str) {
+        (driver_state(&self.intel), driver_state(&self.nvidia))
+    }
+}
 impl Snapshot {
     pub fn read_sensors(&mut self, drivers: &mut Drivers, driver: u8) {
         let Some(adapter) = self.adapter_key.as_deref() else {

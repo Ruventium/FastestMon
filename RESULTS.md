@@ -14,6 +14,15 @@
 
 ## Измерения по версиям
 
+### FastestMon 0.15.0
+
+17 декабря 2026 года на Windows 11 x64 (`Intel Arc B580`) выполнены модульные, диагностические и UAC-проверки сборки `FastestMon.exe` (`SHA-256: 93FDA54A8495BD8AB4395194BFFE6A89687A682755168C3432ACA4AFF626B902`) и `FastestMon-Diagnostics.exe` (`SHA-256: 05B5175B5C1523DCB9B2C38A6AD92B7EDAE5A58FA0076E363D03F23776551F25`):
+
+- **Тесты и линтер:** `cargo fmt --all -- --check`, `cargo test --locked --features bundle-presentmon` (70 тестов основного EXE и 40 тестов диагностики = 110 тестов пройдены) и `cargo clippy --locked --features bundle-presentmon --all-targets -- -D warnings`.
+- **DirectX 11 с повышением прав (`Test-Dxgi.ps1 -Elevated -VerifySwitch`, 15 с):** контрольный FPS `116,57` (`2 099` кадров), монитор `116,66 FPS` (`8,572 мс`, `1 717` интервалов). Переключение `ETW -> PresentMon -> ETW` пройдено (`switch_counts=[333, 786, 596]`, `batches=[23, 75, 45]`, `empty_graph=0`, `max_gap_ms=329`, `within_50us=788/788`, ошибка `p95=3,20 мкс`, `result=OK`).
+- **Датчики CPU через PawnIO (`Test-Cpu.ps1`, 19 замеров):** `pawnio=ok` (со 2-го такта); без нагрузки `34–42 °C` (`49,3–61,0 Вт`, `3,2–11,5%`), под 4-поточной нагрузкой `42–51 °C` (`63,1–78,1 Вт`, `14,5–21,5%`), после нагрузки `38–42 °C` (`47,2–60,3 Вт`, `2,4–11,6%`, `result=OK`).
+- **Автодиагностика (`Test-Diagnostics.ps1 -Standalone`, 12 с, без UAC):** `116,78 FPS` против контрольных `116,75 FPS`; зафиксированы 2 монитора (`3840×2160 @ 150%` и `2880×1800 @ 150%`, `overlay_fit=true`), `remote_session=false`, `portable=true`, `backends={igcl:loaded, nvml:not_probed}`, `sample_count=6`, `sample_ms_max=47`, автоматические вердикты в `checks`, `summary.txt` и UI.
+
 ### FastestMon 0.14.0
 
 17 декабря 2026 года на Windows 11 x64 (`Intel Arc B580`) выполнены модульные и UAC-проверки сборки `FastestMon.exe` (`SHA-256: 42B62A06D0425A31FFC5BA60318D11FA3F7F49DA7D3F55E8FBBE8DC591F839CB`):

@@ -124,10 +124,15 @@ fn system() -> Value {
             drivers.push(json!({"model":registry(&path,"DriverDesc"),"driver":version}));
         }
     }
+    let portable = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("portable.flag").exists()))
+        .unwrap_or(false);
     json!({"windows_build":registry(nt,"CurrentBuildNumber"),"release":registry(nt,"DisplayVersion"),
  "cpu":registry(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0","ProcessorNameString"),
  "logical_processors":unsafe{GetActiveProcessorCount(0xffff)},"display_driver_entries":drivers,
  "monitors":unsafe{GetSystemMetrics(SM_CMONITORS)},"primary_px":unsafe{[GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN)]},
+ "remote_session":unsafe{GetSystemMetrics(SM_REMOTESESSION)!=0},"portable":portable,
  "displays":displays()})
 }
 fn usage(seconds: f64) -> Value {
@@ -164,8 +169,9 @@ fn hardware(sampler: Option<&mut Sampler>, drivers: &mut Drivers) -> Value {
         .filter(|r| r.compositor())
         .map(|r| json!({"dedicated_bytes":r.bytes,"shared_system_bytes":r.extra,"above_adapter_total":s.video.map(|n|r.bytes>n)}))
         .collect();
+    let (igcl, nvml) = drivers.backend_status();
     json!({"wddm_resident_non_aperture_bytes":s.adapter_key.as_deref().and_then(crate::wddm::resident_segments),"desktop_compositors":desktop,"gpu":s.gpu,"vram_bytes":s.capacity,"vram_used_bytes":s.video,"gpu_load":s.gpu_busy,
- "source":s.telemetry,"power_percent":d.power_percent,"node0_mv":d.voltage_mv,"gpu_c":d.core_c,"vram_c":d.memory_c,"gpu_mhz":d.core_mhz,"vram_mhz":d.memory_mhz,"gpu_w":d.gpu_watts,"fans_rpm":d.fans,
+ "source":s.telemetry,"backends":{"igcl":igcl,"nvml":nvml},"power_percent":d.power_percent,"node0_mv":d.voltage_mv,"gpu_c":d.core_c,"vram_c":d.memory_c,"gpu_mhz":d.core_mhz,"vram_mhz":d.memory_mhz,"gpu_w":d.gpu_watts,"fans_rpm":d.fans,
  "ram_configured_mt_s":s.ram_rates,"ram_bytes":s.total,"ram_used_bytes":s.used,"cpu_load":s.cpu,"cpu_c":s.package.celsius,"cpu_w":s.package.watts,"cpu_throttling":s.package.throttling,"pawnio":s.package.status,"pawnio_error":s.package.error,"amd_tctl":s.package.amd,"cpu_mhz":s.clocks,"effective_mhz":s.effective,
  "core_mhz":s.core_mhz,"battery":s.battery,"thread_count_sampled":s.loads.len(),"ram_top_named":crate::metrics::top(&s.ram_rows,0,10).iter().filter(|r|!r.name.is_empty()).count(),"commit_rows":s.ram_rows.iter().filter(|r|r.extra.is_some()).count(),"shared_rows":s.gpu_rows.iter().filter(|r|r.extra.is_some()).count(),"ram_rows":s.ram_rows.len(),"vram_rows":s.gpu_rows.len()})
 }
@@ -411,6 +417,8 @@ pub fn evaluate(report: &Value) -> Value {
         .is_some_and(|b| b > 128 * 1024 * 1024)
     {
         item("warn", "high_ram")
+    } else if hw["sample_ms_max"].as_u64().is_some_and(|ms| ms > 1500) {
+        item("warn", "slow_sampler")
     } else {
         item("pass", "ok")
     };
@@ -461,9 +469,15 @@ pub fn run() -> Value {
         let mut drivers = Drivers::default();
         let mut latest = Value::Null;
         let mut peak_gpu_load: Option<f64> = None;
+        let mut sample_count = 0u32;
+        let mut sample_ms_max = 0u64;
         loop {
+            let t0 = Instant::now();
             let snapshot = hardware(sampler.as_mut(), &mut drivers);
+            let elapsed_ms = t0.elapsed().as_millis() as u64;
             if !snapshot.is_null() {
+                sample_count += 1;
+                sample_ms_max = sample_ms_max.max(elapsed_ms);
                 if let Some(load) = snapshot["gpu_load"].as_f64() {
                     peak_gpu_load = Some(peak_gpu_load.map_or(load, |p| p.max(load)));
                 }
@@ -475,6 +489,8 @@ pub fn run() -> Value {
             ) {
                 if let Some(obj) = latest.as_object_mut() {
                     obj.insert("gpu_load_peak".into(), json!(peak_gpu_load));
+                    obj.insert("sample_count".into(), json!(sample_count));
+                    obj.insert("sample_ms_max".into(), json!(sample_ms_max));
                 }
                 return latest;
             }
@@ -660,5 +676,14 @@ fn evaluate_verdicts_cover_pass_skip_warn_fail() {
     assert_eq!(
         res["displays"],
         json!({"status": "fail", "code": "overlay_clip"})
+    );
+
+    let mut slow = base();
+    slow["hardware"]["sample_ms_max"] = json!(1800);
+    let res = evaluate(&slow);
+    assert_eq!(res["overall"], "warn");
+    assert_eq!(
+        res["overhead"],
+        json!({"status": "warn", "code": "slow_sampler"})
     );
 }

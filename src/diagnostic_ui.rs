@@ -205,6 +205,7 @@ fn report() -> Result<Report, ()> {
             "no_displays" => "мониторы не обнаружены",
             "high_cpu" => "высокая нагрузка CPU (> 5 %)",
             "high_ram" => "высокое потребление RAM (> 128 МиБ)",
+            "slow_sampler" => "медленный опрос датчиков (> 1500 мс)",
             "probe_failed" | "probe_start_failed" => "тест DirectX не завершён",
             "no_frames" => "кадры не получены",
             "short_sample" | "partial_capture" => "получена только часть интервала",
@@ -221,9 +222,18 @@ fn report() -> Result<Report, ()> {
         _ => "[?]",
     };
     summary.push_str(&format!(
-        "\r\nЗапуск — {mode}\r\nМониторы — {monitors_text}\r\nVRAM по PDH — {}\r\nРезидентная память WDDM (сегменты без апертуры) — {}\r\n\r\nАвтопроверка:\r\n",
+        "\r\nЗапуск — {mode}\r\n{}Мониторы — {monitors_text}\r\nVRAM по PDH — {}\r\nРезидентная память WDDM (сегменты без апертуры) — {}\r\n{}\r\nАвтопроверка:\r\n",
+        if data["system"]["remote_session"] == true {
+            "Удалённый рабочий стол — да\r\n"
+        } else {
+            ""
+        },
         gib("vram_used_bytes"),
-        gib("wddm_resident_non_aperture_bytes")
+        gib("wddm_resident_non_aperture_bytes"),
+        hw["sample_ms_max"]
+            .as_u64()
+            .map(|ms| format!("Макс. время опроса датчиков — {ms} мс\r\n"))
+            .unwrap_or_default()
     ));
     for (key, label) in [
         ("fps", "Кадры и FPS"),
