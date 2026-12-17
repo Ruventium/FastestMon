@@ -3,7 +3,6 @@ use std::{
     collections::{HashMap, VecDeque},
     ffi::OsString,
     os::windows::process::CommandExt,
-    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
         Arc,
@@ -346,11 +345,10 @@ struct External {
 }
 
 pub fn presentmon_path() -> Option<OsString> {
-    if let Some(path) = std::env::var_os("FASTESTMON_PRESENTMON") {
-        return PathBuf::from(&path).is_absolute().then_some(path);
+    if let Some(path) = crate::console::development_override() {
+        return Some(path.clone());
     }
-    let dir = PathBuf::from(std::env::var_os("ProgramFiles")?)
-        .join("Intel/PresentMon/PresentMonConsoleApplication");
+    let dir = crate::console::install_root()?.join("PresentMonConsoleApplication");
     if let Some(path) = std::fs::read_dir(dir)
         .ok()
         .into_iter()
@@ -370,7 +368,20 @@ pub fn presentmon_path() -> Option<OsString> {
 }
 
 // Legacy custom providers may have no event clock. Never convert their arrival time into a frame timestamp.
-pub type Interval = (f64, Option<(u64, f64)>);
+#[derive(Debug, PartialEq)]
+pub struct Interval {
+    pub ms: f64,
+    pub clock: Option<(u64, f64)>,
+    pub chain: Option<u64>,
+}
+fn chain_address(field: &str) -> Option<u64> {
+    let s = field.trim();
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).ok()
+    } else {
+        s.parse().ok()
+    }
+}
 fn read_csv(reader: impl std::io::Read, tx: SyncSender<Interval>) {
     let mut csv = csv::ReaderBuilder::new().flexible(true).from_reader(reader);
     let Ok(headers) = csv.headers() else { return };
@@ -384,6 +395,10 @@ fn read_csv(reader: impl std::io::Read, tx: SyncSender<Interval>) {
         .iter()
         .position(|v| v.trim().eq_ignore_ascii_case("QPCTime"))
         .zip(qpc_frequency());
+    let swap = headers
+        .iter()
+        .position(|v| v.trim().eq_ignore_ascii_case("SwapChainAddress"));
+    let mut selector = crate::chains::Selector::default();
     for row in csv.records().filter_map(Result::ok) {
         let stamp = match clock {
             Some((column, frequency)) => {
@@ -398,12 +413,29 @@ fn read_csv(reader: impl std::io::Read, tx: SyncSender<Interval>) {
             }
             None => None,
         };
-        if let Some(value) = row
+        let chain = if let (Some((ticks, freq)), Some(index)) = (stamp, swap) {
+            let Some(chain) = row.get(index).and_then(chain_address) else {
+                continue;
+            };
+            if selector.observe(chain, ticks, freq).is_none() {
+                continue;
+            }
+            Some(chain)
+        } else {
+            None
+        };
+        let Some(ms) = row
             .get(column)
-            .and_then(|v| v.parse::<f64>().ok())
+            .and_then(|v| v.trim().parse::<f64>().ok())
             .filter(|v| valid_ms(*v))
-            && let Err(mpsc::TrySendError::Disconnected(_)) = tx.try_send((value, stamp))
-        {
+        else {
+            continue;
+        };
+        if let Err(mpsc::TrySendError::Disconnected(_)) = tx.try_send(Interval {
+            ms,
+            clock: stamp,
+            chain,
+        }) {
             break;
         }
     }
@@ -554,10 +586,15 @@ pub struct Capture {
     service_ready: bool,
     service_since: Instant,
     backup_label: &'static str,
+    backup_chain: Option<u64>,
     service_attempted: bool,
     console_failed: bool,
     external: Option<External>,
     pub console_start: Option<Instant>,
+    pub console_launches: u32,
+    pub console_exit: Option<i32>,
+    denied_retries: u32,
+    last_sdk: String,
     feed: Option<Receiver<Interval>>,
     last: HashMap<u64, ChainState>,
     kernel: bool,
@@ -590,10 +627,15 @@ impl Capture {
             service_ready: false,
             service_since: Instant::now(),
             backup_label: "PresentMon",
+            backup_chain: None,
             service_attempted: false,
             console_failed: false,
             external: None,
             console_start: None,
+            console_exit: None,
+            console_launches: 0,
+            denied_retries: 0,
+            last_sdk: String::new(),
             feed: None,
             last: HashMap::new(),
             kernel: false,
@@ -643,6 +685,29 @@ impl Capture {
         Some(qpc_now().checked_sub(stamp)? as f64 * 1000. / freq)
     }
 
+    fn release_service(&mut self) -> bool {
+        if let Some(service) = self.service.take() {
+            self.last_sdk = service.diagnostics();
+            self.service_ready = false;
+            return true;
+        }
+        false
+    }
+    fn console_ended(&mut self, now: Instant) {
+        if crate::console::development_override().is_some() {
+            return;
+        }
+        self.console_failed = true;
+        if self.etw.is_some() {
+            self.next_retry = now;
+        } else if self.etw_error == Some(5) && self.last_backup.is_none() {
+            // Both paths can require ETW permissions. Don't unpack and
+            // respawn the same console every few seconds for an entire game.
+            let delay = (3u64 << self.denied_retries.min(4)).min(30);
+            self.denied_retries = self.denied_retries.saturating_add(1);
+            self.next_retry = now + Duration::from_secs(delay);
+        }
+    }
     pub fn diagnostics(&self) -> String {
         let mut events = vec![];
         let mut losses = None;
@@ -678,10 +743,14 @@ impl Capture {
             .service
             .as_ref()
             .map(|s| s.diagnostics())
-            .unwrap_or_default();
+            .unwrap_or_else(|| self.last_sdk.clone());
         format!(
-            "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={} rejected_overlap={} {sdk}",
-            self.etw_error, self.service_ready, self.rejected_overlap
+            "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={} rejected_overlap={} console_launches={} console_exit={:?} {sdk}",
+            self.etw_error,
+            self.service_ready,
+            self.rejected_overlap,
+            self.console_launches,
+            self.console_exit
         )
     }
     fn observe_present(&mut self, event: Present, frequency: f64, now: Instant) {
@@ -787,6 +856,10 @@ impl Capture {
             self.pid = pid;
             self.published_qpc = qpc_now();
             self.rejected_overlap = 0;
+            self.last_sdk.clear();
+            self.console_launches = 0;
+            self.console_exit = None;
+            self.denied_retries = 0;
             self.recovery = Recovery::default();
             self.external = None;
             self.console_start = None;
@@ -898,7 +971,7 @@ impl Capture {
             self.external = None;
             self.console_start = None;
             self.console_failed = false;
-            self.service = None;
+            self.release_service();
             self.service_ready = false;
             self.service_attempted = false;
             self.feed = None;
@@ -912,16 +985,17 @@ impl Capture {
         if let Some(pm) = &self.external {
             pm.flush();
         }
-        if self
+        if let Some(exit) = self
             .external
             .as_mut()
-            .is_some_and(|pm| pm.child.try_wait().ok().flatten().is_some())
+            .and_then(|pm| pm.child.try_wait().ok().flatten())
         {
             // The reader may still be draining the child's last CSV block.
+            self.console_exit = exit.code();
             self.external = None;
         }
         if self.feed.is_none() && now >= self.next_retry && (self.etw.is_none() || age >= WARMUP) {
-            if self.prefer_sdk(std::env::var_os("FASTESTMON_PRESENTMON").is_some()) {
+            if self.prefer_sdk(crate::console::development_override().is_some()) {
                 let (service, rx) = crate::service::Service::start(pid);
                 self.service_since = now;
                 self.service = Some(service);
@@ -934,6 +1008,7 @@ impl Capture {
                 self.service_attempted = false;
                 if let Some((pm, rx)) = External::start(pid) {
                     self.console_start = Some(now);
+                    self.console_launches = self.console_launches.saturating_add(1);
                     self.external = Some(pm);
                     self.feed = Some(rx);
                 } else {
@@ -944,7 +1019,7 @@ impl Capture {
             // Reconnect to the SDK promptly if the console exits.
             self.next_retry = if self.console_failed
                 && self.etw.is_some()
-                && std::env::var_os("FASTESTMON_PRESENTMON").is_none()
+                && crate::console::development_override().is_none()
             {
                 now + Duration::from_millis(200)
             } else {
@@ -958,23 +1033,31 @@ impl Capture {
         }
         if let Some(feed) = &self.feed {
             loop {
-                let (value, stamp) = match feed.try_recv() {
+                let Interval {
+                    ms: value,
+                    clock: stamp,
+                    chain,
+                } = match feed.try_recv() {
                     Ok(value) => value,
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
                         self.feed = None;
-                        if self.service.take().is_some() {
+                        if self.release_service() {
                             self.next_retry = if self.etw.is_some() {
                                 now + Duration::from_secs(5)
                             } else {
                                 now
                             };
                             self.service_ready = false;
-                        } else if self.etw.is_some()
-                            && std::env::var_os("FASTESTMON_PRESENTMON").is_none()
-                        {
-                            self.console_failed = true;
-                            self.next_retry = now;
+                        } else {
+                            if let Some(exit) = self
+                                .external
+                                .as_mut()
+                                .and_then(|pm| pm.child.try_wait().ok().flatten())
+                            {
+                                self.console_exit = exit.code();
+                            }
+                            self.console_ended(now);
                         }
                         self.external = None;
                         break;
@@ -996,6 +1079,7 @@ impl Capture {
                     "PresentMon"
                 };
                 if self.backup_label != label
+                    || self.backup_chain != chain
                     || self
                         .last_backup
                         .is_none_or(|last| now.duration_since(last) >= STALE)
@@ -1005,9 +1089,11 @@ impl Capture {
                 }
                 self.latest_qpc = stamp;
                 self.backup_label = label;
+                self.backup_chain = chain;
                 push(&mut self.backup, value);
                 self.fresh.push(value);
                 self.last_backup = Some(now);
+                self.denied_retries = 0;
             }
         }
         if self
@@ -1028,7 +1114,7 @@ impl Capture {
             && self
                 .console_start
                 .is_some_and(|t| now.duration_since(t) >= STALE)
-            && std::env::var_os("FASTESTMON_PRESENTMON").is_none()
+            && crate::console::development_override().is_none()
         {
             self.external = None;
             self.feed = None;
@@ -1050,7 +1136,7 @@ impl Capture {
                 STALE
             }
         {
-            self.service = None;
+            self.release_service();
             self.feed = None;
             self.service_ready = false;
             self.next_retry = now;
@@ -1058,9 +1144,15 @@ impl Capture {
         if self.service.is_some() {
             return (
                 if self.service_ready {
-                    "PresentMon SDK · ожидание кадров"
+                    crate::locale::tr(
+                        "PresentMon SDK · waiting for frames",
+                        "PresentMon SDK · ожидание кадров",
+                    )
                 } else {
-                    "PresentMon SDK · подключение"
+                    crate::locale::tr(
+                        "PresentMon SDK · connecting",
+                        "PresentMon SDK · подключение",
+                    )
                 }
                 .into(),
                 Vec::new(),
@@ -1070,7 +1162,11 @@ impl Capture {
             && etw.lost > 0
         {
             return (
-                format!("ETW · потери {} · нет кадров", etw.lost),
+                crate::local_format!(
+                    "ETW · {} lost · no frames",
+                    "ETW · потери {} · нет кадров",
+                    etw.lost
+                ),
                 Vec::new(),
             );
         }
@@ -1128,6 +1224,19 @@ mod tests {
         assert_eq!(c.poll(7), ("DXGI ETW".into(), vec![9.0]));
         assert!(c.poll(0).1.is_empty());
         assert!(c.primary.is_empty() && c.backup.is_empty() && c.feed.is_none());
+    }
+    #[test]
+    fn repeated_access_denials_back_off_without_disabling_recovery() {
+        let mut c = Capture::new();
+        c.etw_error = Some(5);
+        let now = Instant::now();
+        for delay in [3, 6, 12, 24, 30, 30] {
+            c.console_ended(now);
+            assert_eq!(c.next_retry, now + Duration::from_secs(delay));
+        }
+        c.pid = 3;
+        c.poll(0);
+        assert_eq!(c.denied_retries, 0);
     }
     #[test]
     fn silent_sdk_releases_console_fallback() {
@@ -1211,7 +1320,12 @@ mod tests {
         c.feed = Some(rx);
         assert_eq!(c.poll(123).1, vec![9.]);
         assert!(c.fresh.is_empty());
-        tx.send((14., None)).unwrap();
+        tx.send(Interval {
+            ms: 14.,
+            clock: None,
+            chain: None,
+        })
+        .unwrap();
         assert_eq!(c.poll(123), ("PresentMon".into(), vec![14.]));
         assert!(c.discontinuity);
         assert_eq!(c.fresh, vec![14.]);
@@ -1251,7 +1365,12 @@ mod tests {
             (105, 5.),
             (111, 6.),
         ] {
-            tx.send((value, Some((stamp, 1000.)))).unwrap();
+            tx.send(Interval {
+                ms: value,
+                clock: Some((stamp, 1000.)),
+                chain: None,
+            })
+            .unwrap();
         }
         c.poll(7);
         assert_eq!(c.fresh, [5., 6.]);
@@ -1270,8 +1389,22 @@ app,7,0
         read_csv(csv.as_bytes(), tx);
         assert_eq!(
             rx.try_iter().collect::<Vec<_>>(),
-            vec![(6.25, Some((9999999999, qpc_frequency().unwrap())))]
+            vec![Interval {
+                ms: 6.25,
+                clock: Some((9999999999, qpc_frequency().unwrap())),
+                chain: None
+            }]
         );
+    }
+
+    #[test]
+    fn console_rejects_other_chains_and_invalid_addresses() {
+        let csv = "Application,SwapChainAddress,QPCTime,msBetweenPresents\napp,0x12,100000,8\napp,0X13,105000,33\napp,18,110000,8\napp,0,120000,1\napp,NA,124000,2\napp,0x12,130000,8\n";
+        let (tx, rx) = mpsc::sync_channel(10);
+        read_csv(csv.as_bytes(), tx);
+        let samples = rx.try_iter().collect::<Vec<_>>();
+        assert_eq!(samples.len(), 3);
+        assert!(samples.iter().all(|s| s.chain == Some(18) && s.ms == 8.));
     }
 
     #[test]
@@ -1284,7 +1417,7 @@ app,7,0
         let (tx, rx) = mpsc::sync_channel(4);
         read_csv(csv.as_bytes(), tx);
         assert_eq!(
-            rx.try_iter().map(|v| v.0).collect::<Vec<_>>(),
+            rx.try_iter().map(|v| v.ms).collect::<Vec<_>>(),
             vec![8.9498, 7.8274]
         );
     }
@@ -1294,7 +1427,14 @@ app,7,0
             let csv = format!("Application,{field}\ngame.exe,8.3\ngame.exe,NaN\ngame.exe,0\n");
             let (tx, rx) = mpsc::sync_channel(10);
             read_csv(csv.as_bytes(), tx);
-            assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![(8.3, None)]);
+            assert_eq!(
+                rx.try_iter().collect::<Vec<_>>(),
+                vec![Interval {
+                    ms: 8.3,
+                    clock: None,
+                    chain: None
+                }]
+            );
         }
     }
 

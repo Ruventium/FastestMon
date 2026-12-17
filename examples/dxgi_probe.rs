@@ -8,7 +8,7 @@ use std::{
 use windows::Win32::{
     Foundation::{HMODULE, HWND},
     Graphics::{
-        Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+        Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN},
         Direct3D11::*,
         Dxgi::{Common::*, *},
     },
@@ -182,7 +182,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[allow(dead_code)]
-pub fn load(seconds: u64) -> Result<(), Box<dyn std::error::Error>> {
+pub fn load(seconds: u64, target: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -207,9 +207,32 @@ pub fn load(seconds: u64) -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let result = (|| unsafe {
         let (mut device, mut context) = (None, None);
+        // The default DXGI adapter can differ from the one selected by
+        // telemetry. Never credit another device for the measured response.
+        let mut selected: Option<IDXGIAdapter> = None;
+        if let Some(target) = target {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+            for n in 0..64 {
+                let Ok(adapter) = factory.EnumAdapters(n) else {
+                    break;
+                };
+                let id = adapter.GetDesc()?.AdapterLuid;
+                if target == format!("luid_0x{:08x}_0x{:08x}_phys_0", id.HighPart, id.LowPart) {
+                    selected = Some(adapter);
+                    break;
+                }
+            }
+            if selected.is_none() {
+                return Err("Selected DXGI adapter unavailable".into());
+            }
+        }
         D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
+            selected.as_ref(),
+            if selected.is_some() {
+                D3D_DRIVER_TYPE_UNKNOWN
+            } else {
+                D3D_DRIVER_TYPE_HARDWARE
+            },
             HMODULE::default(),
             D3D11_CREATE_DEVICE_FLAG::default(),
             None,
@@ -266,14 +289,14 @@ pub fn load(seconds: u64) -> Result<(), Box<dyn std::error::Error>> {
             context.End(&query);
             context.Flush();
             let wait = Instant::now();
-            while wait.elapsed() < Duration::from_millis(500) {
+            loop {
                 let mut done: i32 = 0;
-                if context
-                    .GetData(&query, Some(std::ptr::from_mut(&mut done).cast()), 4, 0)
-                    .is_err()
-                    || done != 0
-                {
+                context.GetData(&query, Some(std::ptr::from_mut(&mut done).cast()), 4, 0)?;
+                if done != 0 {
                     break;
+                }
+                if wait.elapsed() >= Duration::from_millis(500) {
+                    return Err("GPU query timed out".into());
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }

@@ -18,6 +18,8 @@ const WINDOW: usize = 3000;
 #[derive(Default)]
 pub struct Statistics {
     times: VecDeque<f64>,
+    scratch: Vec<f64>,
+    pid: u32,
     pub label: String,
     threshold: u16,
     slow: usize,
@@ -34,7 +36,8 @@ impl Statistics {
         }
     }
     pub fn slow_label(&self) -> String {
-        format!(
+        crate::local_format!(
+            "≥ {} ms    {} / {}",
             "≥ {} мс    {} / {}",
             self.threshold,
             self.slow,
@@ -43,7 +46,7 @@ impl Statistics {
     }
     pub fn selected(&self, e: &crate::config::Extra) -> String {
         let label = if self.label.is_empty() {
-            "AVG —    1% —    0,1% —"
+            crate::locale::tr("AVG —    1% —    0.1% —", "AVG —    1% —    0,1% —")
         } else {
             &self.label
         };
@@ -53,6 +56,13 @@ impl Statistics {
             .filter_map(|(s, hidden)| (!hidden).then_some(s))
             .collect::<Vec<_>>()
             .join("    ")
+    }
+    /// A source handoff within the same game keeps the rolling sample
+    /// window. Only a new target or an expired stream invalidates it.
+    pub fn observe(&mut self, pid: u32, active: bool, fresh: &[f64]) {
+        let reset = self.pid != pid || !active;
+        self.pid = pid;
+        self.update(fresh, reset);
     }
     pub fn update(&mut self, fresh: &[f64], reset: bool) {
         if reset {
@@ -77,8 +87,15 @@ impl Statistics {
                 self.slow += 1;
             }
         }
-        let mut sorted: Vec<_> = self.times.iter().copied().collect();
-        sorted.sort_unstable_by(|a, b| b.total_cmp(a));
+        // Reuse storage. Only the slowest 1% need ordering for both lows.
+        let sorted = &mut self.scratch;
+        sorted.clear();
+        sorted.extend(self.times.iter().copied());
+        if sorted.len() >= 100 {
+            let count = sorted.len().div_ceil(100);
+            sorted.select_nth_unstable_by(count, |a, b| b.total_cmp(a));
+            sorted[..count].sort_unstable_by(|a, b| b.total_cmp(a));
+        }
         let fps = |v: &[f64]| 1000. * v.len() as f64 / v.iter().sum::<f64>();
         let low = |div: usize| {
             if sorted.len() < div {
@@ -87,9 +104,10 @@ impl Statistics {
                 format!("{:.0}", fps(&sorted[..sorted.len().div_ceil(div)]))
             }
         };
-        self.label = format!(
+        self.label = crate::local_format!(
+            "AVG {:.0}    1% {}    0.1% {}",
             "AVG {:.0}    1% {}    0,1% {}",
-            fps(&sorted),
+            fps(sorted),
             low(100),
             low(1000)
         );
@@ -139,7 +157,10 @@ pub struct Recording {
 impl Recording {
     pub fn start(folder: &Path, pid: u32) -> io::Result<Self> {
         if pid == 0 {
-            return Err(io::Error::other("Выберите окно игры для записи"));
+            return Err(io::Error::other(crate::locale::tr(
+                "Select a game window to record",
+                "Выберите окно игры для записи",
+            )));
         }
         // A wait-only handle keeps the original process identity across PID reuse.
         // Some games disallow even this access, so manual stop remains available.
@@ -248,34 +269,66 @@ fn write_summary(path: &Path, pid: u32, count: u64, delivery: &Delivery) -> io::
         "FastestMon {}   ·   PID {pid}",
         env!("CARGO_PKG_VERSION")
     )?;
-    writeln!(report, "Интервалов кадров — {count}")?;
+    crate::local_line!(
+        report,
+        "Frame intervals — {count}",
+        "Интервалов кадров — {count}"
+    )?;
     if count == 0 {
-        writeln!(
+        crate::local_line!(
             report,
+            "No frame data. Check the source and the selected process.",
             "Нет данных о кадрах. Проверьте источник и выбранный процесс."
         )?;
     } else {
-        writeln!(report, "Средний FPS — {:.2}", 1000. * count as f64 / total)?;
-        writeln!(report, "1% Low — {} FPS", low(100))?;
-        writeln!(report, "0,1% Low — {} FPS", low(1000))?;
-        writeln!(
+        crate::local_line!(
             report,
+            "Average FPS — {:.2}",
+            "Средний FPS — {:.2}",
+            1000. * count as f64 / total
+        )?;
+        writeln!(report, "1% Low — {} FPS", low(100))?;
+        crate::local_line!(report, "0.1% Low — {} FPS", "0,1% Low — {} FPS", low(1000))?;
+        crate::local_line!(
+            report,
+            "Mean frame time — {:.3} ms",
             "Среднее время кадра — {:.3} мс",
             total / count as f64
         )?;
-        writeln!(report, "Самый долгий кадр — {:.3} мс", worst[0])?;
-        writeln!(report, "Смен источника — {changes}")?;
-        writeln!(report, "Пакетов данных — {}", delivery.batches)?;
+        crate::local_line!(
+            report,
+            "Longest frame — {:.3} ms",
+            "Самый долгий кадр — {:.3} мс",
+            worst[0]
+        )?;
+        crate::local_line!(
+            report,
+            "Source changes — {changes}",
+            "Смен источника — {changes}"
+        )?;
+        crate::local_line!(
+            report,
+            "Batches — {}",
+            "Пакетов данных — {}",
+            delivery.batches
+        )?;
         if delivery.batches > 1 {
-            writeln!(
+            crate::local_line!(
                 report,
+                "Longest delivery gap — {} ms",
                 "Максимальная пауза между пакетами — {} мс",
                 delivery.longest
             )?;
-            writeln!(report, "Пауз от {LATE_MS} мс — {}", delivery.delayed)?;
+            crate::local_line!(
+                report,
+                "Gaps of {LATE_MS} ms or more — {}",
+                "Пауз от {LATE_MS} мс — {}",
+                delivery.delayed
+            )?;
         }
-        writeln!(
+        crate::local_line!(
             report,
+            "Only received intervals are included. Missing intervals at source changes are excluded.",
             "Учтены только полученные интервалы. Пропуски при смене источника исключены."
         )?;
     }
@@ -307,12 +360,10 @@ pub fn summarize_csv(path: &Path) -> io::Result<CsvSummary> {
                 "frame_ms" | "msbetweenpresents" | "frametime"
             )
         })
-        .or_else(|| (headers.len() >= 4).then_some(3))
         .ok_or(io::ErrorKind::InvalidData)?;
     let src_col = headers
         .iter()
-        .position(|h| h.trim().eq_ignore_ascii_case("source"))
-        .or_else(|| (headers.len() >= 2).then_some(1));
+        .position(|h| h.trim().eq_ignore_ascii_case("source"));
     let mut times = Vec::new();
     let mut previous = String::new();
     let mut switches = 0usize;
@@ -342,7 +393,7 @@ pub fn summarize_csv(path: &Path) -> io::Result<CsvSummary> {
         total += ms;
         times.push(ms);
     }
-    if times.is_empty() || total <= 0. {
+    if times.is_empty() || !total.is_finite() || total <= 0. {
         return Err(io::ErrorKind::InvalidData.into());
     }
     times.sort_unstable_by(|a, b| b.total_cmp(a));
@@ -380,11 +431,16 @@ pub fn compare_csv(a: &Path, b: &Path) -> io::Result<String> {
         _ => "—".into(),
     };
     let mut out = String::new();
-    let _ = writeln!(out, "Сравнение замеров FastestMon");
+    let _ = crate::local_line!(
+        out,
+        "FastestMon recording comparison",
+        "Сравнение замеров FastestMon"
+    );
     let _ = writeln!(out, "A: {}", name(a));
     let _ = writeln!(out, "B: {}", name(b));
-    let _ = writeln!(
+    let _ = crate::local_line!(
         out,
+        "Frames — {} -> {} ({:+})",
         "Кадров: {} -> {} ({:+})",
         sa.count,
         sb.count,
@@ -405,35 +461,45 @@ pub fn compare_csv(a: &Path, b: &Path) -> io::Result<String> {
         opt(sb.low_1_fps),
         delta_opt(sa.low_1_fps, sb.low_1_fps)
     );
-    let _ = writeln!(
+    let _ = crate::local_line!(
         out,
+        "0.1% Low FPS: {} -> {} ({})",
         "0,1% Low FPS: {} -> {} ({})",
         opt(sa.low_01_fps),
         opt(sb.low_01_fps),
         delta_opt(sa.low_01_fps, sb.low_01_fps)
     );
-    let _ = writeln!(
+    let _ = crate::local_line!(
         out,
+        "Mean frame time — {:.3} -> {:.3} ms ({:+.3} ms)",
         "Среднее время кадра: {:.3} -> {:.3} мс ({:+.3} мс)",
         sa.avg_ms,
         sb.avg_ms,
         sb.avg_ms - sa.avg_ms
     );
-    let _ = writeln!(
+    let _ = crate::local_line!(
         out,
+        "Max frame time — {:.3} -> {:.3} ms ({:+.3} ms)",
         "Макс. время кадра: {:.3} -> {:.3} мс ({:+.3} мс)",
         sa.max_ms,
         sb.max_ms,
         sb.max_ms - sa.max_ms
     );
-    let _ = writeln!(
+    let _ = crate::local_line!(
         out,
+        "Stutters >= 25 ms — {} -> {} ({:+})",
         "Статтеры >= 25 мс: {} -> {} ({:+})",
         sa.stutters_25ms,
         sb.stutters_25ms,
         sb.stutters_25ms as isize - sa.stutters_25ms as isize
     );
-    let _ = writeln!(out, "Смен источника: {} -> {}", sa.switches, sb.switches);
+    let _ = crate::local_line!(
+        out,
+        "Source changes — {} -> {}",
+        "Смен источника: {} -> {}",
+        sa.switches,
+        sb.switches
+    );
     Ok(out)
 }
 #[cfg(test)]
@@ -461,7 +527,7 @@ mod report_tests {
         assert!(
             fs::read_to_string(path.with_extension("txt"))
                 .unwrap()
-                .contains("Нет данных")
+                .contains(crate::locale::tr("No frame data", "Нет данных"))
         );
         fs::remove_file(path.with_extension("txt")).unwrap();
         fs::remove_file(path).unwrap();
@@ -486,9 +552,15 @@ mod report_tests {
         r.finish().unwrap();
         let report = fs::read_to_string(path.with_extension("txt")).unwrap();
         assert!(report.contains("1% Low — 45.45 FPS"));
-        assert!(report.contains("0,1% Low — 25.00 FPS"));
-        assert!(report.contains("Смен источника — 1"));
-        assert!(report.contains("Пакетов данных — 3"));
+        assert!(report.contains(crate::locale::tr(
+            "0.1% Low — 25.00 FPS",
+            "0,1% Low — 25.00 FPS"
+        )));
+        assert!(report.contains(crate::locale::tr(
+            "Source changes — 1",
+            "Смен источника — 1"
+        )));
+        assert!(report.contains(crate::locale::tr("Batches — 3", "Пакетов данных — 3")));
         fs::remove_file(path.with_extension("txt")).unwrap();
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir.join("benchmarks")).unwrap();
@@ -522,15 +594,27 @@ mod tests {
     fn lows_are_reciprocal_means_of_slowest_intervals() {
         let mut stats = Statistics::default();
         stats.update(&[10.; 990], false);
-        assert_eq!(stats.label, "AVG 100    1% 100    0,1% —");
+        assert_eq!(
+            stats.label,
+            crate::locale::tr("AVG 100    1% 100    0.1% —", "AVG 100    1% 100    0,1% —")
+        );
         stats.update(&[20.; 9], false);
         stats.update(&[40.], false);
-        assert_eq!(stats.label, "AVG 99    1% 45    0,1% 25");
+        assert_eq!(
+            stats.label,
+            crate::locale::tr("AVG 99    1% 45    0.1% 25", "AVG 99    1% 45    0,1% 25")
+        );
         stats.update(&[], false);
         assert_eq!(stats.times.len(), 1000);
         stats.update(&[5.; WINDOW + 1], false);
         assert_eq!(stats.times.len(), WINDOW);
-        assert_eq!(stats.label, "AVG 200    1% 200    0,1% 200");
+        assert_eq!(
+            stats.label,
+            crate::locale::tr(
+                "AVG 200    1% 200    0.1% 200",
+                "AVG 200    1% 200    0,1% 200"
+            )
+        );
         stats.update(&[], true);
         assert!(stats.label.is_empty());
     }
@@ -584,10 +668,50 @@ mod tests {
         fs::write(&b, s_b).unwrap();
         fs::write(&empty, "pid,source,frame,frame_ms\n").unwrap();
         assert!(summarize_csv(&empty).is_err());
+        fs::write(&empty, "id,time,value,watts\n1,2,3,80\n").unwrap();
+        assert!(summarize_csv(&empty).is_err());
+        fs::write(&empty, "frame_ms,index\n10,1\n10,2\n").unwrap();
+        assert_eq!(summarize_csv(&empty).unwrap().switches, 0);
         let report = compare_csv(&a, &b).unwrap();
         assert!(report.contains("1% Low FPS: 40.00 -> 50.00 (+10.00, +25.0%)"));
-        assert!(report.contains("Статтеры >= 25 мс: 1 -> 0 (-1)"));
-        assert!(report.contains("Смен источника: 0 -> 1"));
+        assert!(report.contains(crate::locale::tr(
+            "Stutters >= 25 ms — 1 -> 0 (-1)",
+            "Статтеры >= 25 мс: 1 -> 0 (-1)"
+        )));
+        assert!(report.contains(crate::locale::tr(
+            "Source changes — 0 -> 1",
+            "Смен источника: 0 -> 1"
+        )));
         fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn rolling_lows_survive_a_handoff_but_not_a_new_target() {
+    let mut s = Statistics::default();
+    s.observe(17, true, &[8.; 998]);
+    s.observe(17, true, &[]);
+    s.observe(17, true, &[16., 40.]);
+    assert!(s.label.ends_with("% 25"));
+    assert_eq!(s.times.len(), 1000);
+    s.observe(24, true, &[10.]);
+    assert_eq!(s.times.len(), 1);
+    s.observe(24, false, &[]);
+    assert_eq!(s.times.len(), 0);
+}
+#[test]
+fn partial_selection_matches_a_full_sort_on_a_rolling_window() {
+    let mut s = Statistics::default();
+    for i in 0..80 {
+        let batch = (0..57)
+            .map(|j| (((i * 57 + j) * 251 % 1951) + 50) as f64 / 50.)
+            .collect::<Vec<_>>();
+        s.update(&batch, false);
+        let mut expected = Vec::from(s.times.clone());
+        expected.sort_unstable_by(|a, b| b.total_cmp(a));
+        if expected.len() >= 100 {
+            let n = expected.len().div_ceil(100);
+            assert_eq!(expected[..n], s.scratch[..n]);
+        }
     }
 }

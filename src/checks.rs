@@ -154,10 +154,23 @@ fn usage(seconds: f64) -> Value {
         json!({"cpu_percent_machine":cpu,"working_set_bytes":ok.then_some(m.WorkingSetSize),"peak_bytes":ok.then_some(m.PeakWorkingSetSize)})
     }
 }
-fn hardware(sampler: Option<&mut Sampler>, drivers: &mut Drivers) -> Value {
-    let Some(mut s) = sampler.and_then(|q| q.sample("").ok()) else {
+// Pin both the sampler and the D3D load to the first selected adapter. A
+// second GPU growing its allocations must not change the device mid-test.
+#[derive(Default)]
+struct Target {
+    name: String,
+    key: Option<String>,
+}
+fn hardware(sampler: Option<&mut Sampler>, drivers: &mut Drivers, target: &mut Target) -> Value {
+    let Some(mut s) = sampler.and_then(|q| q.sample(&target.name).ok()) else {
         return Value::Null;
     };
+    if target.key.is_none() && !s.gpu.is_empty() {
+        target.key.clone_from(&s.adapter_key);
+        target.name.clone_from(&s.gpu);
+    } else if target.key.is_some() && s.adapter_key != target.key {
+        return Value::Null;
+    }
     s.read_sensors(drivers, 0);
     s.package = drivers.package.sample();
     let d = &s.sensors;
@@ -167,12 +180,12 @@ fn hardware(sampler: Option<&mut Sampler>, drivers: &mut Drivers) -> Value {
         .gpu_rows
         .iter()
         .filter(|r| r.compositor())
-        .map(|r| json!({"dedicated_bytes":r.bytes,"shared_system_bytes":r.extra,"above_adapter_total":s.video.map(|n|r.bytes>n)}))
+        .map(|r| json!({"dedicated_bytes":r.bytes,"shared_system_bytes":r.extra,"above_adapter_total":r.bytes.zip(s.video).map(|(v,n)|v>n)}))
         .collect();
     let (igcl, nvml) = drivers.backend_status();
     json!({"wddm_resident_non_aperture_bytes":s.adapter_key.as_deref().and_then(crate::wddm::resident_segments),"desktop_compositors":desktop,"gpu":s.gpu,"vram_bytes":s.capacity,"vram_used_bytes":s.video,"gpu_load":s.gpu_busy,
- "source":s.telemetry,"backends":{"igcl":igcl,"nvml":nvml},"power_percent":d.power_percent,"node0_mv":d.voltage_mv,"gpu_c":d.core_c,"vram_c":d.memory_c,"gpu_mhz":d.core_mhz,"vram_mhz":d.memory_mhz,"gpu_w":d.gpu_watts,"fans_rpm":d.fans,
- "ram_configured_mt_s":s.ram_rates,"ram_bytes":s.total,"ram_used_bytes":s.used,"cpu_load":s.cpu,"cpu_c":s.package.celsius,"cpu_w":s.package.watts,"cpu_throttling":s.package.throttling,"pawnio":s.package.status,"pawnio_error":s.package.error,"amd_tctl":s.package.amd,"cpu_mhz":s.clocks,"effective_mhz":s.effective,
+ "source":s.telemetry,"backends":{"igcl":igcl,"nvml":nvml},"power_percent":d.power_percent,"node0_mv":d.voltage_mv,"gpu_c":d.core_c,"vram_c":d.memory_c,"gpu_mhz":d.core_mhz,"vram_mhz":d.memory_mhz,"gpu_w":d.gpu_watts,"fans_rpm":d.fans,"fan_percent":d.fan_percent,
+ "ram_configured_mt_s":s.ram_rates,"ram_bytes":s.total,"ram_used_bytes":s.used,"commit_limit_bytes":(s.commit_total>0).then_some(s.commit_total),"commit_used_bytes":(s.commit_total>0).then_some(s.commit_used),"cpu_load":s.cpu,"cpu_c":s.package.celsius,"cpu_w":s.package.watts,"cpu_throttling":s.package.throttling,"pawnio":s.package.status,"pawnio_error":s.package.error,"amd_tctl":s.package.amd,"cpu_mhz":s.clocks,"effective_mhz":s.effective,
  "core_mhz":s.core_mhz,"battery":s.battery,"thread_count_sampled":s.loads.len(),"ram_top_named":crate::metrics::top(&s.ram_rows,0,10).iter().filter(|r|!r.name.is_empty()).count(),"commit_rows":s.ram_rows.iter().filter(|r|r.extra.is_some()).count(),"shared_rows":s.gpu_rows.iter().filter(|r|r.extra.is_some()).count(),"ram_rows":s.ram_rows.len(),"vram_rows":s.gpu_rows.len()})
 }
 fn display_evidence(text: &str) -> Value {
@@ -211,7 +224,7 @@ fn verdict(reference: Option<f64>, fps: Option<f64>, span: f64, gap: u128) -> &'
         (_, None) => "no_frames",
         _ if span < 3. => "short_sample",
         (Some(r), Some(f)) if (f / r - 1.).abs() > 0.15 => "fps_mismatch",
-        _ if gap > 500 => "delivery_gap",
+        _ if gap >= 500 => "delivery_gap",
         _ => "ok",
     }
 }
@@ -227,7 +240,8 @@ struct SwitchTest {
     resumed: bool,
     normal_gap: u128,
     transition_gap: u128,
-    last: Option<u128>,
+    last: Option<(u128, bool)>,
+    phase_batches: [usize; 3],
     phase_counts: [usize; 3],
 }
 impl SwitchTest {
@@ -237,22 +251,34 @@ impl SwitchTest {
         pause
     }
     fn receive(&mut self, now: u128, source: &str, n: usize) {
+        if n == 0 {
+            return;
+        }
+        let primary = source.ends_with("ETW");
+        let backup = source.starts_with("PresentMon");
         let phase = if !self.attempted {
             0
-        } else if now < PAUSE.end {
+        } else if PAUSE.contains(&now) {
             1
         } else {
             2
         };
-        self.phase_counts[phase] += n;
-        if source.ends_with("ETW") {
-            self.primary |= now < PAUSE.start;
-            self.resumed |= phase == 2;
+        // A delayed first backup packet after the simulated outage cannot
+        // prove that frames arrived while the primary was unavailable.
+        if !self.attempted || (phase == 1 && backup) || (phase == 2 && primary) {
+            self.phase_counts[phase] += n;
+            self.phase_batches[phase] += 1;
         }
-        self.fallback |= self.attempted && !self.resumed && source.starts_with("PresentMon");
-        if let Some(previous) = self.last.replace(now) {
+        self.primary |= primary && now < PAUSE.start;
+        self.fallback |= backup && phase == 1;
+        self.resumed |= primary && phase == 2;
+        if let Some((previous, was_backup)) = self.last.replace((now, backup)) {
             let gap = now.saturating_sub(previous);
-            if self.attempted && previous < PAUSE.end && now >= PAUSE.start {
+            // A stall *inside* the backup stream is an ordinary delivery
+            // gap, not time spent switching to it.
+            if self.attempted
+                && (was_backup != backup || (previous < PAUSE.start && now >= PAUSE.end))
+            {
                 self.transition_gap = self.transition_gap.max(gap);
             } else {
                 self.normal_gap = self.normal_gap.max(gap);
@@ -270,6 +296,10 @@ impl SwitchTest {
             "no_backup_frames"
         } else if !self.resumed {
             "no_return"
+        } else if self.phase_batches.iter().any(|&n| n < 3)
+            || self.phase_counts.iter().any(|&n| n < 10)
+        {
+            "insufficient_batches"
         } else {
             "confirmed"
         }
@@ -305,13 +335,35 @@ fn switch_requires_both_sources_and_return() {
         available: true,
         ..Default::default()
     };
-    t.receive(100, "DXGI ETW", 3);
+    for t0 in [3700, 3800, 3900] {
+        t.receive(t0, "DXGI ETW", 6);
+    }
     assert!(t.pause(4020));
-    t.receive(4430, "PresentMon SDK", 5);
+    for t0 in [4100, 4800, 8420] {
+        t.receive(t0, "PresentMon SDK", 6);
+    }
     assert_eq!(t.status(), "no_return");
-    t.receive(8800, "DXGI ETW", 4);
+    t.receive(8580, "DXGI ETW", 6);
+    assert_eq!(t.status(), "insufficient_batches");
+    t.receive(8650, "DXGI ETW", 6);
+    t.receive(8750, "DXGI ETW", 6);
     assert_eq!(t.status(), "confirmed");
-    assert_eq!(t.phase_counts, [3, 5, 4]);
+    assert_eq!(t.phase_counts, [18, 18, 18]);
+    assert_eq!(t.normal_gap, 3620);
+    assert_eq!(t.transition_gap, 200);
+}
+#[test]
+fn late_backup_cannot_validate_an_empty_outage() {
+    let mut t = SwitchTest {
+        available: true,
+        ..Default::default()
+    };
+    t.receive(3990, "DXGI ETW", 16);
+    assert!(t.pause(4000));
+    t.receive(8550, "PresentMon", 340);
+    t.receive(8710, "DXGI ETW", 16);
+    assert_eq!(t.status(), "no_backup_frames");
+    assert_eq!(t.phase_counts, [16, 0, 16]);
 }
 pub fn evaluate(report: &Value) -> Value {
     let item = |status: &str, code: &str| json!({"status": status, "code": code});
@@ -331,7 +383,7 @@ pub fn evaluate(report: &Value) -> Value {
     };
     let sw = f["switch_status"].as_str().unwrap_or("unknown");
     let switch = match sw {
-        "confirmed" if f["transition_gap_ms"].as_u64().unwrap_or(0) <= 500 => {
+        "confirmed" if f["transition_gap_ms"].as_u64().is_some_and(|ms| ms < 500) => {
             item("pass", "confirmed")
         }
         "confirmed" => item("warn", "transition_gap"),
@@ -353,7 +405,21 @@ pub fn evaluate(report: &Value) -> Value {
         item("fail", "no_gpu")
     } else if load.is_none() {
         item("warn", "no_gpu_load")
-    } else if hw["source"].is_null() {
+    } else if hw["source"].as_str().is_none_or(|s| s.is_empty())
+        || ![
+            "gpu_c",
+            "gpu_w",
+            "gpu_mhz",
+            "vram_c",
+            "vram_mhz",
+            "fan_percent",
+            "power_percent",
+            "node0_mv",
+        ]
+        .iter()
+        .any(|&k| hw[k].is_number())
+            && hw["fans_rpm"].as_array().is_none_or(Vec::is_empty)
+    {
         item("warn", "no_gpu_telemetry")
     } else {
         item("pass", "ok")
@@ -384,6 +450,9 @@ pub fn evaluate(report: &Value) -> Value {
         item("pass", "ok")
     };
     let cpu_sensors = match hw["pawnio"].as_str() {
+        Some("ok") if !hw["cpu_c"].is_number() || !hw["cpu_w"].is_number() => {
+            item("warn", "partial")
+        }
         Some("ok") => {
             if in_range(&hw["cpu_c"], 0.0, 125.0) && in_range(&hw["cpu_w"], 0.0, 1000.0) {
                 item("pass", "ok")
@@ -407,7 +476,11 @@ pub fn evaluate(report: &Value) -> Value {
         }
         _ => item("fail", "no_displays"),
     };
-    let overhead = if report["worker"]["cpu_percent_machine"]
+    let overhead = if !report["worker"]["working_set_bytes"].is_number()
+        || !report["worker"]["cpu_percent_machine"].is_number()
+    {
+        item("warn", "missing_overhead")
+    } else if report["worker"]["cpu_percent_machine"]
         .as_f64()
         .is_some_and(|c| c > 5.0)
     {
@@ -423,7 +496,9 @@ pub fn evaluate(report: &Value) -> Value {
         item("pass", "ok")
     };
     let lt = &report["load_test"];
-    let load_test = if lt["samples"].as_u64().unwrap_or(0) == 0 {
+    let load_test = if matches!(lt["status"].as_str(), Some("failed" | "timeout")) {
+        item("fail", "load_test_failed")
+    } else if lt["samples"].as_u64().unwrap_or(0) == 0 {
         item("warn", "load_test_skipped")
     } else if !in_range(&lt["gpu_c_peak"], 0.0, 125.0)
         || !in_range(&lt["gpu_w_peak"], 0.0, 1000.0)
@@ -433,8 +508,15 @@ pub fn evaluate(report: &Value) -> Value {
         || !in_range(&lt["cpu_load_peak"], 0.0, 100.0)
     {
         item("fail", "sensor_out_of_range")
+    } else if lt["status"] != "ok"
+        || lt["gpu"] != hw["gpu"]
+        || lt["samples"].as_u64().unwrap_or(0) < 2
+        || !lt["gpu_load_peak"].is_number()
+        || !lt["cpu_load_peak"].is_number()
+    {
+        item("warn", "partial_load")
     } else if lt["gpu_load_peak"].as_f64().is_some_and(|v| v >= 10.0)
-        || lt["cpu_load_peak"].as_f64().is_some_and(|v| v >= 15.0)
+        && lt["cpu_load_peak"].as_f64().is_some_and(|v| v >= 1.0)
     {
         item("pass", "ok")
     } else {
@@ -454,6 +536,8 @@ pub fn evaluate(report: &Value) -> Value {
         "fail"
     } else if all.iter().any(|c| c["status"] == "warn") {
         "warn"
+    } else if all.iter().any(|c| c["status"] == "skip") {
+        "partial"
     } else {
         "pass"
     };
@@ -474,12 +558,19 @@ fn max_opt(acc: &mut Option<f64>, val: Option<f64>) {
         *acc = Some(acc.map_or(v, |p| p.max(v)));
     }
 }
-fn run_load_test(mut sampler: Option<&mut Sampler>, drivers: &mut Drivers) -> Value {
+fn run_load_test(
+    mut sampler: Option<&mut Sampler>,
+    drivers: &mut Drivers,
+    target: &mut Target,
+) -> Value {
+    let Some(key) = target.key.as_deref() else {
+        return json!({"samples":0, "status":"no_adapter"});
+    };
     let Ok(exe) = std::env::current_exe() else {
         return json!({"samples": 0});
     };
     let Ok(mut child) = Command::new(exe)
-        .args(["--load", "4"])
+        .args(["--load", "4", key])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -495,7 +586,10 @@ fn run_load_test(mut sampler: Option<&mut Sampler>, drivers: &mut Drivers) -> Va
     let mut fans_rpm_peak: Vec<u64> = Vec::new();
     while started.elapsed() < Duration::from_secs(7) {
         std::thread::sleep(Duration::from_millis(900));
-        let snap = hardware(sampler.as_deref_mut(), drivers);
+        if !matches!(child.try_wait(), Ok(None)) {
+            break;
+        }
+        let snap = hardware(sampler.as_deref_mut(), drivers, target);
         if !snap.is_null() {
             samples += 1;
             max_opt(&mut gpu_load_peak, snap["gpu_load"].as_f64());
@@ -517,15 +611,19 @@ fn run_load_test(mut sampler: Option<&mut Sampler>, drivers: &mut Drivers) -> Va
                 }
             }
         }
-        if let Ok(Some(_)) = child.try_wait() {
-            break;
+    }
+    let status = match child.try_wait() {
+        Ok(Some(exit)) if exit.success() => "ok",
+        Ok(Some(_)) => "failed",
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+            "timeout"
         }
-    }
-    if !matches!(child.try_wait(), Ok(Some(_))) {
-        let _ = child.kill();
-    }
-    let _ = child.wait();
+    };
     json!({
+        "status": status,
+        "gpu": target.name,
         "duration_s": (started.elapsed().as_secs_f64() * 100.0).round() / 100.0,
         "samples": samples,
         "gpu_load_peak": gpu_load_peak,
@@ -540,23 +638,49 @@ fn run_load_test(mut sampler: Option<&mut Sampler>, drivers: &mut Drivers) -> Va
         "cpu_w_peak": cpu_w_peak,
     })
 }
+// DXGI lists logical adapters. A virtual display driver can expose another
+// entry for one PCI device. Keep each LUID separate and mark a possible alias
+// without publishing bus addresses or merging same-model graphics cards.
+fn adapter_inventory() -> Value {
+    let mut devices = crate::metrics::adapters().into_iter().collect::<Vec<_>>();
+    devices.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut known = std::collections::HashMap::new();
+    Value::Array(
+        devices
+            .into_iter()
+            .map(|(key, (name, capacity, vendor))| {
+                let key = format!("{key}_phys_0");
+                let same_pci_as = crate::wddm::pci_address(&key)
+                    .filter(|addr| addr != "0000:00:00.0")
+                    .and_then(|addr| {
+                        let first = known.entry((addr, vendor)).or_insert_with(|| name.clone());
+                        (*first != name).then(|| first.clone())
+                    });
+                let reading = crate::wddm::sample(&key);
+                let available = reading.is_some();
+                let d = reading.unwrap_or_default();
+                json!({
+                    "gpu":name,"vram_bytes":capacity,"same_pci_as":same_pci_as,
+                    "query_succeeded":available,"temperature_c":d.core_c,
+                    "memory_mhz":d.memory_mhz,"node0_mhz":d.core_mhz,"node0_mv":d.voltage_mv,
+                    "power_percent":d.power_percent,"fans_rpm":d.fans
+                })
+            })
+            .collect(),
+    )
+}
 pub fn run() -> Value {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let started = Instant::now();
     let mut report = json!({"system":system(),"status":"probe_start_failed"});
-    // Sample each physical adapter once for tester reports, including the idle GPU.
-    report["wddm"]=Value::Array(crate::metrics::adapters().into_iter().map(|(key,(name,capacity,_))|{
-        let reading=crate::wddm::sample(&format!("{key}_phys_0"));
-        let available=reading.is_some();
-        let d=reading.unwrap_or_default();
-        json!({"gpu":name,"vram_bytes":capacity,"query_succeeded":available,"temperature_c":d.core_c,"memory_mhz":d.memory_mhz,"node0_mhz":d.core_mhz,"node0_mv":d.voltage_mv,"power_percent":d.power_percent,"fans_rpm":d.fans})
-    }).collect());
+    report["wddm"] = adapter_inventory();
     // Match the main monitor: a slow PDH or driver read must not delay frame polling.
     let (phase_tx, phase_rx) = std::sync::mpsc::channel::<bool>();
     let sensors = std::thread::spawn(move || {
         let mut sampler = Sampler::new().ok();
+        let mut target = Target::default();
         let mut drivers = Drivers::default();
         let mut latest = Value::Null;
         let mut peak_gpu_load: Option<f64> = None;
@@ -564,7 +688,7 @@ pub fn run() -> Value {
         let mut sample_ms_max = 0u64;
         let run_load = loop {
             let t0 = Instant::now();
-            let snapshot = hardware(sampler.as_mut(), &mut drivers);
+            let snapshot = hardware(sampler.as_mut(), &mut drivers, &mut target);
             let elapsed_ms = t0.elapsed().as_millis() as u64;
             if !snapshot.is_null() {
                 sample_count += 1;
@@ -586,7 +710,7 @@ pub fn run() -> Value {
             obj.insert("sample_ms_max".into(), json!(sample_ms_max));
         }
         let load = if run_load {
-            run_load_test(sampler.as_mut(), &mut drivers)
+            run_load_test(sampler.as_mut(), &mut drivers, &mut target)
         } else {
             json!({"samples": 0})
         };
@@ -668,9 +792,9 @@ pub fn run() -> Value {
     let pct = |p: usize| ages.get(ages.len() * p / 100).copied();
     report["frames"] = json!({"display":display_evidence(&text),"probe_fps":reference,"presentations":field(&text,"presentations="),"fps":fps,"intervals":count,
  "mean_frame_ms":fps.map(|v|1000./v),"sources":sources,"etw_pause_test":test.attempted,"fallback_observed":test.fallback,"return_observed":test.resumed&&test.fallback,
- "switch_status":test.status(),"etw_resumed":test.resumed,"phase_intervals":test.phase_counts,
+ "switch_status":test.status(),"etw_resumed":test.resumed,"phase_intervals":test.phase_counts,"phase_batches":test.phase_batches,
  "normal_gap_ms":test.normal_gap,"transition_gap_ms":test.transition_gap,
- "presentmon":{"bundled":crate::console::BUNDLED,"console_found":console,"loader_found":loader,"console_started":launched,"sdk_connected":connected},
+ "presentmon":{"bundled":crate::console::BUNDLED,"console_found":console,"loader_found":loader,"console_started":launched,"console_launches":capture.console_launches,"console_last_exit":capture.console_exit,"sdk_connected":connected},
  "first_batch_ms":first,"span_s":span,"max_batch_gap_ms":gap,"latest_event_age_p50_ms":pct(50),"latest_event_age_p95_ms":pct(95),"etw_error":capture.etw_error(),"capture":capture.diagnostics()});
     let result = verdict(reference, fps, span, test.normal_gap);
     report["fps_status"] = json!(if result == "ok" && span < 9. {
@@ -680,7 +804,7 @@ pub fn run() -> Value {
     });
     report["status"] = json!(match result {
         "ok" if test.attempted && test.status() != "confirmed" => "switch_incomplete",
-        "ok" if test.transition_gap > 500 => "transition_gap",
+        "ok" if test.transition_gap >= 500 => "transition_gap",
         "ok" if span < 9. => "partial_capture",
         _ => result,
     });
@@ -729,6 +853,8 @@ fn evaluate_verdicts_cover_pass_skip_warn_fail() {
                 "cpu_w": 55.0
             },
             "load_test": {
+                "status": "ok",
+                "gpu": "Test GPU",
                 "samples": 4,
                 "gpu_load_peak": 82.0,
                 "gpu_c_peak": 62.0,
@@ -748,7 +874,7 @@ fn evaluate_verdicts_cover_pass_skip_warn_fail() {
     admin_skip["frames"]["etw_error"] = json!(5);
     admin_skip["hardware"]["pawnio"] = json!("access_denied");
     let res = evaluate(&admin_skip);
-    assert_eq!(res["overall"], "pass");
+    assert_eq!(res["overall"], "partial");
     assert_eq!(
         res["switch"],
         json!({"status": "skip", "code": "needs_admin"})
@@ -812,4 +938,22 @@ fn evaluate_verdicts_cover_pass_skip_warn_fail() {
         res["load_test"],
         json!({"status": "warn", "code": "load_test_skipped"})
     );
+}
+
+#[test]
+fn missing_or_failed_samples_never_certify_a_load_run() {
+    let mut report = json!({
+        "load_test":{"samples":4, "cpu_load_peak":95., "gpu_load_peak":89., "status":"failed","gpu":"one"},
+        "hardware":{"gpu":"two","source":"","gpu_load":22., "pawnio":"ok"}
+    });
+    let checks = evaluate(&report);
+    assert_eq!(checks["load_test"]["status"], "fail");
+    assert_eq!(checks["cpu_sensors"]["status"], "warn");
+    assert_eq!(checks["gpu_sensors"]["status"], "warn");
+    assert_eq!(checks["overhead"]["status"], "warn");
+    report["load_test"]["status"] = json!("ok");
+    assert_eq!(evaluate(&report)["load_test"]["status"], "warn");
+    report["load_test"]["gpu"] = json!("two");
+    report["load_test"]["gpu_load_peak"] = Value::Null;
+    assert_eq!(evaluate(&report)["load_test"]["status"], "warn");
 }

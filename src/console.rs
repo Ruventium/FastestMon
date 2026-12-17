@@ -2,6 +2,57 @@
 //! no service installation. An explicit development override takes priority.
 use std::{ffi::OsString, path::PathBuf};
 pub const BUNDLED: bool = cfg!(feature = "bundle-presentmon");
+// Program Files must come from the Windows folder API. An environment
+// override is for unelevated local tests only, never an administrator launch.
+pub fn install_root() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Shell::{CSIDL_PROGRAM_FILES, SHGetFolderPathW};
+    let mut dir = [0u16; 260];
+    if unsafe {
+        SHGetFolderPathW(
+            std::ptr::null_mut(),
+            CSIDL_PROGRAM_FILES as i32,
+            std::ptr::null_mut(),
+            0,
+            dir.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return None;
+    }
+    let root = PathBuf::from(OsString::from_wide(
+        &dir[..dir.iter().position(|&v| v == 0)?],
+    ));
+    root.is_absolute().then(|| root.join("Intel/PresentMon"))
+}
+fn permitted_override(admin: bool, consented: bool, path: Option<OsString>) -> Option<OsString> {
+    if admin || consented {
+        return None;
+    }
+    path.filter(|value| std::path::Path::new(value).is_absolute())
+}
+pub fn development_override() -> Option<&'static OsString> {
+    static VALUE: std::sync::OnceLock<Option<OsString>> = std::sync::OnceLock::new();
+    VALUE
+        .get_or_init(|| {
+            permitted_override(
+                unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 },
+                std::env::args_os().any(|a| a == "--consented"),
+                std::env::var_os("FASTESTMON_PRESENTMON"),
+            )
+        })
+        .as_ref()
+}
+#[test]
+fn admin_launch_cannot_select_an_executable_from_the_environment() {
+    let absolute = Some(OsString::from(r"C:\tests\example.exe"));
+    assert_eq!(permitted_override(false, false, absolute.clone()), absolute);
+    for (a, b) in [(true, true), (false, true), (true, false)] {
+        assert_eq!(permitted_override(a, b, absolute.clone()), None);
+    }
+    assert!(permitted_override(false, false, Some(OsString::from("relative.exe"))).is_none());
+}
+
 pub struct Console {
     pub path: PathBuf,
     #[cfg(feature = "bundle-presentmon")]
@@ -18,8 +69,8 @@ impl Console {
     }
     pub fn prepare() -> Option<Self> {
         let consented = std::env::args_os().any(|a| a == "--consented");
-        if !consented && let Some(path) = std::env::var_os("FASTESTMON_PRESENTMON") {
-            return Self::existing(path);
+        if let Some(path) = development_override() {
+            return Self::existing(path.clone());
         }
         #[cfg(feature = "bundle-presentmon")]
         if let Ok(file) = Temporary::extract() {

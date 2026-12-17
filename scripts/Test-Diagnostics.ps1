@@ -1,5 +1,5 @@
 ﻿# Exercise an isolated copy. Never attach to an existing user session.
-param([switch]$Standalone)
+param([switch]$Standalone,[ValidateSet('Auto','English','Russian')][string]$Interface='Auto')
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $dir=New-Item -ItemType Directory -Path "$root/target/Тест диагностики $([guid]::NewGuid())"
@@ -26,7 +26,10 @@ function Wait-TestWindow($proc){
 $panel=$null
 $check=$null
 try{
-    if($Standalone){$check=Start-Process $exe -PassThru}
+    if($Standalone){
+        $language=switch($Interface){'Russian'{'ru'} 'English'{'en'} default{'auto'}}
+        $check=Start-Process $exe -ArgumentList "--diagnostics --lang $language --theme paper" -PassThru
+    }
     else{
         $panel=Start-Process $exe -ArgumentList '--settings' -PassThru
         $h=Wait-TestWindow $panel
@@ -61,16 +64,23 @@ try{
     if ($data.elevated -isnot [bool]) {throw 'Missing elevation state'}
     if (!$data.hardware.PSObject.Properties['wddm_resident_non_aperture_bytes']) {throw 'Missing WDDM cross-check field'}
     if (!$data.frames.display.state) {throw 'Missing display state'}
+    if ($data.frames.phase_batches.Count -ne 3 -or !$data.frames.presentmon.PSObject.Properties['console_launches']){throw 'Missing frame delivery diagnostics'}
+    if($Standalone -and $Interface -ne 'Auto'){
+        $summary=Get-Content "$dir/out/summary.txt" -Raw -Encoding UTF8
+        if($Interface -eq 'English' -and $summary -notmatch 'Reference FPS') {throw 'Expected English summary'}
+        if($Interface -eq 'Russian' -and $summary -notmatch '\u041A\u043E\u043D\u0442\u0440\u043E\u043B\u044C\u043D\u044B\u0439 FPS') {throw 'Expected Russian summary'}
+    }
     foreach ($record in $data.hardware.desktop_compositors) {
-        if ($null -ne $data.hardware.vram_used_bytes -and $record.above_adapter_total -ne ($record.dedicated_bytes -gt $data.hardware.vram_used_bytes)) {throw 'Inconsistent DWM warning'}
+        if ($null -ne $data.hardware.vram_used_bytes -and $null -ne $record.dedicated_bytes -and $record.above_adapter_total -ne ($record.dedicated_bytes -gt $data.hardware.vram_used_bytes)) {throw 'Inconsistent DWM warning'}
     }
     if(!$data.hardware.pawnio){throw 'No PawnIO status'}
     if($data.hardware.pawnio -eq 'access_denied' -and ($null -ne $data.hardware.cpu_c -or $null -ne $data.hardware.cpu_w)){throw 'Access failure must not yield fake readings'}
     if (-not $data.hardware.backends.igcl -or -not $data.hardware.backends.nvml) { throw 'Missing GPU backend status' }
     if ($data.hardware.sample_count -lt 1) { throw 'Missing sampler telemetry count' }
-    if ($data.checks.overall -notin @('pass','warn','fail')) { throw "Unexpected checks overall: $($data.checks.overall)" }
+    if ($data.checks.overall -notin @('pass','warn','fail','partial')) { throw "Unexpected checks overall: $($data.checks.overall)" }
+    if ($data.load_test.status -ne 'ok' -or $data.load_test.gpu -ne $data.hardware.gpu) {throw 'Load process failed or used a different adapter'}
     if ($data.load_test.samples -lt 1) { throw 'Missing 4s load test samples' }
-    if ($data.checks.load_test.status -notin @('pass','warn','fail')) { throw "Unexpected load_test status: $($data.checks.load_test.status)" }
+    if ($data.checks.load_test.status -notin @('pass','warn')) { throw "Unexpected load_test status: $($data.checks.load_test.status)" }
     if (-not $data.system.displays -or $data.system.displays.Count -lt 1) { throw 'Missing display topology' }
     foreach ($disp in $data.system.displays) {
         if ($disp.overlay_fit -isnot [bool]) { throw 'Missing display overlay_fit' }

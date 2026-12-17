@@ -1,4 +1,5 @@
 # Exercise a fresh portable copy. Only its own window receives messages.
+param([switch]$LocalBuild, [switch]$WithMenu)
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $ErrorActionPreference='Stop'
 Add-Type -TypeDefinition @"
@@ -8,14 +9,32 @@ public static class PanelCheck {
 [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h,int msg,int w,int l);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect rect);
+[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
+[DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
+[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,int flags);
+public static IntPtr FindOwned(string cls,int pid){
+    IntPtr h=IntPtr.Zero;
+    int id;
+    while((h=FindWindowExW(IntPtr.Zero,h,cls,null))!=IntPtr.Zero) {
+        if(GetWindowThreadProcessId(h,out id)!=0 && id==pid) return h;
+    }
+    return IntPtr.Zero;
+}
 public struct Rect{ public int left,top,right,bottom; }
 }
 "@
 $dir=New-Item -ItemType Directory -Path "target/ui-$([guid]::NewGuid())"
 $version=(Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
-Expand-Archive -LiteralPath "dist/FastestMon-$version-windows-x64-portable.zip"  -DestinationPath $dir.FullName
+if($LocalBuild) {
+    Copy-Item -LiteralPath "target/release/FastestMon.exe" -Destination $dir.FullName
+    New-Item -Path "$dir/portable.flag" -ItemType File | Out-Null
+} else {
+    Expand-Archive -LiteralPath "dist/FastestMon-$version-windows-x64-portable.zip" -DestinationPath $dir.FullName
+}
 rustc scripts/fixture.rs -o "$dir/fixture.exe"
 if($LASTEXITCODE){throw 'Could not build CSV fixture'}
+$isElevated=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $previousPath=$env:FASTESTMON_PRESENTMON
 try {
     $env:FASTESTMON_PRESENTMON="$dir/fixture.exe"
@@ -69,24 +88,67 @@ if([PanelCheck]::IsWindowVisible($h) -ne $expected){throw 'visibility'}
 }
 [void][PanelCheck]::PostMessageW($h,786,5,0)
 for($i=0;$i -lt 30 -and !(Test-Path "$dir/benchmarks/*.csv");$i++){Start-Sleep -Milliseconds 100}
-New-Item -ItemType File -Path "$dir/emit.flag" | Out-Null
-for($i=0;$i -lt 60;$i++){
-    Start-Sleep -Milliseconds 100
+if($isElevated) {
+    # Never execute an environment-selected provider with administrator rights.
+    # Exercise the real recording start/stop paths on elevated Windows runners.
+    if($WithMenu) { throw 'For the replay-under-menu test use a standard session.' }
+    if (!(Test-Path "$dir/benchmarks/*.csv")) {throw 'Recording did not start'}
+    [void][PanelCheck]::PostMessageW($h,786,5,0)
+    Start-Sleep -Milliseconds 400
+    if (!(Test-Path "$dir/benchmarks/*.txt")) {throw 'Recording did not finish'}
+    'Verified CSV lifecycle without the unelevated test provider'
+} else {
+    if($WithMenu) {
+        [void][PanelCheck]::PostMessageW($h,32819,1,517)
+        for($i=0;$i -lt 40;$i++){
+            Start-Sleep -Milliseconds 50
+            $popup=[PanelCheck]::FindOwned("FastestMon-popup",$p.Id)
+            $menu=[PanelCheck]::FindOwned("#32768",$p.Id)
+            if ($popup -and $menu -and [PanelCheck]::IsWindowVisible($menu)){break}
+        }
+        if (!$menu -or !$popup -or ![PanelCheck]::IsWindowVisible($menu)) {throw "Missing native tray popup"}
+        Start-Sleep -Milliseconds 250
+        Add-Type -AssemblyName System.Drawing
+        $bounds=New-Object PanelCheck+Rect
+        $oldDpi=[PanelCheck]::SetThreadDpiAwarenessContext([IntPtr](-4))
+        try { [void][PanelCheck]::GetWindowRect($menu,[ref]$bounds) }
+        finally { if($oldDpi) {[void][PanelCheck]::SetThreadDpiAwarenessContext($oldDpi)} }
+        $bitmap=[Drawing.Bitmap]::new(($bounds.right-$bounds.left),($bounds.bottom-$bounds.top))
+        $graphics=[Drawing.Graphics]::FromImage($bitmap)
+        $dc=$graphics.GetHdc()
+        try { $printed=[PanelCheck]::PrintWindow($menu,$dc,2) }
+        finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
+        try { if ($printed) { $bitmap.Save("$dir/tray.png",[Drawing.Imaging.ImageFormat]::Png) } }
+        finally { $bitmap.Dispose() }
+        "Native popup in $dir"
+    }
+    New-Item -ItemType File -Path "$dir/emit.flag" | Out-Null
+    for($i=0;$i -lt 60;$i++){
+        Start-Sleep -Milliseconds 100
+        $rows=@(Import-Csv "$dir/benchmarks/*.csv")
+        if($rows.Count -ge 1001){break}
+    }
+    if($WithMenu){
+        $stillOpen=[PanelCheck]::IsWindowVisible($menu)
+        [void][PanelCheck]::PostMessageW($popup,16,0,0)
+        if(!$stillOpen -or $rows.Count -ne 1001) {throw "Expected 1001 samples while popup visible, got $($rows.Count) (visible=$stillOpen)"}
+        "Received $($rows.Count) intervals while the native menu was open"
+        Start-Sleep -Milliseconds 200
+        if([PanelCheck]::IsWindowVisible($menu)) {throw 'Menu did not close'}
+    }
+    [void][PanelCheck]::PostMessageW($h,786,5,0)
+    Start-Sleep -Milliseconds 300
     $rows=@(Import-Csv "$dir/benchmarks/*.csv")
-    if($rows.Count -ge 1001){break}
+    if($rows.Count -ne 1001){throw "Expected 1001 samples, got $($rows.Count)"}
+    for($i=0;$i -lt $rows.Count;$i++){
+        $row=$rows[$i]
+        $ms=if($i -eq 1000){32.0}else{8.25}
+        if([int]$row.frame -ne $i+1 -or [double]$row.frame_ms -ne $ms -or $row.source -ne 'PresentMon' -or [int]$row.pid -ne $PID){throw "Incorrect CSV row $i"}
+    }
+    $report=Get-Content -Raw -Encoding UTF8 "$dir/benchmarks/*.txt"
+    if ($report -notmatch 'Batches|\u041F\u0430\u043A\u0435\u0442\u043E\u0432 \u0434\u0430\u043D\u043D\u044B\u0445' -or $report -notmatch 'Longest delivery gap|\u041C\u0430\u043A\u0441\u0438\u043C\u0430\u043B\u044C\u043D\u0430\u044F \u043F\u0430\u0443\u0437\u0430 \u043C\u0435\u0436\u0434\u0443 \u043F\u0430\u043A\u0435\u0442\u0430\u043C\u0438' -or $report -notmatch '1001' -or $report -notmatch '32\.000' -or $report -notmatch '0[,.]1% Low \u2014 49\.69 FPS') { throw "Unexpected report $report" }
+    'CSV and summary verified for 1001 intervals'
 }
-[void][PanelCheck]::PostMessageW($h,786,5,0)
-Start-Sleep -Milliseconds 300
-$rows=@(Import-Csv "$dir/benchmarks/*.csv")
-if($rows.Count -ne 1001){throw "Expected 1001 samples, got $($rows.Count)"}
-for($i=0;$i -lt $rows.Count;$i++){
-    $row=$rows[$i]
-    $ms=if($i -eq 1000){32.0}else{8.25}
-    if([int]$row.frame -ne $i+1 -or [double]$row.frame_ms -ne $ms -or $row.source -ne 'PresentMon' -or [int]$row.pid -ne $PID){throw "Incorrect CSV row $i"}
-}
-$report=Get-Content -Raw -Encoding UTF8 "$dir/benchmarks/*.txt"
-if ($report -notmatch '\u041F\u0430\u043A\u0435\u0442\u043E\u0432 \u0434\u0430\u043D\u043D\u044B\u0445' -or $report -notmatch '\u041C\u0430\u043A\u0441\u0438\u043C\u0430\u043B\u044C\u043D\u0430\u044F \u043F\u0430\u0443\u0437\u0430 \u043C\u0435\u0436\u0434\u0443 \u043F\u0430\u043A\u0435\u0442\u0430\u043C\u0438' -or $report -notmatch '1001' -or $report -notmatch '32\.000' -or $report -notmatch '0,1% Low \u2014 49\.69 FPS') { throw "Unexpected report $report" }
-'CSV and summary verified for 1001 intervals'
 # The second launch should restore settings without stealing the draft.
 [void][PanelCheck]::PostMessageW($h,786,2,0)
 Start-Sleep -Milliseconds 250
@@ -137,6 +199,29 @@ foreach($binding in 1,2){
     }
 }
 'Both typefaces and Page Up / Page Down bindings applied'
+function Send-PanelClick([int]$XPosition, [int]$YPosition) {
+    $dx=[int]($XPosition*($r.right-$r.left)/976)
+    $dy=[int]($YPosition*($r.bottom-$r.top)/646)
+    [void][PanelCheck]::PostMessageW($h,513,1,$dx+65536*$dy)
+}
+# Cancel must discard the temporary language, theme and shortcut.
+foreach($commit in $false,$true) {
+    [void][PanelCheck]::PostMessageW($h,786,3,0)
+    Start-Sleep -Milliseconds 300
+    Send-PanelClick 212 26
+    Send-PanelClick 122 76
+    Send-PanelClick 264 76
+    Send-PanelClick 212 26
+    Send-PanelClick 559 534
+    [void][PanelCheck]::PostMessageW($h,256,135,0) # F24 for reset statistics
+    if ($commit) {Send-PanelClick 504 603} else {Send-PanelClick 294 603}
+    Start-Sleep -Milliseconds 450
+    $profile=Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json
+    if($commit){
+        if($profile.language -ne 'english' -or $profile.theme -ne 'graphite' -or $profile.bindings[5].key -ne 135) {throw 'Theme, language or shortcut did not apply'}
+    } elseif ($profile.language -ne 'auto' -or $profile.theme -ne 'midnight' -or $null -ne $profile.bindings[5]) {throw 'Cancelled edits persisted'}
+}
+'Language, theme and custom hotkey apply and cancel OK'
 }finally{if($h -and $h -ne [IntPtr]::Zero){[void][PanelCheck]::PostMessageW($h,786,4,0)};if(!$p.WaitForExit(3000)){Stop-Process -InputObject $p;throw 'Window did not close'};if($p.ExitCode -ne 0){throw 'Unexpected exit'}}
 
 # Simulate an interrupted edit on the isolated portable copy.

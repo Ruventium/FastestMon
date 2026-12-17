@@ -75,7 +75,7 @@ impl Drop for Session {
     }
 }
 pub fn loader_path() -> Option<PathBuf> {
-    let base = PathBuf::from(std::env::var_os("ProgramFiles")?).join("Intel/PresentMon");
+    let base = crate::console::install_root()?;
     ["SDK", "PresentMonApplication"]
         .into_iter()
         .map(|dir| base.join(dir).join("PresentMonAPI2Loader.dll"))
@@ -176,31 +176,19 @@ impl Session {
 }
 #[derive(Default)]
 struct Stream {
-    chain: Option<u64>,
-    previous: u64,
+    chains: crate::chains::Selector,
     start: u64,
 }
 impl Stream {
     fn interval(&mut self, chain: u64, stamp: u64, frequency: f64) -> Option<f64> {
-        if stamp == 0 || chain == 0 || stamp < self.start {
+        if stamp < self.start {
             return None;
         }
-        if let Some(active) = self.chain
-            && active != chain
-            && (stamp.saturating_sub(self.previous) as f64) < frequency * 0.5
-        {
+        let previous = self.chains.observe(chain, stamp, frequency)?;
+        if previous == 0 {
             return None;
         }
-        if self.chain != Some(chain) {
-            self.chain = Some(chain);
-            self.previous = stamp;
-            return None;
-        }
-        if stamp <= self.previous {
-            return None;
-        }
-        let ms = (stamp - self.previous) as f64 * 1000. / frequency;
-        self.previous = stamp;
+        let ms = (stamp - previous) as f64 * 1000. / frequency;
         (ms < 1800.).then_some(ms)
     }
 }
@@ -293,8 +281,13 @@ impl Service {
                     if stamp < start {
                         stats.skipped_history.fetch_add(1, Relaxed);
                     }
-                    if let Some(ms) = stream.interval(read(s.chain), stamp, s.frequency) {
-                        match sender.try_send((ms, Some((stamp, s.frequency)))) {
+                    let chain = read(s.chain);
+                    if let Some(ms) = stream.interval(chain, stamp, s.frequency) {
+                        match sender.try_send(crate::frames::Interval {
+                            ms,
+                            clock: Some((stamp, s.frequency)),
+                            chain: Some(chain),
+                        }) {
                             Ok(_) => (),
                             Err(mpsc::TrySendError::Disconnected(_)) => return,
                             Err(mpsc::TrySendError::Full(_)) => {

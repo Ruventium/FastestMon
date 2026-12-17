@@ -1,37 +1,39 @@
+**English** · [Русский](README.ru.md)
+
 # FastestMon
 
-[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) · **0.16.0 · тестовая сборка · Windows x64** · [MIT](LICENSE)
+[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) · **0.16.0 · Pre-release · Windows x64** · [MIT](LICENSE)
 
-Игровой оверлей на Rust. Показывает FPS, время кадра, AVG и Low, загрузку и датчики CPU и GPU, расход RAM и VRAM по процессам. Поддерживает три профиля, индивидуальную привязку профиля к приложению и сравнение CSV (`--compare`).
+Lightweight native Windows x64 gaming performance overlay written in Rust with zero game DLL injection. Displays FPS, frame time, rolling 1% / 0.1% lows, live frame-time graph, CPU & GPU sensors, per-process RAM/VRAM usage (with compositor separation for DWM/CSRSS), three customizable layout profiles, per-app profile bindings, bilingual UI (English / Russian), customizable themes and hotkeys, and CSV recording comparison (`--compare`).
 
-В ветке 0.16.0 `FastestMon-Diagnostics.exe` дополнительно к автопроверкам `0.15.0` (FPS, `ETW → PresentMon → ETW`, мониторы/DPI, `RAM/VRAM/DWM`, `CPU/PawnIO`, RDP и `IGCL/NVML`) выполняет 4-секундную фазу нагрузки GPU+CPU (`load_test`) для проверки отклика частот, температуры, мощности и вентиляторов. Работа базовых датчиков и захвата уже подтверждена на Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` / `Ryzen 5 7500F`) и NVIDIA (`RTX 3060`). [Замеры по версиям](RESULTS.md).
+Built-in diagnostics (`FastestMon-Diagnostics.exe`) automatically run a 12-second DirectX 11 frame test plus a 4-second GPU+CPU load check (`--load`), verifying `ETW → PresentMon → ETW` switching, multi-monitor DPI fit, `RAM / VRAM / WDDM` consistency, `PawnIO`, and GPU telemetry (`IGCL`, `NVML`, `WDDM / D3DKMT`). Baseline frame capture and sensors have been verified on Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` / `Ryzen 5 7500F`), and NVIDIA (`RTX 3060`). [Measurements log](RESULTS.md).
 
-## Скачать [0.16.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.16.0)
+## Download [0.16.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.16.0)
 
-| Задача | Файл |
+| Purpose | File |
 |---|---|
-| Установить для текущего пользователя | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/FastestMon-0.16.0-windows-x64-setup.exe) |
-| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/FastestMon-0.16.0-windows-x64-portable.zip) |
-| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/FastestMon-Diagnostics.exe) |
-| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/SHA256SUMS.txt) |
+| Per-user installer | [Installer](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/FastestMon-0.16.0-windows-x64-setup.exe) |
+| Run without installation | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/FastestMon-0.16.0-windows-x64-portable.zip) |
+| Single-file PC diagnostics | [Diagnostics](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/FastestMon-Diagnostics.exe) |
+| Verify downloads (`Get-FileHash`) | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v0.16.0/SHA256SUMS.txt) |
 
-Сборка без цифровой подписи. Рекомендуется оконный или безрамочный режим. Эксклюзивный полный экран может скрывать оверлей.
+Builds are currently unsigned. Windowed or borderless fullscreen is recommended; exclusive fullscreen may hide desktop overlays.
 
-## Быстрый старт
+## Quick Start
 
-1. Установите программу или распакуйте ZIP в доступную для записи папку. Запустите FastestMon.exe и откройте игру.
-2. Если панель не появилась, в трее выберите недавнее приложение и «Показывать в приложении».
-3. **F10** открывает настройки. **Alt+F7** применяет выбранный профиль в меню и переключает профили в игре. **Alt+F8** скрывает панель. В настройках можно выбрать Page Up или Page Down.
-4. Для отчёта нажмите «Диагностика», затем «Показать ZIP». Проверьте содержимое перед передачей. Автоматической отправки нет.
+1. Run the installer or extract the Portable ZIP into a writable folder. Launch `FastestMon.exe` and start a game.
+2. If the overlay does not appear automatically, right-click the tray icon, pick the recent app, and enable showing in that app.
+3. Press **F10** to open Settings, **Alt+F7** to apply or cycle layout profiles, and **Alt+F8** to toggle visibility (customizable in Settings alongside themes and UI language).
+4. To collect a diagnostic ZIP, run Diagnostics (`FastestMon-Diagnostics.exe` or via Settings/Tray) and inspect `summary.txt` and `report.json` before sharing. No data is uploaded automatically.
 
-Для FPS нужен доступ к событиям Windows через ETW или PresentMon. Для температуры и мощности CPU может понадобиться PawnIO. Начните с обычного запуска. Недоступные показания обозначаются прочерком.
+FPS capture uses Windows ETW events (recommended with admin rights or PresentMon fallback). CPU package temperature and power require optional PawnIO support; unavailable sensors always display `—` (`null`) rather than synthetic values.
 
-## Документация
+## Documentation
 
-| Пользователям | Разработчикам |
+| Users (RU) | Developers (RU) |
 |---|---|
-| [Настройки, клавиши, датчики и DWM](GUIDE.md) | [Архитектура, сборка и выпуск](DEVELOPMENT.md) |
-| [Инструкция тестера](TESTING.md) | [План до 1.0](ROADMAP.md) |
-| [Замеры по версиям](RESULTS.md) | [Участие в проекте](CONTRIBUTING.md) |
-| [Что изменилось](CHANGELOG.md) | [Лицензии компонентов](THIRD-PARTY-NOTICES.txt) |
-| [Матрица функций](FEATURE_MATRIX.md) | [Политика безопасности](SECURITY.md) |
+| [Guide: settings, hotkeys, sensors & DWM](GUIDE.md) | [Development & build guide](DEVELOPMENT.md) |
+| [Tester instructions](TESTING.md) | [Roadmap to 1.0](ROADMAP.md) |
+| [Benchmarks & test results](RESULTS.md) | [Contributing](CONTRIBUTING.md) |
+| [Changelog](CHANGELOG.md) | [Third-party notices](THIRD-PARTY-NOTICES.txt) |
+| [Feature & verification matrix](FEATURE_MATRIX.md) | [Security policy](SECURITY.md) |
