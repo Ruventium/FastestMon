@@ -1,10 +1,10 @@
 # FastestMon
 
-[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) · **0.13.0 · тестовая сборка · Windows x64** · [MIT](LICENSE)
+[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) · **0.14.0 · тестовая сборка · Windows x64** · [MIT](LICENSE)
 
-Игровой оверлей на Rust. Показывает FPS, время кадра, AVG и Low, загрузку и датчики CPU и GPU, расход RAM и VRAM по процессам. Поддерживает три профиля, запись и сравнение CSV (`--compare`).
+Игровой оверлей на Rust. Показывает FPS, время кадра, AVG и Low, загрузку и датчики CPU и GPU, расход RAM и VRAM по процессам. Поддерживает три профиля, индивидуальную привязку профиля к приложению и сравнение CSV (`--compare`).
 
-В сборке 0.13.0 добавлены выбор акцента оверлея, порог теплового предупреждения (75–95 °C), переключение порядка секций (`GPU·CPU`, `CPU·GPU`, `RAM·CPU`) в F10 → «Общие» и сравнение CSV-замеров через `--compare`, в развитие оптимизаций `0.12.0` (`D3DKMT` GPU load, ленивый опрос таблиц, 250 мс swapchain handoff, выбор монитора). [Замеры по версиям](RESULTS.md).
+В ветке 0.14.0 добавлена привязка профиля оверлея к приложению в трее, выделена платформонезависимая модель графика (`frame_view`), подтверждена работа WDDM/DXGI/D3DKMT на `AMD Radeon RX 6700 XT` без UAC, а также сохранены все оптимизации `0.13.0` (`D3DKMT` GPU load, 250 мс swapchain handoff, акценты, порог °C и `--compare`). [Замеры по версиям](RESULTS.md).
 
 ## Скачать [0.13.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.13.0)
 
