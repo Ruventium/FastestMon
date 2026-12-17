@@ -1,0 +1,24 @@
+PackageIdentifier: Ruventium.FastestMon
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: FastestMon contributors
+PublisherUrl: https://github.com/Ruventium/FastestMon
+PublisherSupportUrl: https://github.com/Ruventium/FastestMon/issues
+PackageName: FastestMon
+PackageUrl: https://github.com/Ruventium/FastestMon
+License: MIT
+LicenseUrl: https://github.com/Ruventium/FastestMon/blob/main/LICENSE
+ShortDescription: Lightweight Windows x64 gaming performance overlay and frame-time analyzer in Rust.
+Description: FastestMon tracks FPS, 1%/0.1% lows, frame times, CPU/GPU telemetry, battery power/runtime, and compositor-aware per-process RAM and VRAM with zero game DLL injection.
+Moniker: fastestmon
+Tags:
+  - fps
+  - overlay
+  - gaming
+  - performance
+  - telemetry
+  - gpu
+  - benchmark
+ReleaseNotesUrl: https://github.com/Ruventium/FastestMon/releases/tag/v1.0.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

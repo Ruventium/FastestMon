@@ -37,6 +37,7 @@ pub struct Snapshot {
     pub gpu: String,
     pub intel_key: Option<String>,
     pub nvidia: bool,
+    pub amd: bool,
     pub adapter_key: Option<String>,
     pub telemetry: &'static str,
     pub sensors: crate::intel::Sensors,
@@ -215,6 +216,7 @@ pub struct Drivers {
     pub package: crate::pawn::Monitor,
     intel: Option<Option<crate::intel::Intel>>,
     nvidia: Option<Option<crate::nvidia::Nvml>>,
+    amd: Option<Option<crate::amd::Adl>>,
 }
 fn driver_state<T>(slot: &Option<Option<T>>) -> &'static str {
     match slot {
@@ -258,6 +260,15 @@ impl Snapshot {
         {
             self.sensors = sample;
             self.telemetry = "NVML";
+            return;
+        }
+        if driver == 0
+            && self.amd
+            && let Some(dev) = drivers.amd.get_or_insert_with(crate::amd::Adl::open)
+            && let Some(sample) = dev.sample(adapter)
+        {
+            self.sensors = sample;
+            self.telemetry = "ADL";
             return;
         }
         if matches!(driver, 0 | 1)
@@ -636,6 +647,7 @@ impl Sampler {
             let luid = key.split("_phys_").next().unwrap_or("");
             if let Some((name, cap, vendor)) = self.devices.get(luid) {
                 s.nvidia = *vendor == 0x10de;
+                s.amd = *vendor == 0x1002;
                 if *vendor == 0x8086 {
                     s.intel_key = Some(luid.to_owned());
                 }

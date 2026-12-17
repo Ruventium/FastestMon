@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod amd;
 mod analysis;
 mod benchmark;
 mod chains;
@@ -27,6 +28,7 @@ mod startup;
 mod theme;
 mod tray;
 mod ui;
+mod update;
 mod verification;
 mod viewport;
 mod visibility;
@@ -367,10 +369,52 @@ fn run() -> Result<(), String> {
         let mut was_editing = false;
         let mut settings_pos: Option<(i32, i32)> = None;
         let mut analyzer = analysis::AnalyzerState::default();
+        let mut update_rx: Option<std::sync::mpsc::Receiver<update::UpdateStatus>> = None;
         let mut renders: usize = 0;
         let mut msg = MSG::default();
         'main: loop {
             let foreground = GetForegroundWindow();
+            if let Some(rx) = &update_rx
+                && let Ok(status) = rx.try_recv()
+            {
+                update_rx = None;
+                match status {
+                    update::UpdateStatus::Available { tag, url } => {
+                        if let Some(t) = &mut tray {
+                            t.notify(
+                                "FastestMon",
+                                &crate::local_format!(
+                                    "Update {tag} is available — opening download page.",
+                                    "Доступно обновление {tag} — открываю страницу загрузки."
+                                ),
+                            );
+                        }
+                        update::open_url(&url);
+                    }
+                    update::UpdateStatus::UpToDate(tag) => {
+                        if let Some(t) = &mut tray {
+                            t.notify(
+                                "FastestMon",
+                                &crate::local_format!(
+                                    "You are on the latest version ({tag}).",
+                                    "Установлена актуальная версия ({tag})."
+                                ),
+                            );
+                        }
+                    }
+                    update::UpdateStatus::Error(err) => {
+                        if let Some(t) = &mut tray {
+                            t.notify(
+                                "FastestMon",
+                                &crate::local_format!(
+                                    "Update check failed — {err}",
+                                    "Не удалось проверить обновления — {err}"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
             if tray.as_ref().is_some_and(tray::Tray::completed) {
                 PostMessageW(window, tray::COMMAND, tray::DONE, 0);
             }
@@ -517,6 +561,18 @@ fn run() -> Result<(), String> {
                                 {
                                     settings = true;
                                     error = e.to_string();
+                                }
+                            }
+                            tray::UPDATE if update_rx.is_none() => {
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                if std::thread::Builder::new()
+                                    .name("FastestMon update".into())
+                                    .spawn(move || {
+                                        let _ = tx.send(update::check(env!("CARGO_PKG_VERSION")));
+                                    })
+                                    .is_ok()
+                                {
+                                    update_rx = Some(rx);
                                 }
                             }
                             tray::EXIT => break 'main,

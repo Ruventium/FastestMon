@@ -3502,6 +3502,7 @@ fn example_data() -> Snapshot {
         gpu: "Intel Arc B580".into(),
         intel_key: None,
         nvidia: false,
+        amd: false,
         ram_rates: vec![6400],
         adapter_key: None,
         telemetry: "IGCL",
