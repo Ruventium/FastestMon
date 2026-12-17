@@ -6,14 +6,14 @@
 
 В сборке 0.13.0 добавлены выбор акцента оверлея, порог теплового предупреждения (75–95 °C), переключение порядка секций (`GPU·CPU`, `CPU·GPU`, `RAM·CPU`) в F10 → «Общие» и сравнение CSV-замеров через `--compare`, в развитие оптимизаций `0.12.0` (`D3DKMT` GPU load, ленивый опрос таблиц, 250 мс swapchain handoff, выбор монитора). [Замеры по версиям](RESULTS.md).
 
-## Скачать [0.11.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.11.0)
+## Скачать [0.13.0](https://github.com/Ruventium/FastestMon/releases/tag/v0.13.0)
 
 | Задача | Файл |
 |---|---|
-| Установить для текущего пользователя | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v0.11.0/FastestMon-0.11.0-windows-x64-setup.exe) |
-| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v0.11.0/FastestMon-0.11.0-windows-x64-portable.zip) |
-| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v0.11.0/FastestMon-Diagnostics.exe) |
-| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v0.11.0/SHA256SUMS.txt) |
+| Установить для текущего пользователя | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v0.13.0/FastestMon-0.13.0-windows-x64-setup.exe) |
+| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v0.13.0/FastestMon-0.13.0-windows-x64-portable.zip) |
+| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v0.13.0/FastestMon-Diagnostics.exe) |
+| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v0.13.0/SHA256SUMS.txt) |
 
 Сборка без цифровой подписи. Рекомендуется оконный или безрамочный режим. Эксклюзивный полный экран может скрывать оверлей.
 
