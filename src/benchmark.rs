@@ -307,12 +307,10 @@ pub fn summarize_csv(path: &Path) -> io::Result<CsvSummary> {
                 "frame_ms" | "msbetweenpresents" | "frametime"
             )
         })
-        .or_else(|| (headers.len() >= 4).then_some(3))
         .ok_or(io::ErrorKind::InvalidData)?;
     let src_col = headers
         .iter()
-        .position(|h| h.trim().eq_ignore_ascii_case("source"))
-        .or_else(|| (headers.len() >= 2).then_some(1));
+        .position(|h| h.trim().eq_ignore_ascii_case("source"));
     let mut times = Vec::new();
     let mut previous = String::new();
     let mut switches = 0usize;
@@ -342,7 +340,7 @@ pub fn summarize_csv(path: &Path) -> io::Result<CsvSummary> {
         total += ms;
         times.push(ms);
     }
-    if times.is_empty() || total <= 0. {
+    if times.is_empty() || !total.is_finite() || total <= 0. {
         return Err(io::ErrorKind::InvalidData.into());
     }
     times.sort_unstable_by(|a, b| b.total_cmp(a));
@@ -584,6 +582,10 @@ mod tests {
         fs::write(&b, s_b).unwrap();
         fs::write(&empty, "pid,source,frame,frame_ms\n").unwrap();
         assert!(summarize_csv(&empty).is_err());
+        fs::write(&empty, "id,time,value,watts\n1,2,3,80\n").unwrap();
+        assert!(summarize_csv(&empty).is_err());
+        fs::write(&empty, "frame_ms,index\n10,1\n10,2\n").unwrap();
+        assert_eq!(summarize_csv(&empty).unwrap().switches, 0);
         let report = compare_csv(&a, &b).unwrap();
         assert!(report.contains("1% Low FPS: 40.00 -> 50.00 (+10.00, +25.0%)"));
         assert!(report.contains("Статтеры >= 25 мс: 1 -> 0 (-1)"));

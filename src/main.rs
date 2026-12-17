@@ -76,7 +76,11 @@ fn run() -> Result<(), String> {
         let report = benchmark::compare_csv(std::path::Path::new(a), std::path::Path::new(b))
             .map_err(|e| format!("Ошибка сравнения CSV: {e}"))?;
         if let Some(out) = args.get(pos + 3) {
-            std::fs::write(out, &report).map_err(|e| e.to_string())?;
+            // A mistyped output path must not truncate either input CSV.
+            use std::io::Write;
+            let mut file = std::fs::File::create_new(out).map_err(|e| e.to_string())?;
+            file.write_all(report.as_bytes())
+                .map_err(|e| e.to_string())?;
         }
         print!("{report}");
         return Ok(());
