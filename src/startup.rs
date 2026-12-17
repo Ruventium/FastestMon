@@ -53,9 +53,10 @@ fn link(path: &Path, exe: &Path, request: Option<bool>) -> io::Result<bool> {
             );
             if dest.to_lowercase() != exe.to_string_lossy().to_lowercase() {
                 return if request == Some(true) {
-                    Err(io::Error::other(
+                    Err(io::Error::other(crate::locale::tr(
+                        "Another copy of FastestMon is already configured to start at sign-in",
                         "В автозагрузке уже есть другая копия FastestMon",
-                    ))
+                    )))
                 } else {
                     Ok(false)
                 };

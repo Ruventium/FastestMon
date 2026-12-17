@@ -7,7 +7,9 @@ mod diagnostic_ui;
 mod font;
 mod frame_view;
 mod frames;
+mod hotkeys;
 mod intel;
+mod locale;
 mod memory;
 mod metrics;
 mod nvidia;
@@ -18,6 +20,7 @@ mod report_zip;
 mod service;
 mod shape;
 mod startup;
+mod theme;
 mod tray;
 mod ui;
 mod verification;
@@ -38,14 +41,8 @@ use windows_sys::Win32::{
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-fn hide_key(index: u8) -> (u16, &'static str) {
-    match index {
-        1 => (VK_PRIOR, "Page Up"),
-        2 => (VK_NEXT, "Page Down"),
-        _ => (VK_F8, "Alt+F8"),
-    }
-}
 fn main() {
+    locale::Language::Auto.activate();
     if diagnostic_ui::dispatch(false) {
         return;
     }
@@ -67,14 +64,24 @@ fn main() {
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().collect();
     if let Some(pos) = args.iter().position(|a| a == "--compare") {
-        let a = args
-            .get(pos + 1)
-            .ok_or_else(|| "Использование: --compare <a.csv> <b.csv> [out.txt]".to_owned())?;
-        let b = args
-            .get(pos + 2)
-            .ok_or_else(|| "Использование: --compare <a.csv> <b.csv> [out.txt]".to_owned())?;
+        let a = args.get(pos + 1).ok_or_else(|| {
+            crate::locale::tr(
+                "Usage — --compare <a.csv> <b.csv> [out.txt]",
+                "Использование: --compare <a.csv> <b.csv> [out.txt]",
+            )
+            .to_owned()
+        })?;
+        let b = args.get(pos + 2).ok_or_else(|| {
+            crate::locale::tr(
+                "Usage — --compare <a.csv> <b.csv> [out.txt]",
+                "Использование: --compare <a.csv> <b.csv> [out.txt]",
+            )
+            .to_owned()
+        })?;
         let report = benchmark::compare_csv(std::path::Path::new(a), std::path::Path::new(b))
-            .map_err(|e| format!("Ошибка сравнения CSV: {e}"))?;
+            .map_err(|e| {
+                crate::local_format!("CSV comparison failed — {e}", "Ошибка сравнения CSV: {e}")
+            })?;
         if let Some(out) = args.get(pos + 3) {
             // A mistyped output path must not truncate either input CSV.
             use std::io::Write;
@@ -105,6 +112,8 @@ fn run() -> Result<(), String> {
         Config::open(&path)
     }
     .map_err(|e| format!("{} — {e}", path.display()))?;
+    cfg.language.activate();
+    let mut active_language = cfg.language;
     if !smoke {
         if cfg.elevate
             && args.len() == 1
@@ -283,56 +292,28 @@ fn run() -> Result<(), String> {
         if window.is_null() {
             return Err(std::io::Error::last_os_error().to_string());
         }
-        let mut canvas = Canvas::new(window).ok_or("Ошибка GDI")?;
+        let mut canvas = Canvas::new(window)
+            .ok_or(crate::locale::tr("GDI initialization failed", "Ошибка GDI"))?;
         let display = probe::display::DisplayWatch::new(window);
         let mut last_display = "";
         let mut display_off_seen = false;
         let tray = (!smoke).then(|| tray::Tray::install(window, module));
-        let mut keys = Vec::new();
-        let mut hide_id = 2;
+        let (mut keys, conflict) = if smoke {
+            (hotkeys::Shortcuts::default(), false)
+        } else {
+            hotkeys::Shortcuts::start(window, &cfg)
+        };
         let mut settings = !error.is_empty() || args.iter().any(|v| v == "--settings");
-        if !smoke {
-            for (id, (key, modifier, title)) in [
-                (VK_F7, MOD_ALT, "Профиль"),
-                (VK_F8, MOD_ALT, "Вид"),
-                (VK_F10, 0, "Меню"),
-                (VK_F12, MOD_ALT, "Выход"),
-                (VK_F11, MOD_ALT, "Запись CSV"),
-                (VK_F5, MOD_ALT, "Сброс статистики"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if id == 1 && cfg.hide_key != 0 {
-                    let (vk, label) = hide_key(cfg.hide_key);
-                    if RegisterHotKey(window, 2, MOD_NOREPEAT, vk as u32) != 0 {
-                        keys.push(format!("{title} {label}"));
-                        continue;
-                    }
-                    error = format!("{label} занята. Проверьте клавишу в трее.");
-                    settings = true;
-                }
-                let mut label = "занято".to_owned();
-                for mods in [modifier, MOD_CONTROL | MOD_ALT, MOD_CONTROL | MOD_SHIFT] {
-                    if RegisterHotKey(window, id as i32 + 1, mods | MOD_NOREPEAT, key as u32) != 0 {
-                        label = format!(
-                            "{}F{}",
-                            match mods {
-                                0 => "",
-                                MOD_ALT => "Alt+",
-                                3 => "Ctrl+Alt+",
-                                _ => "Ctrl+Shift+",
-                            },
-                            key - VK_F1 + 1
-                        );
-                        break;
-                    }
-                    settings = true;
-                }
-                keys.push(format!("{title} {label}"));
+        if conflict {
+            if error.is_empty() {
+                error = locale::tr(
+                    "Some shortcuts were busy. Select a row to change the active shortcut.",
+                    "Часть клавиш занята. Нажмите на строку, чтобы изменить сочетание.",
+                )
+                .to_owned();
             }
+            settings = true;
         }
-        let mut labels = keys.join("    ");
         let mut last_mode = None;
         let mut previous = None;
         let mut size = ui::MENU;
@@ -348,7 +329,7 @@ fn run() -> Result<(), String> {
             }
             if owner.as_ref().is_some_and(tray::Instance::requested) {
                 if !settings {
-                    draft = cfg.clone();
+                    draft = cfg.edit_for(&focus.recent);
                     settings = true;
                     error.clear();
                 }
@@ -361,13 +342,7 @@ fn run() -> Result<(), String> {
                     tray::COMMAND => {
                         let choice = if msg.wParam == 0 {
                             tray.as_ref().map_or(0, |t| {
-                                t.menu(
-                                    visible,
-                                    settings,
-                                    &focus,
-                                    &cfg,
-                                    keys[1].trim_start_matches("Вид "),
-                                )
+                                t.menu(visible, settings, &focus, &cfg, &keys.labels(&cfg, &cfg)[1])
                             })
                         } else {
                             msg.wParam
@@ -382,7 +357,7 @@ fn run() -> Result<(), String> {
                         match choice {
                             tray::SETTINGS => {
                                 if !settings {
-                                    draft = cfg.clone();
+                                    draft = cfg.edit_for(&focus.recent);
                                     settings = true;
                                     error.clear();
                                 }
@@ -417,6 +392,13 @@ fn run() -> Result<(), String> {
                                 match next.save(&path) {
                                     Ok(()) => {
                                         draft.app_profiles.clone_from(&next.app_profiles);
+                                        if settings && app == &focus.recent {
+                                            draft.editing_app = next
+                                                .app_profiles
+                                                .contains_key(app)
+                                                .then(|| app.clone());
+                                            draft.current = next.profile_for(app);
+                                        }
                                         cfg = next;
                                     }
                                     Err(e) => {
@@ -455,9 +437,10 @@ fn run() -> Result<(), String> {
                                         SW_SHOWNORMAL,
                                     );
                                     if rc as isize <= 32 {
-                                        Err(std::io::Error::other(
+                                        Err(std::io::Error::other(crate::locale::tr(
+                                            "Could not open the recordings folder",
                                             "Не удалось открыть папку замеров",
-                                        ))
+                                        )))
                                     } else {
                                         Ok(())
                                     }
@@ -471,7 +454,19 @@ fn run() -> Result<(), String> {
                             _ => {}
                         }
                     }
-                    WM_HOTKEY => match msg.wParam {
+                    WM_KEYDOWN | WM_SYSKEYDOWN | WM_HOTKEY
+                        if settings && draft.listening.is_some() =>
+                    {
+                        if let Some(i) = draft.listening {
+                            let result = if msg.message == WM_HOTKEY {
+                                keys.capture_registered(&mut draft, i, msg.wParam)
+                            } else {
+                                hotkeys::key_down(&mut draft, i, msg.wParam as u16)
+                            };
+                            error = result.err().unwrap_or_default();
+                        }
+                    }
+                    WM_HOTKEY => match keys.slot(msg.wParam).map(|slot| slot + 1).unwrap_or(0) {
                         1 => {
                             if !settings {
                                 draft = cfg.clone();
@@ -479,9 +474,9 @@ fn run() -> Result<(), String> {
                             }
                             action = Action::Apply;
                         }
-                        id if id == hide_id => visible = !visible,
+                        2 => visible = !visible,
                         3 => {
-                            draft = cfg.clone();
+                            draft = cfg.edit_for(&focus.recent);
                             settings = !settings;
                             error.clear();
                         }
@@ -502,7 +497,11 @@ fn run() -> Result<(), String> {
                         if draft.general && (320..464).contains(&x) && (12..44).contains(&y) {
                             advanced = false;
                         }
+                        let editing_key = draft.listening.is_some();
                         action = ui::menu_click(&mut draft, x, y, advanced);
+                        if editing_key || draft.listening.is_some() {
+                            error.clear();
+                        }
                     }
                     _ => {
                         TranslateMessage(&msg);
@@ -524,6 +523,14 @@ fn run() -> Result<(), String> {
                         match std::env::current_exe().and_then(|exe| {
                             std::process::Command::new(exe)
                                 .arg("--diagnostics")
+                                .args([
+                                    "--lang",
+                                    locale::tr("en", "ru"),
+                                    "--theme",
+                                    draft.theme.code(),
+                                    "--accent",
+                                    &draft.accent.to_string(),
+                                ])
                                 .args(draft.system_font.then_some("--system-font"))
                                 .spawn()
                         }) {
@@ -531,27 +538,35 @@ fn run() -> Result<(), String> {
                                 diagnostic = Some(child);
                                 error.clear();
                             }
-                            Err(e) => error = format!("Ошибка диагностики • {e}"),
+                            Err(e) => {
+                                error = crate::local_format!(
+                                    "Diagnostics failed • {e}",
+                                    "Ошибка диагностики • {e}"
+                                )
+                            }
                         }
                     } else {
-                        error = "Окно диагностики уже открыто".into();
+                        error = crate::locale::tr(
+                            "Diagnostics are already open",
+                            "Окно диагностики уже открыто",
+                        )
+                        .into();
                     }
                 }
                 Action::Apply => {
-                    // Reserve the replacement before releasing the working key.
-                    let rebind = !smoke
-                        && cfg.hide_key != draft.hide_key
-                        && keys[1] != format!("Вид {}", hide_key(draft.hide_key).1);
-                    let id = if hide_id == 2 { 7 } else { 2 };
-                    let (vk, label) = hide_key(draft.hide_key);
-                    let mods = if draft.hide_key == 0 { MOD_ALT } else { 0 };
-                    if rebind
-                        && RegisterHotKey(window, id as i32, MOD_NOREPEAT | mods, vk as u32) == 0
-                    {
-                        settings = true;
-                        error = format!("{label} занята. Выберите другую клавишу.");
-                        continue;
-                    }
+                    let candidate = draft.applied(&cfg);
+                    let staged = if smoke {
+                        keys.clone()
+                    } else {
+                        match keys.stage(window, &cfg, &candidate) {
+                            Ok(next) => next,
+                            Err(message) => {
+                                settings = true;
+                                error = message;
+                                continue;
+                            }
+                        }
+                    };
                     let startup_changed = cfg.startup != draft.startup;
                     let result = if startup_changed {
                         startup::set(draft.startup).map(|_| ())
@@ -559,36 +574,36 @@ fn run() -> Result<(), String> {
                         Ok(())
                     };
                     match result.and_then(|()| {
-                        draft.save(&path).inspect_err(|_| {
+                        candidate.save(&path).inspect_err(|_| {
                             if startup_changed {
                                 let _ = startup::set(cfg.startup);
                             }
                         })
                     }) {
                         Ok(()) => {
-                            if rebind {
-                                UnregisterHotKey(window, hide_id as i32);
-                                hide_id = id;
-                                keys[1] = format!("Вид {label}");
-                                labels = keys.join("    ");
-                            }
-                            draft.general = false;
-                            cfg = draft.clone();
+                            keys = staged;
+                            cfg = candidate;
                             settings = false;
                             visible = true;
                             error.clear();
                         }
                         Err(e) => {
                             settings = true;
-                            if rebind {
-                                UnregisterHotKey(window, id as i32);
-                            }
                             error = e.to_string();
                         }
                     }
                 }
                 Action::Cancel => settings = false,
                 _ => {}
+            }
+            let language = if settings {
+                draft.language
+            } else {
+                cfg.language
+            };
+            if language != active_language {
+                active_language = language;
+                language.activate();
             }
             if let Ok((origin, result)) = rx.try_recv()
                 && last_request.as_ref() == Some(&origin)
@@ -655,7 +670,11 @@ fn run() -> Result<(), String> {
                 toggle_record = false;
                 draft = cfg.clone();
                 settings = true;
-                error = "Для записи выберите игру или разрешите приложение в трее.".into();
+                error = crate::locale::tr(
+                    "Select a game or allow the app in the tray menu to start recording.",
+                    "Для записи выберите игру или разрешите приложение в трее.",
+                )
+                .into();
             }
             if toggle_record || recording.as_ref().is_some_and(benchmark::Recording::ended) {
                 toggle_record = false;
@@ -768,7 +787,12 @@ fn run() -> Result<(), String> {
             };
             if let Some(r) = &recording {
                 summary = if summary.is_empty() {
-                    format!("REC    PID {}    {} кадров", r.pid, r.count)
+                    crate::local_format!(
+                        "REC    PID {}    {} frames",
+                        "REC    PID {}    {} кадров",
+                        r.pid,
+                        r.count
+                    )
                 } else {
                     format!("REC   {summary}")
                 };
@@ -902,7 +926,7 @@ fn run() -> Result<(), String> {
                             &draft,
                             advanced,
                             package_status,
-                            &labels,
+                            &keys.labels(&cfg, &draft),
                             if error.is_empty() && recording.is_some() {
                                 &summary
                             } else {
@@ -980,11 +1004,17 @@ fn run() -> Result<(), String> {
                     "avg_ms=NA avg_fps=NA".into()
                 };
                 if samples < 2 || data.total == 0 || data.ram_rows.is_empty() {
-                    validation = Err("Нет данных памяти".to_string());
+                    validation =
+                        Err(crate::locale::tr("No memory readings", "Нет данных памяти")
+                            .to_string());
                 } else if args.iter().any(|a| a == "--require-frames")
                     && (intervals < 2 || first_frame == last_frame || frames.is_empty())
                 {
-                    validation = Err("Нет устойчивого потока кадров".to_string());
+                    validation = Err(crate::locale::tr(
+                        "No stable frame stream",
+                        "Нет устойчивого потока кадров",
+                    )
+                    .to_string());
                 }
                 log.push_str(&format!("{}\n", capture.diagnostics()));
                 if verify_switch {
@@ -1006,7 +1036,7 @@ fn run() -> Result<(), String> {
                 if display_off_seen
                     && (verify_switch || args.iter().any(|a| a == "--require-frames"))
                 {
-                    validation=Err("Во время замера дисплей был выключен. Повторите тест с включённым экраном.".into());
+                    validation=Err(crate::locale::tr("The display turned off during measurement. Repeat with the display on.", "Во время замера дисплей был выключен. Повторите тест с включённым экраном.").into());
                 }
                 for (name, ages) in &mut ages {
                     ages.sort_unstable_by(f64::total_cmp);
@@ -1043,13 +1073,18 @@ fn run() -> Result<(), String> {
             );
         }
         drop(display);
+        drop(keys);
         drop(tray);
         DestroyWindow(window);
         drop(rx);
         drop(control);
-        worker
-            .join()
-            .map_err(|_| "Ошибка потока сбора показателей".to_owned())?;
+        worker.join().map_err(|_| {
+            crate::locale::tr(
+                "Sensor worker stopped unexpectedly",
+                "Ошибка потока сбора показателей",
+            )
+            .to_owned()
+        })?;
         if let Some(r) = recording {
             r.finish().map_err(|e| e.to_string())?;
         }

@@ -1,35 +1,15 @@
+pub use crate::frame_view::FrameView;
+use crate::theme::{Palette, Theme, rgb};
 use crate::{config::*, metrics::*};
 use std::ptr::null_mut;
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*};
-const BG: u32 = 0x10111b;
-const BOX: u32 = 0x222437;
-const INK: u32 = 0xf0f4fb;
-const DIM: u32 = 0xaab7c9;
-const ACCENT: u32 = 0xbb9aff;
-const BLUE: u32 = 0x81baff;
-const LILAC: u32 = 0x7ee5c7;
-fn rgb(v: u32) -> u32 {
-    v.swap_bytes() >> 8
-}
-pub use crate::frame_view::FrameView;
-const WAIT_COLOR: u32 = 0xffc47e;
-const WARN_COLOR: u32 = 0xff6b6b;
-fn accent_color(id: u8) -> u32 {
-    match id {
-        1 => 0x5eead4,
-        2 => 0xfbbf24,
-        3 => 0x4ade80,
-        4 => 0xf0f4fb,
-        _ => ACCENT,
-    }
-}
 fn accent_name(id: u8) -> &'static str {
     match id {
-        1 => "Бирюза",
-        2 => "Янтарь",
-        3 => "Зелёный",
-        4 => "Белый",
-        _ => "Фиолет",
+        1 => crate::locale::tr("Teal", "Бирюза"),
+        2 => crate::locale::tr("Amber", "Янтарь"),
+        3 => crate::locale::tr("Green", "Зелёный"),
+        4 => crate::locale::tr("Neutral", "Нейтр."),
+        _ => crate::locale::tr("Violet", "Фиолет"),
     }
 }
 fn block_order_name(id: u8) -> &'static str {
@@ -47,6 +27,7 @@ enum Graph {
 
 pub struct Canvas {
     dc: HDC,
+    palette: std::cell::Cell<Palette>,
     bitmap: HBITMAP,
     old: HGDIOBJ,
     fonts: [[HFONT; 3]; 2],
@@ -76,6 +57,7 @@ impl Canvas {
                 fonts,
                 registration,
                 system_font: std::cell::Cell::new(false),
+                palette: std::cell::Cell::new(Theme::default().palette(0)),
                 extent: (1024, 1400),
                 mapping: ((1, 1), (1, 1)),
             };
@@ -93,11 +75,19 @@ impl Canvas {
                 let extent = (physical.0.max(self.extent.0), physical.1.max(self.extent.1));
                 let next = CreateCompatibleBitmap(self.dc, extent.0, extent.1);
                 if next.is_null() {
-                    return Err("Недостаточно памяти для панели".into());
+                    return Err(crate::locale::tr(
+                        "Not enough memory for the panel",
+                        "Недостаточно памяти для панели",
+                    )
+                    .into());
                 }
                 if SelectObject(self.dc, next).is_null() {
                     DeleteObject(next);
-                    return Err("Не удалось выбрать буфер панели".into());
+                    return Err(crate::locale::tr(
+                        "Could not select the panel buffer",
+                        "Не удалось выбрать буфер панели",
+                    )
+                    .into());
                 }
                 DeleteObject(self.bitmap);
                 self.bitmap = next;
@@ -107,7 +97,11 @@ impl Canvas {
                 || SetWindowExtEx(self.dc, logical.0, logical.1, null_mut()) == 0
                 || SetViewportExtEx(self.dc, physical.0, physical.1, null_mut()) == 0
             {
-                return Err("Не удалось установить масштаб панели".into());
+                return Err(crate::locale::tr(
+                    "Could not set the panel scale",
+                    "Не удалось установить масштаб панели",
+                )
+                .into());
             }
         }
         self.mapping = (logical, physical);
@@ -175,16 +169,28 @@ impl Canvas {
         }
     }
     fn pill(&self, x: i32, y: i32, w: i32, h: i32, d: i32, color: u32) {
+        let colors = self.palette.get();
         let rect = RECT {
             left: x,
             top: y,
             right: x + w,
             bottom: y + h,
         };
-        crate::shape::rounded(self.dc, rect, d, color, if color == BG { BOX } else { BG });
+        crate::shape::rounded(
+            self.dc,
+            rect,
+            d,
+            color,
+            if color == colors.bg {
+                colors.tile
+            } else {
+                colors.bg
+            },
+        );
     }
     fn switch(&self, x: i32, y: i32, on: bool, accent: u32) {
-        let track = if on { accent } else { 0x414b60 };
+        let colors = self.palette.get();
+        let track = if on { accent } else { colors.off };
         self.pill(x, y, 36, 20, 20, track);
         let left = x + if on { 19 } else { 3 };
         let thumb = RECT {
@@ -193,51 +199,92 @@ impl Canvas {
             right: left + 14,
             bottom: y + 17,
         };
-        crate::shape::rounded(self.dc, thumb, 14, if on { BG } else { INK }, track);
+        crate::shape::rounded(
+            self.dc,
+            thumb,
+            14,
+            if on { colors.bg } else { colors.ink },
+            track,
+        );
     }
     pub fn settings(
         &self,
         c: &Config,
         advanced: bool,
         package_status: &str,
-        keys: &str,
+        keys: &[String],
         error: &str,
     ) -> (i32, i32) {
+        let colors = c.theme.palette(c.accent);
+        self.palette.set(colors);
         self.system_font.set(c.system_font);
-        let accent = accent_color(c.accent);
-        self.rect(0, 0, MENU.0, MENU.1, BG);
-        self.text(20, 12, 144, "Настройки", INK, 2);
-        self.pill(164, 12, 144, 32, 12, if c.general { accent } else { BOX });
+        let accent = colors.accent;
+        self.rect(0, 0, MENU.0, MENU.1, colors.bg);
+        self.text(
+            20,
+            12,
+            144,
+            crate::locale::tr("Settings", "Настройки"),
+            colors.ink,
+            2,
+        );
+        self.pill(
+            164,
+            12,
+            144,
+            32,
+            12,
+            if c.general { accent } else { colors.tile },
+        );
         self.text(
             170,
             17,
             132,
             if c.general {
-                "‹ Профили"
+                crate::locale::tr("‹ Profiles", "‹ Профили")
             } else {
-                "Общие"
+                crate::locale::tr("General", "Общие")
             },
-            if c.general { BG } else { accent },
+            if c.general { colors.bg } else { accent },
             7,
         );
         for (x, label) in [
             (
                 320,
                 if advanced && !c.general {
-                    "‹ Основные"
+                    crate::locale::tr("‹ Basic", "‹ Основные")
                 } else {
-                    "Подробнее ›"
+                    crate::locale::tr("Details ›", "Подробнее ›")
                 },
             ),
-            (476, "Диагностика"),
+            (476, crate::locale::tr("Diagnostics", "Диагностика")),
         ] {
-            self.pill(x, 12, 144, 32, 12, BOX);
+            self.pill(x, 12, 144, 32, 12, colors.tile);
             self.text(x + 6, 17, 132, label, accent, 7);
         }
         if c.general {
-            self.text(20, 65, 262, "Для всех профилей", INK, 1);
-            self.pill(302, 59, 318, 34, 9, BOX);
-            self.text(316, 65, 82, "Шрифт", DIM, 0);
+            for (x, w, label, selected) in [
+                (
+                    20,
+                    186,
+                    crate::locale::tr("Language", "Язык"),
+                    c.language.name(),
+                ),
+                (214, 180, crate::locale::tr("Theme", "Тема"), c.theme.name()),
+            ] {
+                self.pill(x, 59, w, 34, 10, colors.tile);
+                self.text(x + 10, 65, 78, label, colors.muted, 0);
+                self.text(x + 82, 65, w - 91, &format!("{selected}  ›"), accent, 4);
+            }
+            self.pill(402, 59, 218, 34, 10, colors.tile);
+            self.text(
+                412,
+                65,
+                54,
+                crate::locale::tr("Font", "Шрифт"),
+                colors.muted,
+                0,
+            );
             let face = if !self.registration.available() {
                 "Segoe UI"
             } else if c.system_font {
@@ -245,65 +292,97 @@ impl Canvas {
             } else {
                 "IBM Plex Sans   ›"
             };
-            self.text(404, 65, 200, face, accent, 4);
+            self.text(468, 65, 140, face, accent, 4);
+            let hide_key = crate::hotkeys::requested(c, 1).label();
             let toggle = |on| {
                 if on {
-                    "Включено"
+                    crate::locale::tr("On", "Включено")
                 } else {
-                    "Выключено"
+                    crate::locale::tr("Off", "Выключено")
                 }
             };
             for (i, (title, value, note)) in [
                 (
-                    "Показывать оверлей",
+                    crate::locale::tr("Show overlay", "Показывать оверлей"),
                     if c.everywhere {
-                        "Во всех окнах"
+                        crate::locale::tr("All apps", "Во всех окнах")
                     } else {
-                        "Только в играх"
+                        crate::locale::tr("Games only", "Только в играх")
                     },
-                    "Для отдельной программы откройте её и нажмите ПКМ по значку в трее.",
+                    crate::locale::tr(
+                        "Open an app and right-click the tray icon to set a rule for it.",
+                        "Для отдельной программы откройте её и нажмите ПКМ по значку в трее.",
+                    ),
                 ),
                 (
-                    "Скрыть или вернуть",
-                    crate::hide_key(c.hide_key).1,
-                    "Выбранная клавиша будет действовать во всех приложениях.",
+                    crate::locale::tr("Toggle overlay", "Скрыть или вернуть"),
+                    hide_key.as_str(),
+                    crate::locale::tr(
+                        "This key works across all apps.",
+                        "Выбранная клавиша будет действовать во всех приложениях.",
+                    ),
                 ),
                 (
-                    "Запускать при входе в Windows",
+                    crate::locale::tr("Start at sign-in", "Запускать при входе в Windows"),
                     toggle(c.startup),
-                    "Ярлык ведёт к этой копии FastestMon. Не перемещайте её после настройки.",
+                    crate::locale::tr(
+                        "The shortcut points to this copy of FastestMon. Keep it in this folder.",
+                        "Ярлык ведёт к этой копии FastestMon. Не перемещайте её после настройки.",
+                    ),
                 ),
                 (
-                    "Запрашивать права администратора",
+                    crate::locale::tr(
+                        "Ask for administrator access",
+                        "Запрашивать права администратора",
+                    ),
                     toggle(c.elevate),
-                    "При обычном запуске появится UAC. При отказе часть датчиков недоступна.",
+                    crate::locale::tr(
+                        "Windows will ask for consent at launch. Some sensors need this access.",
+                        "При обычном запуске появится UAC. При отказе часть датчиков недоступна.",
+                    ),
                 ),
             ]
             .iter()
             .enumerate()
             {
                 let y = 100 + 98 * i as i32;
-                self.pill(20, y, 600, 88, 12, BOX);
-                self.text(36, y + 14, 368, title, INK, 1);
-                self.pill(414, y + 8, 192, 34, 9, BG);
+                self.pill(20, y, 600, 88, 12, colors.tile);
+                self.text(36, y + 14, 368, title, colors.ink, 1);
+                self.pill(414, y + 8, 192, 34, 9, colors.bg);
                 self.text(428, y + 14, 160, value, accent, 1);
-                self.text(36, y + 51, 568, note, DIM, 0);
+                self.text(36, y + 51, 568, note, colors.muted, 0);
             }
             let warn = if c.temp_warn_c == 0 {
-                "Порог: Выкл".into()
+                crate::locale::tr("Alert off", "Порог: Выкл").into()
             } else {
-                format!("Порог: ≥ {} °C", c.temp_warn_c)
+                crate::local_format!("Alert ≥ {} °C", "Порог: ≥ {} °C", c.temp_warn_c)
             };
             for (x, title, col) in [
-                (20, format!("Акцент: {}", accent_name(c.accent)), accent),
-                (223, warn, if c.temp_warn_c > 0 { WARN_COLOR } else { INK }),
+                (
+                    20,
+                    crate::local_format!("Accent · {}", "Акцент: {}", accent_name(c.accent)),
+                    accent,
+                ),
+                (
+                    223,
+                    warn,
+                    if c.temp_warn_c > 0 {
+                        colors.danger
+                    } else {
+                        colors.ink
+                    },
+                ),
                 (
                     426,
-                    format!("Блоки: {}", block_order_name(c.block_order)),
-                    INK,
+                    crate::local_format!(
+                        "Order · {}",
+                        "Блоки: {}",
+                        block_order_name(c.block_order)
+                    ),
+                    colors.ink,
                 ),
             ] {
-                self.pill(x, 494, 194, 32, 12, BOX);
+                self.pill(x, 494, 194, 32, 12, colors.tile);
                 self.text(x + 10, 499, 160, &title, col, 0);
                 self.text(x + 174, 499, 14, "›", accent, 1);
             }
@@ -311,19 +390,20 @@ impl Canvas {
                 20,
                 536,
                 600,
-                &format!(
+                &crate::local_format!(
+                    "App rules — {}     ·     CPU — {}",
                     "Правил приложений — {}     ·     CPU — {}",
                     c.rules.len(),
                     match package_status {
-                        "ok" => "PawnIO работает",
-                        "missing" => "нет PawnIO",
-                        "access_denied" => "нужны права",
-                        "unsupported" => "нет поддержки",
-                        "disabled" => "отключён",
-                        _ => "нет данных",
+                        "ok" => crate::locale::tr("PawnIO ready", "PawnIO работает"),
+                        "missing" => crate::locale::tr("PawnIO missing", "нет PawnIO"),
+                        "access_denied" => crate::locale::tr("access required", "нужны права"),
+                        "unsupported" => crate::locale::tr("unsupported", "нет поддержки"),
+                        "disabled" => crate::locale::tr("off", "отключён"),
+                        _ => crate::locale::tr("unavailable", "нет данных"),
                     }
                 ),
-                DIM,
+                colors.muted,
                 0,
             );
             self.text(
@@ -331,201 +411,321 @@ impl Canvas {
                 560,
                 600,
                 if error.is_empty() {
-                    "Нажмите на строку для выбора. Сохраните изменения кнопкой «Применить»."
+                    crate::locale::tr(
+                        "Select a row to change its value. Click Apply to save.",
+                        "Нажмите на строку для выбора. Сохраните изменения кнопкой «Применить».",
+                    )
                 } else {
                     error
                 },
-                if error.is_empty() { DIM } else { WAIT_COLOR },
+                if error.is_empty() {
+                    colors.muted
+                } else {
+                    colors.warning
+                },
                 0,
             );
         } else {
-            for (i, name) in MODES.iter().enumerate() {
+            for (i, name) in modes().iter().enumerate() {
                 let x = 20 + i as i32 * 204;
                 let selected = c.current == i;
-                self.pill(x, 58, 192, 36, 14, if selected { accent } else { BOX });
-                self.text(x + 8, 65, 176, name, if selected { BG } else { INK }, 7);
+                self.pill(
+                    x,
+                    58,
+                    192,
+                    36,
+                    14,
+                    if selected { accent } else { colors.tile },
+                );
+                self.text(
+                    x + 8,
+                    65,
+                    176,
+                    name,
+                    if selected { colors.bg } else { colors.ink },
+                    7,
+                );
             }
             let p = &c.layouts[c.current];
             if advanced {
                 for (i, (label, value)) in options(p, c.current == 2).into_iter().enumerate() {
                     let x = 20 + (i / 8) as i32 * 310;
                     let y = 110 + (i % 8) as i32 * 44;
-                    self.text(x, y + 5, 184, label, INK, 0);
-                    self.pill(x + 184, y, 106, 32, 12, BOX);
+                    self.text(x, y + 5, 184, label, colors.ink, 0);
+                    self.pill(x + 184, y, 106, 32, 12, colors.tile);
                     self.text(
                         x + 193,
                         y + 5,
                         84,
                         &value,
-                        if value == "Выкл" { DIM } else { accent },
+                        if value == crate::locale::tr("Off", "Выкл") {
+                            colors.muted
+                        } else {
+                            accent
+                        },
                         0,
                     );
                     self.text(x + 274, y + 5, 14, "›", accent, 1);
                 }
             } else {
                 for (x, y, title, col) in [
-                    (20, 104, "КАДРЫ", accent),
-                    (20, 247, "ВИДЕОКАРТА", BLUE),
-                    (330, 104, "ПРОЦЕССОР", accent),
-                    (330, 303, "ПАМЯТЬ", LILAC),
+                    (20, 104, crate::locale::tr("FRAMES", "КАДРЫ"), accent),
+                    (
+                        20,
+                        247,
+                        crate::locale::tr("GRAPHICS", "ВИДЕОКАРТА"),
+                        colors.gpu,
+                    ),
+                    (
+                        330,
+                        104,
+                        crate::locale::tr("PROCESSOR", "ПРОЦЕССОР"),
+                        accent,
+                    ),
+                    (
+                        330,
+                        303,
+                        crate::locale::tr("MEMORY", "ПАМЯТЬ"),
+                        colors.memory,
+                    ),
                 ] {
                     self.text(x, y, 144, title, col, 1);
-                    self.rect(x + 140, y + 11, 149, 1, BOX);
+                    self.rect(x + 140, y + 11, 149, 1, colors.tile);
                 }
                 for (id, (x, y)) in CONTROLS.iter().copied().enumerate() {
                     let (name, active) = match id {
-                        14 => ("Статистика FPS", p.lows),
-                        15 => ("Датчики GPU", p.sensors),
-                        _ => (FEATURES[id], p.enabled[id]),
+                        14 => (
+                            crate::locale::tr("FPS statistics", "Статистика FPS"),
+                            p.lows,
+                        ),
+                        15 => (crate::locale::tr("GPU sensors", "Датчики GPU"), p.sensors),
+                        _ => (features()[id], p.enabled[id]),
                     };
                     self.text(
                         x,
                         y,
                         if id == 0 || id == 2 { 145 } else { 244 },
                         name,
-                        if active { INK } else { DIM },
+                        if active { colors.ink } else { colors.muted },
                         0,
                     );
                     if id == 0 || id == 2 {
                         let value = if id == 0 {
-                            format!("{} мс", p.readout_ms)
+                            crate::local_format!("{} ms", "{} мс", p.readout_ms)
                         } else {
-                            format!("{} с", p.graph_seconds)
+                            crate::local_format!("{} s", "{} с", p.graph_seconds)
                         };
-                        self.pill(x + 150, y, 92, 22, 8, BOX);
+                        self.pill(x + 150, y, 92, 22, 8, colors.tile);
                         self.text(x + 158, y, 64, &value, accent, 0);
                         self.text(x + 224, y, 14, "›", accent, 1);
                     }
                     self.switch(x + 253, y + 1, active, accent);
                 }
-                self.rect(20, 394, 600, 1, BOX);
+                self.rect(20, 394, 600, 1, colors.tile);
                 let position = match (p.right, p.bottom) {
-                    (false, false) => "Сверху слева",
-                    (true, false) => "Сверху справа",
-                    (true, true) => "Снизу справа",
-                    (false, true) => "Снизу слева",
+                    (false, false) => crate::locale::tr("Top left", "Сверху слева"),
+                    (true, false) => crate::locale::tr("Top right", "Сверху справа"),
+                    (true, true) => crate::locale::tr("Bottom right", "Снизу справа"),
+                    (false, true) => crate::locale::tr("Bottom left", "Снизу слева"),
                 };
                 for (i, (name, value)) in [
-                    ("Строк в списке", format!("{}", p.rows)),
-                    ("Масштаб", format!("{}%", p.scale)),
-                    ("Непрозрачность", format!("{}%", p.opacity)),
-                    ("Положение", position.to_string()),
+                    (
+                        crate::locale::tr("List rows", "Строк в списке"),
+                        format!("{}", p.rows),
+                    ),
+                    (
+                        crate::locale::tr("Scale", "Масштаб"),
+                        format!("{}%", p.scale),
+                    ),
+                    (
+                        crate::locale::tr("Opacity", "Непрозрачность"),
+                        format!("{}%", p.opacity),
+                    ),
+                    (
+                        crate::locale::tr("Position", "Положение"),
+                        position.to_string(),
+                    ),
                 ]
                 .iter()
                 .enumerate()
                 {
                     let x = 20 + i as i32 * 152;
-                    self.text(x, 403, 144, name, DIM, 0);
-                    self.pill(x, 430, 144, 32, 12, BOX);
+                    self.text(x, 403, 144, name, colors.muted, 0);
+                    self.pill(x, 430, 144, 32, 12, colors.tile);
                     if i < 3 {
                         self.text(x + 12, 435, 18, "−", accent, 1);
                         self.text(x + 119, 435, 18, "+", accent, 1);
-                        self.text(x + 32, 435, 80, value, INK, 7);
+                        self.text(x + 32, 435, 80, value, colors.ink, 7);
                     } else {
-                        self.text(x + 5, 435, 134, value, INK, 7);
+                        self.text(x + 5, 435, 134, value, colors.ink, 7);
                     }
                 }
             }
             if advanced {
                 let gpu = if p.extra.gpu.is_empty() {
-                    "Авто"
+                    crate::locale::tr("Auto", "Авто")
                 } else {
                     &p.extra.gpu
                 };
                 let mon = if p.extra.monitor == 0 {
-                    "Монитор: Авто".into()
+                    crate::locale::tr("Display · Auto", "Монитор: Авто").into()
                 } else {
-                    format!("Монитор: #{}", p.extra.monitor)
+                    crate::local_format!("Display · #{}", "Монитор: #{}", p.extra.monitor)
                 };
-                self.text(20, 468, 160, "Видеокарта", BLUE, 0);
-                self.pill(184, 463, 272, 32, 12, BOX);
-                self.text(196, 468, 238, gpu, INK, 0);
+                self.text(
+                    20,
+                    468,
+                    160,
+                    crate::locale::tr("Graphics card", "Видеокарта"),
+                    colors.gpu,
+                    0,
+                );
+                self.pill(184, 463, 272, 32, 12, colors.tile);
+                self.text(196, 468, 238, gpu, colors.ink, 0);
                 self.text(436, 468, 16, "›", accent, 1);
-                self.pill(464, 463, 156, 32, 12, BOX);
+                self.pill(464, 463, 156, 32, 12, colors.tile);
                 self.text(
                     474,
                     468,
                     124,
                     &mon,
-                    if p.extra.monitor > 0 { accent } else { INK },
+                    if p.extra.monitor > 0 {
+                        accent
+                    } else {
+                        colors.ink
+                    },
                     0,
                 );
                 self.text(600, 468, 16, "›", accent, 1);
-                self.text(20, 510, 160, "Источник GPU", BLUE, 0);
-                for (i, title) in ["Авто", "WDDM", "Intel IGCL", "NVML"].iter().enumerate() {
+                self.text(
+                    20,
+                    510,
+                    160,
+                    crate::locale::tr("GPU source", "Источник GPU"),
+                    colors.gpu,
+                    0,
+                );
+                for (i, title) in [
+                    crate::locale::tr("Auto", "Авто"),
+                    "WDDM",
+                    "Intel IGCL",
+                    "NVML",
+                ]
+                .iter()
+                .enumerate()
+                {
                     let x = 184 + 110 * i as i32;
                     let selected = p.extra.driver as usize == i;
-                    self.pill(x, 505, 106, 32, 12, if selected { accent } else { BOX });
-                    self.text(x + 12, 510, 94, title, if selected { BG } else { INK }, 0);
+                    self.pill(
+                        x,
+                        505,
+                        106,
+                        32,
+                        12,
+                        if selected { accent } else { colors.tile },
+                    );
+                    self.text(
+                        x + 12,
+                        510,
+                        94,
+                        title,
+                        if selected { colors.bg } else { colors.ink },
+                        0,
+                    );
                 }
             }
-            for (i, key) in keys
-                .split("    ")
-                .take(if advanced { 0 } else { 6 })
-                .enumerate()
-            {
-                let x = 20 + 310 * (i % 2) as i32;
-                let y = 474 + 24 * (i / 2) as i32;
-                if let Some((title, shortcut)) = key
-                    .rsplit_once(' ')
-                    .map(|parts| key.strip_prefix("Вид ").map_or(parts, |v| ("Вид", v)))
-                {
-                    self.text(x, y, 168, title, DIM, 0);
-                    self.text(
-                        x + 168,
+            if !advanced {
+                for (i, title) in crate::hotkeys::titles().into_iter().enumerate() {
+                    let x = 20 + 310 * (i % 2) as i32;
+                    let y = 474 + 24 * (i / 2) as i32;
+                    let listening = c.listening == Some(i);
+                    let shortcut = if listening {
+                        crate::locale::tr("Press keys…", "Нажмите…").to_owned()
+                    } else {
+                        keys.get(i)
+                            .cloned()
+                            .unwrap_or_else(|| crate::hotkeys::requested(c, i).label())
+                    };
+                    self.text(x, y, 146, title, colors.muted, 0);
+                    self.pill(
+                        x + 149,
                         y,
-                        120,
-                        shortcut,
-                        if shortcut == "занято" {
-                            0xffaf89
+                        141,
+                        22,
+                        9,
+                        if listening { accent } else { colors.tile },
+                    );
+                    self.text(
+                        x + 152,
+                        y,
+                        135,
+                        &shortcut,
+                        if listening {
+                            colors.bg
+                        } else if shortcut == crate::locale::tr("In use", "Занято") {
+                            colors.warning
                         } else {
-                            INK
+                            colors.ink
                         },
-                        4,
+                        6,
                     );
                 }
             }
             if advanced {
-                self.pill(426, 548, 194, 32, 12, BOX);
+                self.pill(426, 548, 194, 32, 12, colors.tile);
                 self.text(
                     438,
                     553,
                     176,
                     if p.extra.ram_speed {
-                        "Скорость RAM    Вкл"
+                        crate::locale::tr("RAM speed    On", "Скорость RAM    Вкл")
                     } else {
-                        "Скорость RAM    Выкл"
+                        crate::locale::tr("RAM speed    Off", "Скорость RAM    Выкл")
                     },
-                    if p.extra.ram_speed { accent } else { DIM },
+                    if p.extra.ram_speed {
+                        accent
+                    } else {
+                        colors.muted
+                    },
                     0,
                 );
             }
             if advanced && error.is_empty() {
                 let active = p.extra.cpu_sensors.unwrap_or(c.current != 1);
                 let status = if !p.enabled[6] {
-                    "блок CPU выключен"
+                    crate::locale::tr("CPU section off", "блок CPU выключен")
                 } else if !active {
-                    "выкл"
+                    crate::locale::tr("off", "выкл")
                 } else {
                     match package_status {
-                        "ok" => "работает",
-                        "missing" => "не установлен",
-                        "disabled" => "отключено при запуске",
-                        "access_denied" => "нужны права администратора",
-                        "unsupported" => "нет поддержки CPU",
-                        "partial" => "не все данные",
-                        "no_data" => "нет данных",
-                        "" => "проверка после применения",
-                        _ => "ошибка драйвера",
+                        "ok" => crate::locale::tr("ready", "работает"),
+                        "missing" => crate::locale::tr("not installed", "не установлен"),
+                        "disabled" => {
+                            crate::locale::tr("disabled at launch", "отключено при запуске")
+                        }
+                        "access_denied" => {
+                            crate::locale::tr("admin access required", "нужны права администратора")
+                        }
+                        "unsupported" => crate::locale::tr("unsupported CPU", "нет поддержки CPU"),
+                        "partial" => crate::locale::tr("partial data", "не все данные"),
+                        "no_data" => crate::locale::tr("unavailable", "нет данных"),
+                        "" => {
+                            crate::locale::tr("checked after applying", "проверка после применения")
+                        }
+                        _ => crate::locale::tr("driver error", "ошибка драйвера"),
                     }
                 };
-                self.pill(20, 548, 394, 32, 12, BOX);
+                self.pill(20, 548, 394, 32, 12, colors.tile);
                 self.text(
                     32,
                     553,
                     370,
                     &format!("CPU   ·   PawnIO   ·   {status}"),
-                    if active && p.enabled[6] { accent } else { DIM },
+                    if active && p.enabled[6] {
+                        accent
+                    } else {
+                        colors.muted
+                    },
                     0,
                 );
             } else {
@@ -533,29 +733,82 @@ impl Canvas {
                     20,
                     554,
                     if advanced { 400 } else { 600 },
-                    if error.is_empty() {
-                        "Нажмите на время у FPS или графика, чтобы изменить интервал."
-                    } else {
+                    if !error.is_empty() {
                         error
+                    } else if c.listening.is_some() {
+                        crate::locale::tr(
+                            "Press a shortcut. Backspace restores the default. Esc cancels.",
+                            "Нажмите сочетание. Backspace вернёт исходное. Esc отменит выбор.",
+                        )
+                    } else if let Some(app) = c.editing_app.as_ref() {
+                        std::path::Path::new(app)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(app)
+                    } else {
+                        crate::locale::tr(
+                            "Select a shortcut or a timing value to change it.",
+                            "Нажмите на сочетание клавиш или интервал, чтобы изменить его.",
+                        )
                     },
-                    if error.is_empty() { DIM } else { 0xffaf89 },
+                    if error.is_empty() {
+                        colors.muted
+                    } else {
+                        colors.warning
+                    },
                     0,
                 );
             }
         }
-        for (i, label) in ["Выход", "Отмена", "Применить"].iter().enumerate() {
+        for (i, label) in [
+            crate::locale::tr("Exit", "Выход"),
+            crate::locale::tr("Cancel", "Отмена"),
+            crate::locale::tr("Apply", "Применить"),
+        ]
+        .iter()
+        .enumerate()
+        {
             let x = 20 + i as i32 * 204;
-            self.pill(x, 590, 192, 36, 14, if i == 2 { accent } else { BOX });
-            self.text(x + 8, 597, 176, label, if i == 2 { BG } else { INK }, 7);
+            self.pill(
+                x,
+                590,
+                192,
+                36,
+                14,
+                if i == 2 { accent } else { colors.tile },
+            );
+            self.text(
+                x + 8,
+                597,
+                176,
+                label,
+                if i == 2 { colors.bg } else { colors.ink },
+                7,
+            );
         }
         self.preview(c);
         MENU
     }
 
     fn preview(&self, c: &Config) {
-        self.rect(640, 0, 336, 646, 0x191b2a);
-        self.text(660, 16, 200, "Предпросмотр", INK, 1);
-        self.text(828, 16, 128, "Пример данных", DIM, 3);
+        let colors = self.palette.get();
+        self.rect(640, 0, 336, 646, colors.panel);
+        self.text(
+            660,
+            16,
+            200,
+            crate::locale::tr("Preview", "Предпросмотр"),
+            colors.ink,
+            1,
+        );
+        self.text(
+            828,
+            16,
+            128,
+            crate::locale::tr("Sample data", "Пример данных"),
+            colors.muted,
+            3,
+        );
         let layout = &c.layouts[c.current];
         let data = example_data();
         let mut view = FrameView::new();
@@ -575,7 +828,11 @@ impl Canvas {
             String::new()
         };
         if layout.extra.stutter_ms > 0 {
-            summary.push_str(&format!("\n≥ {} мс    0 / 1 000", layout.extra.stutter_ms));
+            summary.push_str(&crate::local_format!(
+                "\n≥ {} ms    0 / 1,000",
+                "\n≥ {} мс    0 / 1 000",
+                layout.extra.stutter_ms
+            ));
         }
         let render = || self.overlay(c, &data, 1, "DXGI ETW", &view, &summary);
         // Measure without painting, then render with the same GDI path as the
@@ -625,22 +882,26 @@ impl Canvas {
             656,
             608,
             300,
-            &format!(
+            &crate::local_format!(
+                "{}  ·  {}%  ·  Opacity {}%",
                 "{}  ·  {}%  ·  Непрозрачность {}%",
-                MODES[c.current], layout.scale, layout.opacity
+                modes()[c.current],
+                layout.scale,
+                layout.opacity
             ),
-            DIM,
+            colors.muted,
             0,
         );
     }
 
     #[allow(clippy::too_many_arguments)]
     fn graph(&self, x: i32, y: i32, w: i32, h: i32, values: &[f64], max: f64, kind: Graph) {
+        let colors = self.palette.get();
         let (c, trace) = match kind {
             Graph::Time(color) => (color, true),
-            Graph::Utilization => (BLUE, false),
+            Graph::Utilization => (colors.gpu, false),
         };
-        self.rect(x, y, w, h, BOX);
+        self.rect(x, y, w, h, colors.tile);
         if values.is_empty() {
             return;
         }
@@ -661,7 +922,7 @@ impl Canvas {
             let height = (bounds[1].y - bounds[0].y).max(1);
             let n = values.len() as i32;
             let brush = CreateSolidBrush(rgb(c));
-            let area = CreateSolidBrush(rgb(crate::shape::mix(BOX, c, 12)));
+            let area = CreateSolidBrush(rgb(crate::shape::mix(colors.tile, c, 12)));
             let mut previous = None;
             for (i, v) in values.iter().enumerate() {
                 if *v <= 0. {
@@ -709,6 +970,8 @@ impl Canvas {
         view: &FrameView,
         summary: &str,
     ) -> (i32, i32) {
+        let colors = c.theme.palette(c.accent);
+        self.palette.set(colors);
         self.system_font.set(c.system_font);
         let p = &c.layouts[c.current];
         let e = p.enabled;
@@ -718,7 +981,7 @@ impl Canvas {
             || (e[13] && p.extra.commit == Some(true))
             || p.extra.core_clocks;
         let w = if wide { 400 } else { 296 };
-        self.rect(0, 0, if c.current == 1 { 1024 } else { w }, 1400, BG);
+        self.rect(0, 0, if c.current == 1 { 1024 } else { w }, 1400, colors.bg);
         let mut y = 8;
         let extras = |mut y: i32| {
             if p.extra.clock {
@@ -731,7 +994,7 @@ impl Canvas {
                     y,
                     w - 24,
                     &format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond),
-                    DIM,
+                    colors.muted,
                     0,
                 );
                 y += 22;
@@ -739,7 +1002,7 @@ impl Canvas {
             if p.extra.battery
                 && let Some(line) = &s.battery
             {
-                self.text(12, y, w - 24, line, LILAC, 0);
+                self.text(12, y, w - 24, line, colors.memory, 0);
                 y += 22;
             }
             for summary in summary.lines() {
@@ -749,9 +1012,9 @@ impl Canvas {
                     w - 24,
                     summary,
                     if summary.starts_with("REC") {
-                        0xffaf89
+                        colors.warning
                     } else {
-                        DIM
+                        colors.muted
                     },
                     0,
                 );
@@ -767,9 +1030,9 @@ impl Canvas {
             "— FPS".into()
         };
         let ms = if avg.is_finite() {
-            format!("{avg:.2} мс")
+            crate::local_format!("{avg:.2} ms", "{avg:.2} мс")
         } else {
-            "— мс".into()
+            crate::locale::tr("— ms", "— мс").into()
         };
         let cpu = pct(s.cpu);
         let gpu = pct(s.gpu_busy);
@@ -815,9 +1078,9 @@ impl Canvas {
                     len,
                     &item,
                     if id <= 1 && view.waiting_ms > 0 {
-                        WAIT_COLOR
+                        colors.warning
                     } else {
-                        INK
+                        colors.ink
                     },
                     1,
                 );
@@ -840,33 +1103,38 @@ impl Canvas {
         }
         if e[0] || e[1] || e[2] {
             if e[0] {
-                self.text(12, y, 150, &fps, INK, 2);
+                self.text(12, y, 150, &fps, colors.ink, 2);
             }
             if e[1] {
-                self.text(w - 140, y + 5, 128, &ms, LILAC, 4);
+                self.text(w - 140, y + 5, 128, &ms, colors.memory, 4);
             }
             if e[0] || e[1] {
                 y += 32;
             }
             let status = match source {
-                "ETW access denied" => "FPS · нужны права или PresentMon",
-                "Waiting for PresentMon frames" => "Ожидание PresentMon",
-                "Waiting for frames" => "Ожидание кадров",
+                "ETW access denied" => crate::locale::tr(
+                    "FPS · access or PresentMon required",
+                    "FPS · нужны права или PresentMon",
+                ),
+                "Waiting for PresentMon frames" => {
+                    crate::locale::tr("Waiting for PresentMon", "Ожидание PresentMon")
+                }
+                "Waiting for frames" => crate::locale::tr("Waiting for frames", "Ожидание кадров"),
                 _ => source,
             };
             if view.waiting_ms > 0 {
-                self.text(12, y, w - 170, status, DIM, 0);
+                self.text(12, y, w - 170, status, colors.muted, 0);
                 self.text(
                     w - 170,
                     y,
                     158,
-                    &format!("Нет пакета {} мс", view.waiting_ms),
-                    WAIT_COLOR,
+                    &crate::local_format!("No data for {} ms", "Нет пакета {} мс", view.waiting_ms),
+                    colors.warning,
                     3,
                 );
                 y += 22;
             } else if full || view.mean.is_none() || !e[0] || !e[1] {
-                self.text(12, y, w - 24, status, DIM, 0);
+                self.text(12, y, w - 24, status, colors.muted, 0);
                 y += 22;
             } else {
                 let short = match source {
@@ -876,7 +1144,7 @@ impl Canvas {
                     "PresentMon" => "PM",
                     _ => "",
                 };
-                self.text(134, y - 27, w - 236, short, DIM, 0);
+                self.text(134, y - 27, w - 236, short, colors.muted, 0);
             }
         }
         y = extras(y);
@@ -893,13 +1161,26 @@ impl Canvas {
         strip: bool,
         (w, mut y): (i32, i32),
     ) -> (i32, i32) {
+        let colors = self.palette.get();
         let p = &c.layouts[c.current];
         let full = c.current == 2;
         let e = p.enabled;
         let table = |video: bool, mut y: i32| {
             for (i, rows, label, extra, col) in [
-                (5, &s.gpu_rows, "VRAM", "Из ОЗУ", BLUE),
-                (13, &s.ram_rows, "RAM", "Коммит", LILAC),
+                (
+                    5,
+                    &s.gpu_rows,
+                    "VRAM",
+                    crate::locale::tr("Shared", "Из ОЗУ"),
+                    colors.gpu,
+                ),
+                (
+                    13,
+                    &s.ram_rows,
+                    "RAM",
+                    crate::locale::tr("Commit", "Коммит"),
+                    colors.memory,
+                ),
             ] {
                 if !e[i] || (i == 5) != video {
                     continue;
@@ -915,27 +1196,34 @@ impl Canvas {
                 let percent = percent.unwrap_or(full);
                 let right = w - if column { 108 } else { 12 };
                 if full || strip || column || !e[i - 1] {
-                    self.rect(12, y, w - 24, 1, BOX);
+                    self.rect(12, y, w - 24, 1, colors.tile);
                     self.text(
                         12,
                         y + 1,
                         146,
                         if full {
-                            "Процесс / PID"
+                            crate::locale::tr("Process / PID", "Процесс / PID")
                         } else {
-                            "Процесс"
+                            crate::locale::tr("Process", "Процесс")
                         },
-                        DIM,
+                        colors.muted,
                         0,
                     );
                     self.text(right - 90, y + 1, 90, label, col, 4);
                     if column {
-                        self.text(right, y + 1, 96, extra, DIM, 3);
+                        self.text(right, y + 1, 96, extra, colors.muted, 3);
                     }
                     y += 24;
                 }
                 if rows.is_empty() {
-                    self.text(12, y, w - 24, "Нет данных", DIM, 0);
+                    self.text(
+                        12,
+                        y,
+                        w - 24,
+                        crate::locale::tr("No data", "Нет данных"),
+                        colors.muted,
+                        0,
+                    );
                     y += if full { 22 } else { 19 };
                 }
                 let mut warning = false;
@@ -945,7 +1233,7 @@ impl Canvas {
                     let active_row = pid != 0 && r.pid == pid;
                     if active_row {
                         let row_h = if full || percent { 36 } else { 20 };
-                        self.pill(6, y - 2, w - 12, row_h, 6, 0x1d2338);
+                        self.pill(6, y - 2, w - 12, row_h, 6, colors.highlight);
                     }
                     let name = r.name.trim_end_matches(".exe");
                     self.text(
@@ -953,7 +1241,7 @@ impl Canvas {
                         y,
                         right - 106,
                         name,
-                        if pid == r.pid { col } else { INK },
+                        if pid == r.pid { col } else { colors.ink },
                         0,
                     );
                     self.text(
@@ -965,15 +1253,22 @@ impl Canvas {
                         } else {
                             r.bytes.map_or_else(|| "—".to_owned(), size)
                         },
-                        INK,
+                        colors.ink,
                         3,
                     );
                     if column {
-                        self.text(right, y, 96, &r.extra.map_or("—".into(), size), DIM, 3);
+                        self.text(
+                            right,
+                            y,
+                            96,
+                            &r.extra.map_or("—".into(), size),
+                            colors.muted,
+                            3,
+                        );
                     }
                     if full || percent {
                         if full {
-                            self.text(12, y + 18, 140, &format!("PID {}", r.pid), DIM, 0);
+                            self.text(12, y + 18, 140, &format!("PID {}", r.pid), colors.muted, 0);
                         }
                         let capacity = if i == 5 { s.capacity } else { Some(s.total) };
                         if percent
@@ -988,12 +1283,12 @@ impl Canvas {
                                 y + 18,
                                 94,
                                 &format!("{:.1}%", ratio * 100.),
-                                DIM,
+                                colors.muted,
                                 3,
                             );
                             let start = if full { 144 } else { 12 };
                             let bar = w - 112 - start;
-                            self.rect(start, y + 27, bar, 3, BOX);
+                            self.rect(start, y + 27, bar, 3, colors.tile);
                             if bytes > 0 {
                                 self.rect(
                                     start,
@@ -1013,37 +1308,54 @@ impl Canvas {
                         let label = if r.name.eq_ignore_ascii_case("csrss.exe")
                             || r.name.eq_ignore_ascii_case("csrss")
                         {
-                            "CSRSS · вкл. общие"
+                            crate::locale::tr("CSRSS · incl. shared", "CSRSS · вкл. общие")
                         } else {
-                            "DWM · вкл. общие"
+                            crate::locale::tr("DWM · incl. shared", "DWM · вкл. общие")
                         };
-                        self.text(12, y, right - 106, label, DIM, 0);
+                        self.text(12, y, right - 106, label, colors.muted, 0);
                         let invalid = r.exceeds(s.video);
                         warning |= invalid;
                         if invalid {
-                            self.text(right - 94, y, 94, "— *", WAIT_COLOR, 3);
+                            self.text(right - 94, y, 94, "— *", colors.warning, 3);
                         } else {
                             self.text(
                                 right - 94,
                                 y,
                                 94,
                                 &r.bytes.map_or_else(|| "—".to_owned(), size),
-                                DIM,
+                                colors.muted,
                                 3,
                             );
                         }
                         if column {
-                            self.text(right, y, 96, &r.extra.map_or("—".into(), size), DIM, 3);
+                            self.text(
+                                right,
+                                y,
+                                96,
+                                &r.extra.map_or("—".into(), size),
+                                colors.muted,
+                                3,
+                            );
                         }
                         y += if full { 22 } else { 19 };
                         if full {
-                            self.text(12, y, 140, &format!("PID {}", r.pid), DIM, 0);
+                            self.text(12, y, 140, &format!("PID {}", r.pid), colors.muted, 0);
                             y += 20;
                         }
                     }
                 }
                 if warning {
-                    self.text(12, y, w - 24, "* Счётчик выше итога VRAM", DIM, 0);
+                    self.text(
+                        12,
+                        y,
+                        w - 24,
+                        crate::locale::tr(
+                            "* Counter exceeds total VRAM usage",
+                            "* Счётчик выше итога VRAM",
+                        ),
+                        colors.muted,
+                        0,
+                    );
                     y += if full { 22 } else { 19 };
                 }
             }
@@ -1053,7 +1365,7 @@ impl Canvas {
             if let (Some(n), Some(d)) = (used, total)
                 && d > 0
             {
-                self.rect(12, y, w - 24, 3, BOX);
+                self.rect(12, y, w - 24, 3, colors.tile);
                 self.rect(
                     12,
                     y,
@@ -1063,7 +1375,7 @@ impl Canvas {
                 );
             }
         };
-        let accent = accent_color(c.accent);
+        let accent = colors.accent;
         let warn = (c.temp_warn_c > 0).then_some(f64::from(c.temp_warn_c));
         let is_hot = |v: Option<f64>| warn.zip(v).is_some_and(|(limit, val)| val >= limit);
         if e[2] {
@@ -1090,14 +1402,14 @@ impl Canvas {
             match block {
                 0 => {
                     if drew_section && !strip && (e[3] || p.sensors || e[4]) && y > 8 {
-                        self.rect(12, y + 4, w - 24, 1, BOX);
+                        self.rect(12, y + 4, w - 24, 1, colors.tile);
                         y += 7;
                     }
                     let before = y;
                     if !strip && e[3] {
                         y += 4;
-                        self.text(12, y, 90, "GPU", BLUE, 1);
-                        self.text(104, y, w - 116, &pct(s.gpu_busy), INK, 4);
+                        self.text(12, y, 90, "GPU", colors.gpu, 1);
+                        self.text(104, y, w - 116, &pct(s.gpu_busy), colors.ink, 4);
                         y += 23;
                     }
                     if p.sensors {
@@ -1109,11 +1421,11 @@ impl Canvas {
                                 y,
                                 w - 24,
                                 if s.gpu.is_empty() {
-                                    "GPU · нет данных"
+                                    crate::locale::tr("GPU · no data", "GPU · нет данных")
                                 } else {
                                     &s.gpu
                                 },
-                                BLUE,
+                                colors.gpu,
                                 0,
                             );
                             y += 22;
@@ -1124,63 +1436,109 @@ impl Canvas {
                                 let hot = is_hot(Some(temp));
                                 lines.push((
                                     format!("GPU    {temp:.1} °C{}", if hot { "  !" } else { "" }),
-                                    if hot { WARN_COLOR } else { DIM },
+                                    if hot { colors.danger } else { colors.muted },
                                 ));
                             }
                             if let Some(f) = t.memory_mhz {
-                                lines.push((format!("VRAM    {f:.0} МГц"), DIM));
+                                lines.push((
+                                    crate::local_format!(
+                                        "VRAM    {f:.0} MHz",
+                                        "VRAM    {f:.0} МГц"
+                                    ),
+                                    colors.muted,
+                                ));
                             }
                             if t.core_mhz.is_some() || t.voltage_mv.is_some() {
                                 let v = t.voltage_mv.map_or("—".into(), |v| format!("{v}"));
                                 lines.push((
-                                    format!("Узел 0    {} МГц    {v} мВ", value(t.core_mhz)),
-                                    DIM,
+                                    crate::local_format!(
+                                        "Node 0    {} MHz    {v} mV",
+                                        "Узел 0    {} МГц    {v} мВ",
+                                        value(t.core_mhz)
+                                    ),
+                                    colors.muted,
                                 ));
                             }
                             if let Some(rpm) = t.fans.first() {
-                                lines.push((format!("Вентилятор    {rpm} об/мин"), DIM));
+                                lines.push((
+                                    crate::local_format!(
+                                        "Fan    {rpm} RPM",
+                                        "Вентилятор    {rpm} об/мин"
+                                    ),
+                                    colors.muted,
+                                ));
                             } else if let Some(pct) = t.fan_percent {
-                                lines.push((format!("Вентилятор    {pct}%"), DIM));
+                                lines.push((
+                                    crate::local_format!("Fan    {pct}%", "Вентилятор    {pct}%"),
+                                    colors.muted,
+                                ));
                             }
                             if let Some(power) = t.power_percent {
-                                lines.push((format!("Мощность    {power:.1}%"), DIM));
+                                lines.push((
+                                    crate::local_format!(
+                                        "Power    {power:.1}%",
+                                        "Мощность    {power:.1}%"
+                                    ),
+                                    colors.muted,
+                                ));
                             }
                             if lines.is_empty() {
-                                lines.push(("WDDM    нет показаний".into(), DIM));
+                                lines.push((
+                                    crate::locale::tr("WDDM    no data", "WDDM    нет показаний")
+                                        .into(),
+                                    colors.muted,
+                                ));
                             }
                             for (line, col) in lines {
                                 self.text(12, y, w - 24, &line, col, 0);
                                 y += 19;
                             }
                         } else if s.telemetry.is_empty() {
-                            self.text(12, y, w - 24, "Датчики GPU недоступны", DIM, 0);
+                            self.text(
+                                12,
+                                y,
+                                w - 24,
+                                crate::locale::tr(
+                                    "GPU sensors unavailable",
+                                    "Датчики GPU недоступны",
+                                ),
+                                colors.muted,
+                                0,
+                            );
                             y += 22;
                         } else {
                             let hot_gpu = is_hot(t.core_c);
                             let hot_vram = is_hot(t.memory_c);
                             let lines = [
                                 (
-                                    format!(
+                                    crate::local_format!(
+                                        "{} °C    {} MHz    {} W{}",
                                         "{} °C    {} МГц    {} Вт{}",
                                         value(t.core_c),
                                         value(t.core_mhz),
                                         value(t.gpu_watts),
                                         if hot_gpu { "  !" } else { "" }
                                     ),
-                                    if hot_gpu { WARN_COLOR } else { DIM },
+                                    if hot_gpu { colors.danger } else { colors.muted },
                                 ),
                                 (
-                                    format!(
+                                    crate::local_format!(
+                                        "VRAM    {} °C    {} MHz{}",
                                         "VRAM    {} °C    {} МГц{}",
                                         value(t.memory_c),
                                         value(t.memory_mhz),
                                         if hot_vram { "  !" } else { "" }
                                     ),
-                                    if hot_vram { WARN_COLOR } else { DIM },
+                                    if hot_vram {
+                                        colors.danger
+                                    } else {
+                                        colors.muted
+                                    },
                                 ),
                                 (
                                     if !t.fans.is_empty() {
-                                        format!(
+                                        crate::local_format!(
+                                            "{} RPM",
                                             "{} об/мин",
                                             t.fans
                                                 .iter()
@@ -1189,11 +1547,14 @@ impl Canvas {
                                                 .join("  /  ")
                                         )
                                     } else if let Some(pct) = t.fan_percent {
-                                        format!("Вентилятор    {pct}%")
+                                        crate::local_format!(
+                                            "Fan    {pct}%",
+                                            "Вентилятор    {pct}%"
+                                        )
                                     } else {
-                                        "Вентиляторы    —".into()
+                                        crate::locale::tr("Fans    —", "Вентиляторы    —").into()
                                     },
-                                    DIM,
+                                    colors.muted,
                                 ),
                             ];
                             for (line, col) in lines {
@@ -1204,10 +1565,10 @@ impl Canvas {
                     }
                     if !strip && e[4] {
                         y += 4;
-                        self.text(12, y, 90, "VRAM", BLUE, 1);
-                        self.text(104, y, w - 116, &memory(s.video, s.capacity), INK, 4);
+                        self.text(12, y, 90, "VRAM", colors.gpu, 1);
+                        self.text(104, y, w - 116, &memory(s.video, s.capacity), colors.ink, 4);
                         y += 23;
-                        meter(s.video, s.capacity, y, BLUE);
+                        meter(s.video, s.capacity, y, colors.gpu);
                         y += 2;
                     }
                     y = table(true, y);
@@ -1217,14 +1578,14 @@ impl Canvas {
                 }
                 1 => {
                     if drew_section && !strip && e[6] && y > 8 {
-                        self.rect(12, y + 4, w - 24, 1, BOX);
+                        self.rect(12, y + 4, w - 24, 1, colors.tile);
                         y += 7;
                     }
                     let before = y;
                     if !strip && e[6] {
                         y += 4;
                         self.text(12, y, 90, "CPU", accent, 1);
-                        self.text(104, y, w - 116, &pct(s.cpu), INK, 4);
+                        self.text(104, y, w - 116, &pct(s.cpu), colors.ink, 4);
                         y += 23;
                     }
                     if e[6]
@@ -1244,17 +1605,20 @@ impl Canvas {
                             (false, false) => "",
                         };
                         let col = if hot_cpu {
-                            WARN_COLOR
+                            colors.danger
                         } else if s.package.throttling == Some(true) {
-                            0xffaf89
+                            colors.warning
                         } else {
-                            DIM
+                            colors.muted
                         };
                         self.text(
                             12,
                             y,
                             w - 24,
-                            &format!("{name}{temp} °C    {watts} Вт{tag}"),
+                            &crate::local_format!(
+                                "{name}{temp} °C    {watts} W{tag}",
+                                "{name}{temp} °C    {watts} Вт{tag}"
+                            ),
                             col,
                             0,
                         );
@@ -1265,8 +1629,8 @@ impl Canvas {
                             12,
                             y,
                             w - 24,
-                            &format!("{} МГц", clocks.join("    ")),
-                            DIM,
+                            &crate::local_format!("{} MHz", "{} МГц", clocks.join("    ")),
+                            colors.muted,
                             0,
                         );
                         y += 22;
@@ -1277,8 +1641,10 @@ impl Canvas {
                             y,
                             w - 24,
                             &s.effective
-                                .map_or("Эфф. —".into(), |v| format!("Эфф. ≈ {v:.0} МГц")),
-                            DIM,
+                                .map_or(crate::locale::tr("Eff. —", "Эфф. —").into(), |v| {
+                                    crate::local_format!("Eff. ≈ {v:.0} MHz", "Эфф. ≈ {v:.0} МГц")
+                                }),
+                            colors.muted,
                             0,
                         );
                         y += 22;
@@ -1294,7 +1660,7 @@ impl Canvas {
                                     y,
                                     36,
                                     &n.to_string(),
-                                    DIM,
+                                    colors.muted,
                                     0,
                                 );
                             }
@@ -1302,7 +1668,14 @@ impl Canvas {
                         }
                     }
                     if p.extra.core_clocks {
-                        self.text(12, y, w - 24, "Ядра   ·   МГц", accent, 0);
+                        self.text(
+                            12,
+                            y,
+                            w - 24,
+                            crate::locale::tr("Cores   ·   MHz", "Ядра   ·   МГц"),
+                            accent,
+                            0,
+                        );
                         y += 22;
                         let columns = ((w - 24) / 92) as usize;
                         for row in s.core_mhz.chunks(columns) {
@@ -1312,14 +1685,21 @@ impl Canvas {
                                     y,
                                     88,
                                     &format!("{core:02}  {mhz}"),
-                                    INK,
+                                    colors.ink,
                                     0,
                                 );
                             }
                             y += 20;
                         }
                         if s.core_mhz.is_empty() {
-                            self.text(12, y, w - 24, "Нет данных", DIM, 0);
+                            self.text(
+                                12,
+                                y,
+                                w - 24,
+                                crate::locale::tr("No data", "Нет данных"),
+                                colors.muted,
+                                0,
+                            );
                             y += 22;
                         }
                     }
@@ -1329,23 +1709,23 @@ impl Canvas {
                 }
                 _ => {
                     if drew_section && !strip && e[12] && y > 8 {
-                        self.rect(12, y + 4, w - 24, 1, BOX);
+                        self.rect(12, y + 4, w - 24, 1, colors.tile);
                         y += 7;
                     }
                     let before = y;
                     if !strip && e[12] {
                         y += 4;
-                        self.text(12, y, 90, "RAM", LILAC, 1);
+                        self.text(12, y, 90, "RAM", colors.memory, 1);
                         self.text(
                             104,
                             y,
                             w - 116,
                             &memory(Some(s.used), Some(s.total)),
-                            INK,
+                            colors.ink,
                             4,
                         );
                         y += 23;
-                        meter(Some(s.used), Some(s.total), y, LILAC);
+                        meter(Some(s.used), Some(s.total), y, colors.memory);
                         y += 2;
                         if s.commit_total > 0 {
                             self.text(
@@ -1356,7 +1736,7 @@ impl Canvas {
                                     "Commit    {}",
                                     memory(Some(s.commit_used), Some(s.commit_total))
                                 ),
-                                DIM,
+                                colors.muted,
                                 0,
                             );
                             y += 22;
@@ -1374,11 +1754,11 @@ impl Canvas {
                             y,
                             w - 24,
                             &if rates.is_empty() {
-                                "RAM    — МТ/с".to_string()
+                                crate::locale::tr("RAM    — MT/s", "RAM    — МТ/с").to_string()
                             } else {
-                                format!("RAM    {rates} МТ/с")
+                                crate::local_format!("RAM    {rates} MT/s", "RAM    {rates} МТ/с")
                             },
-                            LILAC,
+                            colors.memory,
                             0,
                         );
                         y += 22;
@@ -1391,7 +1771,14 @@ impl Canvas {
             }
         }
         if y == 8 {
-            self.text(12, y, w - 24, "Нет выбранных показателей", DIM, 0);
+            self.text(
+                12,
+                y,
+                w - 24,
+                crate::locale::tr("No metrics selected", "Нет выбранных показателей"),
+                colors.muted,
+                0,
+            );
             y += 24;
         }
         (w, y + 8)
@@ -1411,9 +1798,9 @@ impl Drop for Canvas {
 }
 fn size(b: u64) -> String {
     if b >= 1 << 30 {
-        format!("{:.2} ГиБ", b as f64 / 1073741824.)
+        crate::local_format!("{:.2} GiB", "{:.2} ГиБ", b as f64 / 1073741824.)
     } else {
-        format!("{:.1} МиБ", b as f64 / 1048576.)
+        crate::local_format!("{:.1} MiB", "{:.1} МиБ", b as f64 / 1048576.)
     }
 }
 fn pct(v: Option<f64>) -> String {
@@ -1421,7 +1808,8 @@ fn pct(v: Option<f64>) -> String {
 }
 fn memory(v: Option<u64>, cap: Option<u64>) -> String {
     match (v, cap) {
-        (Some(v), Some(c)) if c > 0 => format!(
+        (Some(v), Some(c)) if c > 0 => crate::local_format!(
+            "{:.1} / {:.1} GiB",
             "{:.1} / {:.1} ГиБ",
             v as f64 / 1073741824.,
             c as f64 / 1073741824.
@@ -1467,34 +1855,46 @@ fn options(p: &Layout, full: bool) -> [(&'static str, String); 16] {
     let e = &p.extra;
     let flag = |on: bool| {
         if on {
-            "Вкл".to_owned()
+            crate::locale::tr("On", "Вкл").to_owned()
         } else {
-            "Выкл".to_owned()
+            crate::locale::tr("Off", "Выкл").to_owned()
         }
     };
     let ms = |x: u16, default: &str| {
         if x == 0 {
             default.to_owned()
         } else {
-            format!("{x} мс")
+            crate::local_format!("{x} ms", "{x} мс")
         }
     };
     let rows = |n: usize| {
         if n == 0 {
-            format!("Общ. {}", p.rows)
+            crate::local_format!("Default {}", "Общ. {}", p.rows)
         } else {
             n.to_string()
         }
     };
     [
-        ("Часы", flag(e.clock)),
-        ("Батарея", flag(e.battery)),
-        ("Подписи потоков", flag(e.thread_labels)),
-        ("Частоты ядер", flag(e.core_clocks)),
-        ("Порог статтера", ms(e.stutter_ms, "Выкл")),
-        ("Шкала графика", ms(e.graph_max, "Авто")),
+        (crate::locale::tr("Clock", "Часы"), flag(e.clock)),
+        (crate::locale::tr("Battery", "Батарея"), flag(e.battery)),
         (
-            "Высота графика",
+            crate::locale::tr("Thread labels", "Подписи потоков"),
+            flag(e.thread_labels),
+        ),
+        (
+            crate::locale::tr("Core clocks", "Частоты ядер"),
+            flag(e.core_clocks),
+        ),
+        (
+            crate::locale::tr("Stutter threshold", "Порог статтера"),
+            ms(e.stutter_ms, crate::locale::tr("Off", "Выкл")),
+        ),
+        (
+            crate::locale::tr("Graph range", "Шкала графика"),
+            ms(e.graph_max, crate::locale::tr("Auto", "Авто")),
+        ),
+        (
+            crate::locale::tr("Graph height", "Высота графика"),
             format!(
                 "{} px",
                 if e.graph_height == 0 {
@@ -1504,21 +1904,42 @@ fn options(p: &Layout, full: bool) -> [(&'static str, String); 16] {
                 }
             ),
         ),
-        ("Статистика FPS", flag(p.lows)),
-        ("Строк VRAM", rows(e.gpu_rows)),
-        ("Общая GPU", flag(e.shared.unwrap_or(full))),
-        ("Доля VRAM", flag(e.gpu_percent.unwrap_or(full))),
-        ("Строк RAM", rows(e.ram_rows)),
-        ("Коммит RAM", flag(e.commit.unwrap_or(full))),
-        ("Доля RAM", flag(e.ram_percent.unwrap_or(full))),
-        ("Средний FPS", flag(!e.hide_avg)),
         (
-            "Низкие FPS",
+            crate::locale::tr("FPS statistics", "Статистика FPS"),
+            flag(p.lows),
+        ),
+        (
+            crate::locale::tr("VRAM rows", "Строк VRAM"),
+            rows(e.gpu_rows),
+        ),
+        (
+            crate::locale::tr("Shared GPU memory", "Общая GPU"),
+            flag(e.shared.unwrap_or(full)),
+        ),
+        (
+            crate::locale::tr("VRAM share", "Доля VRAM"),
+            flag(e.gpu_percent.unwrap_or(full)),
+        ),
+        (crate::locale::tr("RAM rows", "Строк RAM"), rows(e.ram_rows)),
+        (
+            crate::locale::tr("RAM commit", "Коммит RAM"),
+            flag(e.commit.unwrap_or(full)),
+        ),
+        (
+            crate::locale::tr("RAM share", "Доля RAM"),
+            flag(e.ram_percent.unwrap_or(full)),
+        ),
+        (
+            crate::locale::tr("Average FPS", "Средний FPS"),
+            flag(!e.hide_avg),
+        ),
+        (
+            crate::locale::tr("FPS lows", "Низкие FPS"),
             match (e.hide_one, e.hide_tenth) {
-                (false, false) => "Оба",
-                (true, false) => "0,1%",
+                (false, false) => crate::locale::tr("Both", "Оба"),
+                (true, false) => crate::locale::tr("0.1%", "0,1%"),
                 (false, true) => "1%",
-                (true, true) => "Выкл",
+                (true, true) => crate::locale::tr("Off", "Выкл"),
             }
             .into(),
         ),
@@ -1566,6 +1987,7 @@ fn click(c: &mut Config, x: i32, y: i32) -> Action {
     menu_click(c, x, y, false)
 }
 pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
+    c.listening = None;
     if x >= 640 {
         return Action::None;
     }
@@ -1584,13 +2006,21 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
         };
     }
     if c.general && y < 590 {
-        if (302..620).contains(&x) && (59..93).contains(&y) {
-            c.system_font = !c.system_font;
+        if (59..93).contains(&y) {
+            match x {
+                20..206 => c.language = c.language.next(),
+                214..394 => c.theme = c.theme.next(),
+                402..620 => c.system_font = !c.system_font,
+                _ => {}
+            }
         }
         if (20..620).contains(&x) && (100..492).contains(&y) && (y - 100) % 98 < 88 {
             match (y - 100) / 98 {
                 0 => c.everywhere = !c.everywhere,
-                1 => c.hide_key = (c.hide_key + 1) % 3,
+                1 => {
+                    c.bindings[1] = None;
+                    c.hide_key = (c.hide_key + 1) % 3;
+                }
                 2 => c.startup = !c.startup,
                 _ => c.elevate = !c.elevate,
             }
@@ -1603,6 +2033,10 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
                 _ => {}
             }
         }
+        return Action::None;
+    }
+    if !advanced && (474..546).contains(&y) && (20..620).contains(&x) && (x - 20) % 310 < 290 {
+        c.listening = Some((2 * ((y - 474) / 24) + (x - 20) / 310) as usize);
         return Action::None;
     }
     if advanced && (548..580).contains(&y) && (20..414).contains(&x) {
@@ -1757,13 +2191,13 @@ fn monitor_scale_reuses_buffer_and_maps_device_pixels() {
             40,
             &[6.25, 16.67, 10.],
             20.,
-            Graph::Time(ACCENT),
+            Graph::Time(Theme::default().palette(0).accent),
         );
         assert_ne!(unsafe { LPtoDP(panel.dc, &mut end, 1) }, 0);
         assert_eq!((end.x, end.y), size);
         assert!(panel.extent.0 >= size.0 && panel.extent.1 >= size.1);
         assert_eq!(
-            panel.settings(&Config::default(), false, "", "", ""),
+            panel.settings(&Config::default(), false, "", &[], ""),
             logical
         );
     }
@@ -1805,7 +2239,7 @@ fn example_data() -> Snapshot {
             watts: Some(92.5),
             ..Default::default()
         },
-        battery: Some("Батарея   72%".into()),
+        battery: Some(crate::locale::tr("Battery   72%", "Батарея   72%").into()),
         core_mhz: (0..18).map(|i| (i, 4200)).collect(),
         cpu: Some(27.),
         gpu_busy: Some(93.),
@@ -1868,7 +2302,7 @@ fn render_profiles() {
     for i in [0, 1, 2, 3, 5, 4] {
         c.general = i == 5;
         let (w, h) = if i == 5 {
-            canvas.settings(&c, false, "ok", "", "")
+            canvas.settings(&c, false, "ok", &[], "")
         } else if i == 4 {
             c.current = 0;
             view.update(1, 750, &frames, &[], false);
@@ -1883,11 +2317,7 @@ fn render_profiles() {
             physical
         } else if i == 3 {
             c.current = 0;
-            canvas.settings(
-                &c,false,"",
-                "Профиль Ctrl+Alt+F7    Вид Ctrl+Alt+F8    Меню Ctrl+Alt+F10    Выход Alt+F12    Запись CSV Alt+F11    Сброс статистики Alt+F5",
-                "",
-            )
+            canvas.settings(&c, false, "", &[], "")
         } else {
             c.current = i;
             canvas.overlay(
@@ -1897,7 +2327,7 @@ fn render_profiles() {
                 "DXGI ETW",
                 &view,
                 if c.layouts[i].lows {
-                    "AVG 121    1% 82    0,1% 70"
+                    crate::locale::tr("AVG 121    1% 82    0.1% 70", "AVG 121    1% 82    0,1% 70")
                 } else {
                     ""
                 },
@@ -1957,34 +2387,66 @@ fn switches_and_themed_frame_graph_at_display_dpi() {
         canvas.prepare(MENU, (w, h)).unwrap();
         for accent in 0..=4 {
             cfg.accent = accent;
-            let color = accent_color(accent);
-            canvas.settings(&cfg, false, "ok", "Профиль Alt+F7    Вид Alt+F8    Меню F10    Выход Alt+F12    Запись CSV Alt+F11    Сброс статистики Alt+F5", "");
+            let colors = cfg.theme.palette(accent);
+            let color = colors.accent;
+            canvas.settings(&cfg, false, "ok", &[], "");
             if accent == 0 {
                 save_preview(&canvas, 10 + i, w, h);
             }
             // Read the actual device bitmap, including the offset of the thumb.
             unsafe {
                 assert_eq!(GetPixel(canvas.dc, 282, 141), rgb(color));
-                assert_eq!(GetPixel(canvas.dc, 299, 141), rgb(BG));
-                assert_eq!(GetPixel(canvas.dc, 282, 225), rgb(INK));
-                assert_eq!(GetPixel(canvas.dc, 299, 225), rgb(0x414b60));
+                assert_eq!(GetPixel(canvas.dc, 299, 141), rgb(colors.bg));
+                assert_eq!(GetPixel(canvas.dc, 282, 225), rgb(colors.ink));
+                assert_eq!(GetPixel(canvas.dc, 299, 225), rgb(colors.off));
             }
             canvas.graph(10, 10, 100, 40, &[10., 10.], 20., Graph::Time(color));
             unsafe {
                 assert_eq!(
                     GetPixel(canvas.dc, 30, 40),
-                    rgb(crate::shape::mix(BOX, color, 12))
+                    rgb(crate::shape::mix(colors.tile, color, 12))
                 );
             }
         }
         cfg.accent = 0;
-        canvas.settings(&cfg, true, "ok", "", "");
+        canvas.settings(&cfg, true, "ok", &[], "");
         save_preview(&canvas, 20 + i, w, h);
         cfg.general = true;
-        canvas.settings(&cfg, false, "ok", "", "");
+        canvas.settings(&cfg, false, "ok", &[], "");
         save_preview(&canvas, 30 + i, w, h);
         cfg.general = false;
     }
+}
+
+#[test]
+fn themes_and_languages_cover_profiles_and_general_settings() {
+    let mut canvas = Canvas::new(null_mut()).unwrap();
+    canvas.prepare(MENU, MENU).unwrap();
+    let mut cfg = Config::default();
+    for i in 0..4 {
+        let palette = cfg.theme.palette(0);
+        for (j, lang) in [
+            crate::locale::Language::English,
+            crate::locale::Language::Russian,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            cfg.language = lang;
+            lang.activate();
+            for (page, general) in [false, true].into_iter().enumerate() {
+                cfg.general = general;
+                let (w, h) = canvas.settings(&cfg, false, "ok", &[], "");
+                assert_eq!(unsafe { GetPixel(canvas.dc, 1, 1) }, rgb(palette.bg));
+                assert_eq!(unsafe { GetPixel(canvas.dc, 650, 5) }, rgb(palette.panel));
+                save_preview(&canvas, 40 + i * 4 + j * 2 + page, w, h);
+            }
+        }
+        click(&mut cfg, 250, 70);
+    }
+    assert_eq!(cfg.theme, Theme::default());
+    click(&mut cfg, 100, 70);
+    assert_eq!(cfg.language, crate::locale::Language::Auto);
 }
 
 #[test]
@@ -2014,7 +2476,7 @@ fn advanced_controls_are_local_to_current_profile() {
     let restored: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
     assert_eq!(restored, c);
     let canvas = Canvas::new(null_mut()).unwrap();
-    assert_eq!(canvas.settings(&restored, true, "ok", "", ""), MENU);
+    assert_eq!(canvas.settings(&restored, true, "ok", &[], ""), MENU);
     if let Some(dir) = std::env::var_os("FASTESTMON_PREVIEW") {
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {

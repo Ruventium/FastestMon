@@ -8,22 +8,24 @@ use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
-pub const FEATURES: [&str; 14] = [
-    "FPS",
-    "Время кадра",
-    "График кадров",
-    "GPU",
-    "VRAM",
-    "Процессы VRAM",
-    "CPU",
-    "Частота P / CPU",
-    "Частота E",
-    "Частота LPE",
-    "Эффективная частота",
-    "Загрузка потоков",
-    "ОЗУ",
-    "Процессы ОЗУ",
-];
+pub fn features() -> [&'static str; 14] {
+    [
+        "FPS",
+        crate::locale::tr("Frame time", "Время кадра"),
+        crate::locale::tr("Frame graph", "График кадров"),
+        "GPU",
+        "VRAM",
+        crate::locale::tr("VRAM by process", "Процессы VRAM"),
+        "CPU",
+        crate::locale::tr("P / CPU frequency", "Частота P / CPU"),
+        crate::locale::tr("E-core frequency", "Частота E"),
+        crate::locale::tr("LPE-core frequency", "Частота LPE"),
+        crate::locale::tr("Effective frequency", "Эффективная частота"),
+        crate::locale::tr("Thread utilization", "Загрузка потоков"),
+        crate::locale::tr("RAM", "ОЗУ"),
+        crate::locale::tr("RAM by process", "Процессы ОЗУ"),
+    ]
+}
 pub const READOUT_MS: [u16; 4] = [100, 300, 500, 1000];
 pub const GRAPH_SECONDS: [u8; 3] = [3, 6, 9];
 pub fn default_readout() -> u16 {
@@ -35,7 +37,13 @@ pub fn default_graph() -> u8 {
 fn opacity_default() -> u8 {
     92
 }
-pub const MODES: [&str; 3] = ["Игра", "Строка", "Подробно"];
+pub fn modes() -> [&'static str; 3] {
+    [
+        crate::locale::tr("Game", "Игра"),
+        crate::locale::tr("Strip", "Строка"),
+        crate::locale::tr("Detailed", "Подробно"),
+    ]
+}
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Layout {
     pub enabled: [bool; 14],
@@ -101,6 +109,8 @@ impl Extra {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Config {
+    pub language: crate::locale::Language,
+    pub theme: crate::theme::Theme,
     pub everywhere: bool,
     pub system_font: bool,
     pub accent: u8,
@@ -109,6 +119,11 @@ pub struct Config {
     pub rules: std::collections::BTreeMap<String, bool>,
     pub app_profiles: std::collections::BTreeMap<String, usize>,
     pub hide_key: u8,
+    pub bindings: [Option<crate::hotkeys::Binding>; crate::hotkeys::COUNT],
+    #[serde(skip)]
+    pub listening: Option<usize>,
+    #[serde(skip)]
+    pub editing_app: Option<String>,
     pub elevate: bool,
     #[serde(skip)]
     pub startup: bool,
@@ -143,6 +158,8 @@ impl Default for Config {
         full.rows = 6;
         full.lows = true;
         Self {
+            language: Default::default(),
+            theme: Default::default(),
             current: 0,
             everywhere: false,
             system_font: false,
@@ -152,6 +169,9 @@ impl Default for Config {
             rules: Default::default(),
             app_profiles: Default::default(),
             hide_key: 0,
+            bindings: Default::default(),
+            listening: None,
+            editing_app: None,
             elevate: false,
             startup: false,
             general: false,
@@ -180,12 +200,13 @@ impl Config {
         let c: Self =
             serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        if c.hide_key > 2
+        if !crate::hotkeys::valid(&c)
+            || c.hide_key > 2
             || c.accent > 4
             || !TEMP_WARNS.contains(&c.temp_warn_c)
             || c.block_order > 2
-            || c.current >= MODES.len()
-            || c.app_profiles.values().any(|&v| v >= MODES.len())
+            || c.current >= c.layouts.len()
+            || c.app_profiles.values().any(|&v| v >= c.layouts.len())
             || c.layouts.iter().any(|p| {
                 !p.extra.valid()
                     || !READOUT_MS.contains(&p.readout_ms)
@@ -218,9 +239,15 @@ impl Config {
                     .ok()
                     .filter(|_| path.with_extension("bak").is_file());
                 let note = if previous.is_some() {
-                    "Профили восстановлены из копии. Нажмите «Применить»."
+                    crate::locale::tr(
+                        "Profiles recovered from backup. Click Apply to save them.",
+                        "Профили восстановлены из копии. Нажмите «Применить».",
+                    )
                 } else {
-                    "Ошибка профилей. Оригинал сохранён. Проверьте настройки."
+                    crate::locale::tr(
+                        "Could not load profiles. The original file was saved. Review the settings.",
+                        "Ошибка профилей. Оригинал сохранён. Проверьте настройки.",
+                    )
                 };
                 Ok((previous.unwrap_or_default(), note.to_owned()))
             }
@@ -265,6 +292,28 @@ impl Config {
         }
         Ok(())
     }
+    pub fn edit_for(&self, app: &str) -> Self {
+        let mut draft = self.clone();
+        if self.app_profiles.contains_key(app) {
+            draft.editing_app = Some(app.to_owned());
+            draft.current = self.profile_for(app);
+        }
+        draft
+    }
+    // Profile tabs edit shared layouts. For an app with a profile binding,
+    // Apply changes that binding while preserving the global selection.
+    pub fn applied(&self, original: &Self) -> Self {
+        let mut result = self.clone();
+        if let Some(app) = result.editing_app.take() {
+            if let Some(binding) = result.app_profiles.get_mut(&app) {
+                *binding = self.current;
+            }
+            result.current = original.current;
+        }
+        result.listening = None;
+        result.general = false;
+        result
+    }
     pub fn cycle(&mut self) {
         self.current = (self.current + 1) % 3;
     }
@@ -272,13 +321,13 @@ impl Config {
         self.app_profiles
             .get(app)
             .copied()
-            .filter(|&v| v < MODES.len())
+            .filter(|&v| v < self.layouts.len())
             .unwrap_or(self.current)
     }
     pub fn cycle_for(&mut self, app: &str) {
         if let Some(&bound) = self.app_profiles.get(app) {
             self.app_profiles
-                .insert(app.to_owned(), (bound + 1) % MODES.len());
+                .insert(app.to_owned(), (bound + 1) % self.layouts.len());
         } else {
             self.cycle();
         }
@@ -362,4 +411,26 @@ fn persistence() {
     fs::remove_file(file.with_extension("bak")).unwrap();
     fs::remove_file(file).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn editing_a_bound_app_keeps_default_and_other_bindings() {
+    let mut cfg = Config::default();
+    cfg.app_profiles.insert("a".into(), 2);
+    cfg.app_profiles.insert("b".into(), 0);
+    let mut draft = cfg.edit_for("a");
+    assert_eq!(draft.current, 2);
+    draft.current = 1;
+    draft.listening = Some(2);
+    draft.general = true;
+    let saved = draft.applied(&cfg);
+    assert_eq!(saved.current, 0);
+    assert_eq!(saved.profile_for("a"), 1);
+    assert_eq!(saved.profile_for("b"), 0);
+    assert!(!saved.general);
+    assert!(saved.editing_app.is_none() && saved.listening.is_none());
+    let mut other = saved.edit_for("unknown");
+    other.current = 2;
+    assert_eq!(other.applied(&saved).current, 2);
+    assert_eq!(cfg.profile_for("a"), 2);
 }

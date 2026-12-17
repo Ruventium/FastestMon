@@ -1,4 +1,5 @@
 # Exercise a fresh portable copy. Only its own window receives messages.
+param([switch]$LocalBuild)
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $ErrorActionPreference='Stop'
 Add-Type -TypeDefinition @"
@@ -13,7 +14,12 @@ public struct Rect{ public int left,top,right,bottom; }
 "@
 $dir=New-Item -ItemType Directory -Path "target/ui-$([guid]::NewGuid())"
 $version=(Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
-Expand-Archive -LiteralPath "dist/FastestMon-$version-windows-x64-portable.zip"  -DestinationPath $dir.FullName
+if($LocalBuild) {
+    Copy-Item -LiteralPath "target/release/FastestMon.exe" -Destination $dir.FullName
+    New-Item -Path "$dir/portable.flag" -ItemType File | Out-Null
+} else {
+    Expand-Archive -LiteralPath "dist/FastestMon-$version-windows-x64-portable.zip" -DestinationPath $dir.FullName
+}
 rustc scripts/fixture.rs -o "$dir/fixture.exe"
 if($LASTEXITCODE){throw 'Could not build CSV fixture'}
 $previousPath=$env:FASTESTMON_PRESENTMON
@@ -85,7 +91,7 @@ for($i=0;$i -lt $rows.Count;$i++){
     if([int]$row.frame -ne $i+1 -or [double]$row.frame_ms -ne $ms -or $row.source -ne 'PresentMon' -or [int]$row.pid -ne $PID){throw "Incorrect CSV row $i"}
 }
 $report=Get-Content -Raw -Encoding UTF8 "$dir/benchmarks/*.txt"
-if ($report -notmatch '\u041F\u0430\u043A\u0435\u0442\u043E\u0432 \u0434\u0430\u043D\u043D\u044B\u0445' -or $report -notmatch '\u041C\u0430\u043A\u0441\u0438\u043C\u0430\u043B\u044C\u043D\u0430\u044F \u043F\u0430\u0443\u0437\u0430 \u043C\u0435\u0436\u0434\u0443 \u043F\u0430\u043A\u0435\u0442\u0430\u043C\u0438' -or $report -notmatch '1001' -or $report -notmatch '32\.000' -or $report -notmatch '0,1% Low \u2014 49\.69 FPS') { throw "Unexpected report $report" }
+if ($report -notmatch 'Batches|\u041F\u0430\u043A\u0435\u0442\u043E\u0432 \u0434\u0430\u043D\u043D\u044B\u0445' -or $report -notmatch 'Longest delivery gap|\u041C\u0430\u043A\u0441\u0438\u043C\u0430\u043B\u044C\u043D\u0430\u044F \u043F\u0430\u0443\u0437\u0430 \u043C\u0435\u0436\u0434\u0443 \u043F\u0430\u043A\u0435\u0442\u0430\u043C\u0438' -or $report -notmatch '1001' -or $report -notmatch '32\.000' -or $report -notmatch '0[,.]1% Low \u2014 49\.69 FPS') { throw "Unexpected report $report" }
 'CSV and summary verified for 1001 intervals'
 # The second launch should restore settings without stealing the draft.
 [void][PanelCheck]::PostMessageW($h,786,2,0)
@@ -137,6 +143,29 @@ foreach($binding in 1,2){
     }
 }
 'Both typefaces and Page Up / Page Down bindings applied'
+function Send-PanelClick([int]$XPosition, [int]$YPosition) {
+    $dx=[int]($XPosition*($r.right-$r.left)/976)
+    $dy=[int]($YPosition*($r.bottom-$r.top)/646)
+    [void][PanelCheck]::PostMessageW($h,513,1,$dx+65536*$dy)
+}
+# Cancel must discard the temporary language, theme and shortcut.
+foreach($commit in $false,$true) {
+    [void][PanelCheck]::PostMessageW($h,786,3,0)
+    Start-Sleep -Milliseconds 300
+    Send-PanelClick 212 26
+    Send-PanelClick 122 76
+    Send-PanelClick 264 76
+    Send-PanelClick 212 26
+    Send-PanelClick 559 534
+    [void][PanelCheck]::PostMessageW($h,256,135,0) # F24 for reset statistics
+    if ($commit) {Send-PanelClick 504 603} else {Send-PanelClick 294 603}
+    Start-Sleep -Milliseconds 450
+    $profile=Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json
+    if($commit){
+        if($profile.language -ne 'english' -or $profile.theme -ne 'graphite' -or $profile.bindings[5].key -ne 135) {throw 'Theme, language or shortcut did not apply'}
+    } elseif ($profile.language -ne 'auto' -or $profile.theme -ne 'midnight' -or $null -ne $profile.bindings[5]) {throw 'Cancelled edits persisted'}
+}
+'Language, theme and custom hotkey apply and cancel OK'
 }finally{if($h -and $h -ne [IntPtr]::Zero){[void][PanelCheck]::PostMessageW($h,786,4,0)};if(!$p.WaitForExit(3000)){Stop-Process -InputObject $p;throw 'Window did not close'};if($p.ExitCode -ne 0){throw 'Unexpected exit'}}
 
 # Simulate an interrupted edit on the isolated portable copy.

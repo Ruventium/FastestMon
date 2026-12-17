@@ -671,15 +671,23 @@ fn battery_text(flags: u8, level: u8, ac: u8, remaining: u32) -> Option<String> 
         return None;
     }
     let status = match ac {
-        1 if flags & 8 != 0 => "зарядка".into(),
-        1 => "от сети".into(),
+        1 if flags & 8 != 0 => crate::locale::tr("charging", "зарядка").into(),
+        1 => crate::locale::tr("plugged in", "от сети").into(),
         0 if remaining != u32::MAX => {
-            format!("≈ {} ч {:02} мин", remaining / 3600, remaining / 60 % 60)
+            crate::local_format!(
+                "≈ {} h {:02} min",
+                "≈ {} ч {:02} мин",
+                remaining / 3600,
+                remaining / 60 % 60
+            )
         }
-        0 => "разряд".into(),
+        0 => crate::locale::tr("discharging", "разряд").into(),
         _ => "—".into(),
     };
-    Some(format!("Батарея   {level}%    {status}"))
+    Some(crate::local_format!(
+        "Battery   {level}%    {status}",
+        "Батарея   {level}%    {status}"
+    ))
 }
 #[test]
 fn battery_unknown_values_do_not_become_measurements() {
@@ -687,12 +695,15 @@ fn battery_unknown_values_do_not_become_measurements() {
     assert_eq!(battery_text(0, 255, 0, 0), None);
     assert_eq!(
         battery_text(0, 55, 0, 3720).unwrap(),
-        "Батарея   55%    ≈ 1 ч 02 мин"
+        crate::locale::tr(
+            "Battery   55%    ≈ 1 h 02 min",
+            "Батарея   55%    ≈ 1 ч 02 мин"
+        )
     );
     assert!(
         battery_text(0, 23, 0, u32::MAX)
             .unwrap()
-            .ends_with("разряд")
+            .ends_with(crate::locale::tr("discharging", "разряд"))
     );
 }
 

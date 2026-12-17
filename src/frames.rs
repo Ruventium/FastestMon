@@ -1058,9 +1058,15 @@ impl Capture {
         if self.service.is_some() {
             return (
                 if self.service_ready {
-                    "PresentMon SDK · ожидание кадров"
+                    crate::locale::tr(
+                        "PresentMon SDK · waiting for frames",
+                        "PresentMon SDK · ожидание кадров",
+                    )
                 } else {
-                    "PresentMon SDK · подключение"
+                    crate::locale::tr(
+                        "PresentMon SDK · connecting",
+                        "PresentMon SDK · подключение",
+                    )
                 }
                 .into(),
                 Vec::new(),
@@ -1070,7 +1076,11 @@ impl Capture {
             && etw.lost > 0
         {
             return (
-                format!("ETW · потери {} · нет кадров", etw.lost),
+                crate::local_format!(
+                    "ETW · {} lost · no frames",
+                    "ETW · потери {} · нет кадров",
+                    etw.lost
+                ),
                 Vec::new(),
             );
         }

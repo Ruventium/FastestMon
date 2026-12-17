@@ -115,10 +115,10 @@ impl Tray {
                 hIcon: icon,
                 ..Default::default()
             };
-            let tip = wide(concat!(
-                "FastestMon ",
+            let tip = wide(&format!(
+                "FastestMon {}{}",
                 env!("CARGO_PKG_VERSION"),
-                "  ·  Открыть настройки"
+                crate::locale::tr("  ·  Open settings", "  ·  Открыть настройки")
             ));
             data.szTip[..tip.len()].copy_from_slice(&tip);
             let restored = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
@@ -153,9 +153,21 @@ impl Tray {
                 let title = crate::visibility::name(recent).replace('&', "&&");
                 AppendMenuW(menu, MF_GRAYED, 0, wide(&title).as_ptr());
                 for (id, label, value) in [
-                    (AUTO, "По общим правилам", None),
-                    (ALLOW, "Показывать в приложении", Some(true)),
-                    (DENY, "Скрывать в приложении", Some(false)),
+                    (
+                        AUTO,
+                        crate::locale::tr("Use default rules", "По общим правилам"),
+                        None,
+                    ),
+                    (
+                        ALLOW,
+                        crate::locale::tr("Show in this app", "Показывать в приложении"),
+                        Some(true),
+                    ),
+                    (
+                        DENY,
+                        crate::locale::tr("Hide in this app", "Скрывать в приложении"),
+                        Some(false),
+                    ),
                 ] {
                     AppendMenuW(
                         menu,
@@ -175,9 +187,9 @@ impl Tray {
                             MF_STRING
                         },
                         APP_PROFILE_AUTO,
-                        wide("Общий").as_ptr(),
+                        wide(crate::locale::tr("Default", "Общий")).as_ptr(),
                     );
-                    for (i, name) in crate::config::MODES.iter().enumerate() {
+                    for (i, name) in crate::config::modes().iter().enumerate() {
                         AppendMenuW(
                             pm,
                             if bound == Some(i) {
@@ -193,7 +205,7 @@ impl Tray {
                         menu,
                         MF_POPUP,
                         pm as usize,
-                        wide("Профиль приложения").as_ptr(),
+                        wide(crate::locale::tr("App profile", "Профиль приложения")).as_ptr(),
                     ) == 0
                     {
                         DestroyMenu(pm);
@@ -210,9 +222,9 @@ impl Tray {
                             continue;
                         }
                         for (offset, (title, value)) in [
-                            ("Авто", None),
-                            ("Показывать", Some(true)),
-                            ("Скрывать", Some(false)),
+                            (crate::locale::tr("Auto", "Авто"), None),
+                            (crate::locale::tr("Show", "Показывать"), Some(true)),
+                            (crate::locale::tr("Hide", "Скрывать"), Some(false)),
                         ]
                         .iter()
                         .enumerate()
@@ -238,7 +250,7 @@ impl Tray {
                         menu,
                         MF_POPUP,
                         list as usize,
-                        wide("Недавние приложения").as_ptr(),
+                        wide(crate::locale::tr("Recent apps", "Недавние приложения")).as_ptr(),
                     ) == 0
                     {
                         DestroyMenu(list);
@@ -246,20 +258,29 @@ impl Tray {
                 }
             }
             for (id, label) in [
-                (SETTINGS, "Настройки"),
+                (SETTINGS, crate::locale::tr("Settings", "Настройки")),
                 (
                     TOGGLE,
                     if visible {
-                        "Скрыть оверлей"
+                        crate::locale::tr("Hide overlay", "Скрыть оверлей")
                     } else {
-                        "Показать оверлей"
+                        crate::locale::tr("Show overlay", "Показать оверлей")
                     },
                 ),
-                (PROFILE, "Следующий профиль"),
-                (RESET, "Сбросить статистику"),
-                (REPORTS, "Открыть папку замеров"),
+                (
+                    PROFILE,
+                    crate::locale::tr("Next profile", "Следующий профиль"),
+                ),
+                (
+                    RESET,
+                    crate::locale::tr("Reset statistics", "Сбросить статистику"),
+                ),
+                (
+                    REPORTS,
+                    crate::locale::tr("Open recordings", "Открыть папку замеров"),
+                ),
                 (0, ""),
-                (EXIT, "Выход"),
+                (EXIT, crate::locale::tr("Exit", "Выход")),
             ] {
                 let flags = match id {
                     0 => MF_SEPARATOR,
