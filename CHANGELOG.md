@@ -1,3 +1,8 @@
+# FastestMon 0.16.0 · тестовая сборка
+
+- В `FastestMon-Diagnostics` добавлена безопасная 4-секундная фаза нагрузки GPU+CPU (`--load` на базе headless D3D11 `2048×2048` `ClearRenderTargetView` + `GenerateMips` с `D3D11_QUERY_EVENT` от сброса TDR и 4 потоками CPU), раздел `load_test` с пиками (`gpu_load_peak`, `gpu_mhz_peak`, `vram_mhz_peak`, `gpu_w_peak`, `fans_rpm_peak`, `cpu_load_peak`, `cpu_c_peak`, `cpu_w_peak`) и 8-й вердикт автопроверки `checks.load_test` (`[OK] Тест под нагрузкой (4 с)`).
+- В [матрице функций](FEATURE_MATRIX.md), [плане](ROADMAP.md) и [журнале замеров](RESULTS.md) подтверждена работа AMD `PawnIO` (`Zen 2` / `Zen 4` `Tctl`) и `NVIDIA NVML` (`RTX 3060`) по отчётам тестеров `0.15.0`.
+
 # FastestMon 0.15.0 · тестовая сборка
 
 - В `FastestMon-Diagnostics` добавлена автоматическая матрица проверок (`checks` в `report.json`, блок `Автопроверка:` в `summary.txt` и компактная сводка в окне): контроль точности FPS, переключения `ETW → PresentMon → ETW`, пиковой нагрузки и диапазонов датчиков GPU (`gpu_load_peak`), согласованности `RAM / VRAM` и композиторов (`DWM / CSRSS`), состояния `CPU / PawnIO`, вместимости макетов на всех подключённых мониторах с реальным DPI (`DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`, `overlay_fit`) и собственной нагрузки (`overhead`).
