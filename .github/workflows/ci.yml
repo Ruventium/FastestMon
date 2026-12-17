@@ -34,7 +34,7 @@ jobs:
       - name: Check profile switching and CSV recording
         run: ./scripts/Test-Panel.ps1
       - name: Archive sources
-        run: ./scripts/Package-Source.ps1
+        run: ./scripts/Package-Source.ps1 -IncludeDiagnostics
       - name: Check documentation links and packaged files
         run: ./scripts/Test-Docs.ps1 -Archives
       - name: Keep build outputs for review
@@ -42,7 +42,7 @@ jobs:
         with:
           name: FastestMon-windows-x64
           path: |
-            target/release/FastestMon-Diagnostics.exe
+            dist/FastestMon-Diagnostics.exe
             dist/*.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error

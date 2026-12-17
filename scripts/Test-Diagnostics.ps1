@@ -69,6 +69,10 @@ try{
     if($data.hardware.pawnio -eq 'access_denied' -and ($null -ne $data.hardware.cpu_c -or $null -ne $data.hardware.cpu_w)){throw 'Access failure must not yield fake readings'}
     if(Test-Path "$dir/profiles.json"){throw 'Unexpected profile write'}
     $data.frames
+    if (!$data.status) { throw 'Missing measurement verdict' }
+    if ($data.status -ne 'ok') {
+        Write-Warning "Report generated but frame measurement failed: $($data.status). Check hardware results before release."
+    }
     $data.status
 }finally{
     foreach($p in $check,$panel){

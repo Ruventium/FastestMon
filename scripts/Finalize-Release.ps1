@@ -15,29 +15,37 @@ $release = Join-Path $dist $prefix
 if(Test-Path -LiteralPath $release){throw "Release folder exists. Preserve it and choose a new version."}
 if($UpgradeFrom -and !$Install){throw 'UpgradeFrom requires Install.'}
 $exe = Join-Path $root 'target/release/FastestMon.exe'
+$diagnostics = Join-Path $root 'target/release/FastestMon-Diagnostics.exe'
+$diagnosticHash = (Get-FileHash -LiteralPath $diagnostics).Hash
 function Assert-TestedBinary {
+    if ((Get-Item $diagnostics).VersionInfo.ProductVersion -ne $version -or
+        (Get-FileHash -LiteralPath $diagnostics).Hash -ne $diagnosticHash) {
+        throw 'Diagnostics changed or has the wrong version'
+    }
     if((Get-Item $exe).VersionInfo.ProductVersion -ne $version -or (Get-FileHash $exe).Hash -ne $TestedHash){
         throw 'Version or executable hash differs from the tested build.'
     }
 }
 Assert-TestedBinary
 foreach($script in 'Package-Portable','Build-Installer','Package-Source','Test-Panel'){
-    & pwsh -NoProfile -File "$PSScriptRoot/$script.ps1"
+    $options = @(if ($script -eq 'Package-Source') { '-IncludeDiagnostics' })
+    & pwsh -NoProfile -File "$PSScriptRoot/$script.ps1" @options
     if($LASTEXITCODE){throw "$script failed"}
 }
+& "$PSScriptRoot/Test-Docs.ps1" -Archives
+& pwsh -NoProfile -File "$PSScriptRoot/Test-Diagnostics.ps1" -Standalone
+if ($LASTEXITCODE) { throw 'Standalone diagnostics failed' }
 & "$PSScriptRoot/Test-Release.ps1" -Install:$Install -UpgradeFrom $UpgradeFrom
 Assert-TestedBinary
 $stage=New-Item -ItemType Directory -Path "$dist/.stage-$([guid]::NewGuid())"
-$checksums=Get-Content "$dist/$prefix-SHA256SUMS.txt"
-if ($checksums.Count -ne 3) {throw 'Unexpected distribution contents'}
-foreach($suffix in 'source.zip','windows-x64-setup.exe','windows-x64-portable.zip'){
-    $name="$prefix-$suffix"
-    $copy=Copy-Item -LiteralPath "$dist/$name" -Destination $stage.FullName -PassThru
-    if ("$((Get-FileHash -LiteralPath $copy.FullName).Hash)  $name" -notin $checksums) {
-        throw "Hash mismatch in staged $name"
-    }
+foreach ($name in "$prefix-source.zip","$prefix-windows-x64-setup.exe","$prefix-windows-x64-portable.zip","FastestMon-Diagnostics.exe") {
+    Copy-Item -LiteralPath "$dist/$name" -Destination $stage.FullName
 }
-$checksums | Set-Content "$stage/SHA256SUMS.txt" -Encoding ascii
+Copy-Item -LiteralPath "$dist/$prefix-SHA256SUMS.txt" -Destination "$stage/SHA256SUMS.txt"
+& "$PSScriptRoot/Test-Distribution.ps1" -Directory $stage.FullName
+if ((Get-FileHash -LiteralPath "$stage/FastestMon-Diagnostics.exe").Hash -ne $diagnosticHash) {
+    throw 'Staged diagnostics differ from the tested build'
+}
 # A single directory rename prevents a partially copied release appearing ready.
 [IO.Directory]::Move($stage.FullName,$release)
-Write-Output "Release verified in $release"
+Write-Output "Package integrity verified in $release"

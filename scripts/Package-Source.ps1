@@ -1,5 +1,5 @@
 # Source archives include only project inputs. Never ship user settings or local measurements.
-param([string]$OutputDirectory)
+param([string]$OutputDirectory, [switch]$IncludeDiagnostics)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
@@ -10,7 +10,7 @@ $inputs = @(
     '.github/workflows/ci.yml', '.github/ISSUE_TEMPLATE/bug_report.md', '.gitignore', '.gitattributes', 'AGENTS.md', 'CONTRIBUTING.md', 'ROADMAP.md', 'Cargo.toml', 'build.rs', 'packaging/FastestMon.ico', 'packaging/icon.rs', 'packaging/FastestMon.png', 'Cargo.lock', 'LICENSE',
     'README.md','GUIDE.md','TESTING.md','RESULTS.md','DEVELOPMENT.md', 'THIRD-PARTY-NOTICES.txt', 'packaging/New-WizardBanner.ps1',
     'packaging/FastestMon.iss', 'scripts/Build-Installer.ps1', 'scripts/Package-Portable.ps1',
-    'scripts/Test-Docs.ps1', 'scripts/Test-Cpu.ps1', 'scripts/Prepare-PresentMon.ps1', 'scripts/Package-Source.ps1', 'scripts/Test-Panel.ps1','scripts/Test-Diagnostics.ps1', 'scripts/fixture.rs','examples/dxgi_probe.rs','scripts/Test-Dxgi.ps1','scripts/Test-Game.ps1','scripts/Test-Release.ps1','scripts/Finalize-Release.ps1','CHANGELOG.md'
+    'scripts/Test-Distribution.ps1', 'scripts/Test-Docs.ps1', 'scripts/Test-Cpu.ps1', 'scripts/Prepare-PresentMon.ps1', 'scripts/Package-Source.ps1', 'scripts/Test-Panel.ps1','scripts/Test-Diagnostics.ps1', 'scripts/fixture.rs','examples/dxgi_probe.rs','scripts/Test-Dxgi.ps1','scripts/Test-Game.ps1','scripts/Test-Release.ps1','scripts/Finalize-Release.ps1','CHANGELOG.md'
 )
 $inputs += Get-ChildItem (Join-Path $root 'src') -Filter '*.rs' -Recurse -File |
     ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\','/') }
@@ -29,8 +29,17 @@ try {
 } finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }
 }
-$files = Get-ChildItem $dist -File -Filter "FastestMon-$version-*" | Where-Object { $_.Extension -in '.zip','.exe' } | Sort-Object Name
-$files | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" } |
+$files = @($zip)
+foreach ($suffix in 'windows-x64-portable.zip','windows-x64-setup.exe') {
+    $file = Join-Path $dist "FastestMon-$version-$suffix"
+    if (Test-Path -LiteralPath $file -PathType Leaf) { $files += $file }
+}
+if ($IncludeDiagnostics) {
+    $diagnostics = Get-Item -LiteralPath "$root/target/release/FastestMon-Diagnostics.exe"
+    if ($diagnostics.VersionInfo.ProductVersion -ne $version) { throw 'Wrong diagnostics version' }
+    $files += (Copy-Item -LiteralPath $diagnostics.FullName -Destination $dist -Force -PassThru).FullName
+}
+$files | ForEach-Object { "$((Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash)  $([IO.Path]::GetFileName($_))" } |
     Set-Content (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
 Copy-Item (Join-Path $dist 'SHA256SUMS.txt') (Join-Path $dist "FastestMon-$version-SHA256SUMS.txt") -Force
 Get-FileHash $zip -Algorithm SHA256
