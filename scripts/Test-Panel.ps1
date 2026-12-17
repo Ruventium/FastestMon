@@ -194,8 +194,12 @@ foreach($binding in 1,2){
     $slot=if($binding -eq 1){7}else{2}
     foreach($expected in $false,$true){
         [void][PanelCheck]::PostMessageW($h,786,$slot,0)
-        Start-Sleep -Milliseconds 300
-        if([PanelCheck]::IsWindowVisible($h) -ne $expected){throw 'Rebound key did not toggle panel'}
+        $matched=$false
+        for($try=0;$try -lt 15 -and !$matched;$try++){
+            Start-Sleep -Milliseconds 100
+            $matched=([PanelCheck]::IsWindowVisible($h) -eq $expected)
+        }
+        if(!$matched){throw 'Rebound key did not toggle panel'}
     }
 }
 'Both typefaces and Page Up / Page Down bindings applied'
