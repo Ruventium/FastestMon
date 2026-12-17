@@ -4,6 +4,11 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      - dependency-name: "windows"
+        versions: [">=0.63.0"]
+      - dependency-name: "windows-sys"
+        versions: [">=0.62.0"]
     groups:
       windows-bindings:
         patterns:
