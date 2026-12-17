@@ -8,7 +8,7 @@ $dist = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else 
 $inputs = @(
     'third_party/plex/IBMPlexSans-Medium.ttf','third_party/plex/IBMPlexSans-SemiBold.ttf','third_party/plex/IBMPlexSans-Bold.ttf','third_party/plex/LICENSE.txt',
     'third_party/pawnio/IntelMSR.bin','third_party/pawnio/AMDFamily17.bin','third_party/pawnio/COPYING','third_party/pawnio/source.zip',
-    '.github/workflows/ci.yml', '.github/ISSUE_TEMPLATE/bug_report.md', '.gitignore', '.gitattributes', 'AGENTS.md', 'CONTRIBUTING.md', 'ROADMAP.md', 'FEATURE_MATRIX.md', 'SECURITY.md', 'Cargo.toml', 'build.rs', 'packaging/FastestMon.ico', 'packaging/icon.rs', 'packaging/FastestMon.png', 'Cargo.lock', 'LICENSE',
+    '.github/workflows/ci.yml', '.github/ISSUE_TEMPLATE/bug_report.md', '.github/pull_request_template.md', '.github/dependabot.yml', '.gitignore', '.gitattributes', 'AGENTS.md', 'CONTRIBUTING.md', 'ROADMAP.md', 'FEATURE_MATRIX.md', 'SECURITY.md', 'Cargo.toml', 'build.rs', 'packaging/FastestMon.ico', 'packaging/icon.rs', 'packaging/FastestMon.png', 'Cargo.lock', 'LICENSE',
     'README.md','GUIDE.md','TESTING.md','RESULTS.md','DEVELOPMENT.md', 'THIRD-PARTY-NOTICES.txt', 'packaging/New-WizardBanner.ps1',
     'packaging/FastestMon.iss', 'scripts/Build-Installer.ps1', 'scripts/Package-Portable.ps1',
     'scripts/Test-Distribution.ps1', 'scripts/Test-Docs.ps1', 'scripts/Test-Cpu.ps1', 'scripts/Prepare-PresentMon.ps1', 'scripts/Package-Source.ps1', 'scripts/Test-Panel.ps1','scripts/Test-Diagnostics.ps1', 'scripts/fixture.rs','examples/dxgi_probe.rs','scripts/Test-Dxgi.ps1','scripts/Test-Game.ps1','scripts/Test-Release.ps1','scripts/Finalize-Release.ps1','CHANGELOG.md'
