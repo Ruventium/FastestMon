@@ -2,22 +2,24 @@
 
 # FastestMon
 
-[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.1.0) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
+[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.1.1) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
 
 Лёгкий игровой оверлей производительности для Windows x64 на Rust без инжекта DLL в процесс игры. Показывает FPS, время кадра, графический API (`DX12` / `Vulkan` / `DX11` / `DX10` / `OpenGL` / `DX9`), скользящие 1% и 0,1% Low, живой график кадра, датчики CPU и GPU (`IGCL`, `NVML` + `DRS`, `ADL2`, `WDDM`, `PawnIO`), ваттность и прогноз батареи, расход RAM и VRAM по процессам (с отделением `DWM` / `CSRSS`), три профиля макетов, перетаскиваемые настройки, встроенный анализатор CSV-замеров с графиками (`FPS`, `Нагрев`, `Питание · Вт`) и сравнением `A vs B`, привязку к приложениям, проверку обновлений, русский/английский интерфейс и 4 темы.
+
+При наличии меток XeFG или AFMF в локальном PresentMon SDK оверлей показывает общий FPS и в скобках FPS игры. Например, `110 (55)` означает 110 показанных кадров в секунду, включая 55 кадров игры. Расчётные значения отмечены ≈FG. [Как настроить FG](docs/GUIDE.md#генерация-кадров).
 
 В F10 рядом с VRAM выберите «+ ОЗУ» для просмотра общей нагрузки и бюджета игры. Alt+F11 записывает показатели и вытеснения памяти в CSV. [Как читать результаты](docs/GUIDE.md#запас-видеопамяти).
 
 Встроенная диагностика (`FastestMon-Diagnostics.exe`) автоматически выполняет 12-секундный тест DirectX 11 и 4-секундную фазу нагрузки GPU+CPU (`--load`), проверяя переключение `ETW → PresentMon → ETW`, вместимость оверлея на всех мониторах с DPI, согласованность `RAM / VRAM / WDDM`, `PawnIO` и датчики GPU. Работа подтверждена на Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700`, `Ryzen 5 7500F`) и NVIDIA (`RTX 3060`). [Замеры по версиям](docs/RESULTS.md).
 
-## Скачать [1.1.0](https://github.com/Ruventium/FastestMon/releases/tag/v1.1.0)
+## Скачать [1.1.1](https://github.com/Ruventium/FastestMon/releases/tag/v1.1.1)
 
 | Задача | Файл |
 |---|---|
-| Установить для одного или всех пользователей | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v1.1.0/FastestMon-1.1.0-windows-x64-setup.exe) |
-| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.1.0/FastestMon-1.1.0-windows-x64-portable.zip) |
-| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v1.1.0/FastestMon-Diagnostics.exe) |
-| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.1.0/SHA256SUMS.txt) |
+| Установить для одного или всех пользователей | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v1.1.1/FastestMon-1.1.1-windows-x64-setup.exe) |
+| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.1.1/FastestMon-1.1.1-windows-x64-portable.zip) |
+| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v1.1.1/FastestMon-Diagnostics.exe) |
+| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.1.1/SHA256SUMS.txt) |
 
 > Политика подписи кода через [SignPath Foundation](https://signpath.org/) описана в [SECURITY.md](SECURITY.md) (сверяйте загрузки с `SHA256SUMS.txt`). Рекомендуется оконный или безрамочный режим. Эксклюзивный полный экран может скрывать оверлей.
 

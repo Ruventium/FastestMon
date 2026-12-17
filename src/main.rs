@@ -282,6 +282,8 @@ fn run() -> Result<(), String> {
     });
     let mut capture = frames::Capture::new();
     let mut view = ui::FrameView::new();
+    let mut generation = service::generation::Tracker::default();
+
     let mut stats = benchmark::Statistics::default();
     let mut recording: Option<benchmark::Recording> = None;
     let mut toggle_record = false;
@@ -290,7 +292,7 @@ fn run() -> Result<(), String> {
     if verify_switch && fixed.unwrap_or(0) == 0 {
         return Err("--verify-switch requires --pid".into());
     }
-    let live = verify_switch && args.iter().any(|a| a == "--show-graph");
+    let live = smoke && fixed.is_some_and(|id| id != 0) && args.iter().any(|a| a == "--show-graph");
     if live {
         cfg = Config::default();
     }
@@ -996,22 +998,63 @@ fn run() -> Result<(), String> {
             if let Some(events) = &capture.reference {
                 comparisons[phase / 3].observe(events);
             }
+            let fg_mode = profile.extra.frame_generation;
+            let rates = generation.poll(if active && !verify_switch && fg_mode == 0 {
+                target
+            } else {
+                0
+            });
+            let switched = view.tagged != rates.is_some();
+            if switched {
+                view = ui::FrameView::new();
+                stats.update(&[], true);
+            }
             view.configure(profile);
-            view.update(
-                target,
-                start.elapsed().as_millis(),
-                &frames,
-                &capture.fresh,
-                capture.discontinuity,
-            );
+            let now = start.elapsed().as_millis();
+            let fresh = if let Some((display, app)) = rates {
+                // Display durations and submission intervals are separate timelines.
+                view.update(target, now, &[1000. / display], &generation.fresh, false);
+                if view.refreshed_at(now) || view.app_fps.is_none() {
+                    view.mean = Some(1000. / display);
+                    view.app_fps = Some(app);
+                }
+                view.tagged = true;
+                view.fg_label = generation.label();
+                &generation.fresh
+            } else {
+                view.update(target, now, &frames, &capture.fresh, capture.discontinuity);
+                view.app_fps = None;
+                view.fg_label = "";
+                &capture.fresh
+            };
+            let estimate = if rates.is_none() && !verify_switch && view.waiting_ms == 0 {
+                view.mean.and_then(|ms| {
+                    if fg_mode == 0
+                        && let Some(base) = capture.simulation_fps()
+                    {
+                        return generation.corroborate(base, ms);
+                    }
+                    service::generation::estimate(fg_mode, &frames, ms)
+                })
+            } else {
+                None
+            };
+            view.estimated_display = estimate.map(|pair| pair.0);
+            if let Some((_, base)) = estimate {
+                view.app_fps = Some(base);
+                view.fg_label = "≈FG";
+            }
+
             stats.configure(profile.extra.stutter_ms);
             if profile.lows || profile.extra.stutter_ms > 0 {
-                stats.observe(target, !frames.is_empty(), &capture.fresh);
+                stats.observe(target, rates.is_some() || !frames.is_empty(), fresh);
             } else if !stats.label.is_empty() {
                 stats.update(&[], true);
             }
             if let Some(r) = &mut recording {
                 let telemetry = benchmark::TelemetryRow {
+                    rates: rates.or(estimate),
+                    fg_label: view.fg_label,
                     cpu_load: data.cpu,
                     gpu_load: data.gpu_busy,
                     cpu_c: data.package.celsius,
@@ -1061,6 +1104,17 @@ fn run() -> Result<(), String> {
                 summary.push_str(&stats.slow_label());
             }
             if smoke {
+                if let Some((display, app)) = rates
+                    && !generation.fresh.is_empty()
+                {
+                    use std::fmt::Write;
+                    let _ = writeln!(
+                        log,
+                        "{} displayed={display:.2} application={app:.2} samples={}",
+                        view.fg_label,
+                        generation.fresh.len()
+                    );
+                }
                 if capture.console_start != previous_console {
                     previous_console = capture.console_start;
                     if let Some(t) = previous_console {
@@ -1157,7 +1211,14 @@ fn run() -> Result<(), String> {
                 target,
                 samples,
                 (source.clone(), focus.api, summary.clone()),
-                (view.mean, view.bars, view.waiting_ms),
+                (
+                    view.mean,
+                    view.app_fps,
+                    view.estimated_display,
+                    view.fg_label,
+                    view.bars,
+                    view.waiting_ms,
+                ),
                 (
                     settings.then(|| draft.clone()),
                     advanced,
@@ -1261,7 +1322,8 @@ fn run() -> Result<(), String> {
                     {
                         empty_graph += 1;
                     }
-                    if !capture.fresh.is_empty()
+                    if verify_switch
+                        && !capture.fresh.is_empty()
                         && (if phase % 3 == 1 {
                             source.starts_with("PresentMon")
                         } else {
@@ -1316,6 +1378,12 @@ fn run() -> Result<(), String> {
                                 || delivery.longest >= benchmark::LATE_MS))
                     {
                         validation = Err("ETW / PresentMon / ETW verification failed".into());
+                    }
+                }
+                if live && !verify_switch {
+                    log.push_str(&format!("empty_graph={empty_graph}\n"));
+                    if empty_graph > 0 || intervals == 0 {
+                        validation = Err("No visible frame graph".into());
                     }
                 }
                 if display_off_seen

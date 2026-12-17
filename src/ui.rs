@@ -524,14 +524,25 @@ impl Canvas {
                     self.text(
                         x,
                         y,
-                        if matches!(id, 0 | 2 | 4) { 145 } else { 244 },
+                        if matches!(id, 0 | 2 | 4 | 14) {
+                            145
+                        } else {
+                            244
+                        },
                         name,
                         if active { colors.ink } else { colors.muted },
                         0,
                     );
-                    if matches!(id, 0 | 2 | 4) {
+                    if matches!(id, 0 | 2 | 4 | 14) {
                         let value = if id == 0 {
                             crate::local_format!("{} ms", "{} мс", p.readout_ms)
+                        } else if id == 14 {
+                            match p.extra.frame_generation {
+                                0 => crate::locale::tr("FG Auto", "FG Авто").into(),
+                                1 => crate::locale::tr("FG Off", "FG Выкл").into(),
+                                n if n < 0 => format!("FG ÷{}", n.unsigned_abs()),
+                                n => format!("FG ×{n}"),
+                            }
                         } else if id == 4 {
                             if p.extra.gpu_memory_breakdown.unwrap_or(c.current != 1) {
                                 crate::locale::tr("+ RAM", "+ ОЗУ").to_owned()
@@ -771,6 +782,11 @@ impl Canvas {
                             .file_name()
                             .and_then(|s| s.to_str())
                             .unwrap_or(app)
+                    } else if !advanced && c.layouts[c.current].extra.frame_generation != 1 {
+                        crate::locale::tr(
+                            "FG shows total (game). × adds generated frames, ÷ estimates base FPS.",
+                            "FG — всего (игра). × добавляет кадры, ÷ оценивает базовый FPS.",
+                        )
                     } else {
                         crate::locale::tr(
                             "Select a shortcut or a timing value to change it.",
@@ -859,6 +875,13 @@ impl Canvas {
         let data = example_data();
         let mut view = FrameView::new();
         view.mean = Some(8.33);
+        if let Some((total, app)) =
+            crate::service::generation::estimate(layout.extra.frame_generation, &[], 8.33)
+        {
+            view.app_fps = Some(app);
+            view.estimated_display = Some(total);
+            view.fg_label = "≈FG";
+        }
         for (i, bar) in view.bars.iter_mut().enumerate() {
             *bar = if i % 43 == 21 {
                 14.
@@ -2030,10 +2053,16 @@ impl Canvas {
         };
         let avg = view.mean.unwrap_or(f64::NAN);
         let frames = &view.bars;
-        let fps = if avg.is_finite() {
-            format!("{:.0} FPS", 1000. / avg)
-        } else {
+        let fg = view.app_fps.is_some() && e[0];
+        let fps = if !avg.is_finite() {
             "— FPS".into()
+        } else if let Some(base) = view.app_fps {
+            format!(
+                "{:.0} ({base:.0})",
+                view.estimated_display.unwrap_or(1000. / avg)
+            )
+        } else {
+            format!("{:.0} FPS", 1000. / avg)
         };
         let ms = if avg.is_finite() {
             crate::local_format!("{avg:.2} ms", "{avg:.2} мс")
@@ -2058,7 +2087,14 @@ impl Canvas {
             y = extras(y);
             let mut items = vec![];
             for (i, v) in [
-                (0, fps),
+                (
+                    0,
+                    if fg {
+                        format!("{fps} FPS · {}", view.fg_label)
+                    } else {
+                        fps
+                    },
+                ),
                 (1, ms),
                 (3, format!("GPU  {gpu}")),
                 (
@@ -2172,6 +2208,16 @@ impl Canvas {
             } else {
                 short.to_owned()
             };
+            let status_line = if fg {
+                format!("FPS · {}  ·  {badge}", view.fg_label)
+            } else {
+                status_line
+            };
+            let badge = if fg {
+                format!("FPS {}", view.fg_label)
+            } else {
+                badge
+            };
             if full || view.mean.is_none() || !e[0] || !e[1] {
                 if view.waiting_ms > 0 {
                     self.text(
@@ -2204,9 +2250,9 @@ impl Canvas {
                 y += 22;
             } else {
                 self.text(
-                    122,
+                    if fg { 132 } else { 122 },
                     y - 27,
-                    w - 216,
+                    if fg { w - 224 } else { w - 216 },
                     &if view.waiting_ms > 0 {
                         crate::local_format!(
                             "Wait {:.1}s",
@@ -3459,6 +3505,12 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
                 p.extra.gpu_memory_breakdown =
                     Some(!p.extra.gpu_memory_breakdown.unwrap_or(c.current != 1));
             }
+            14 if (170..262).contains(&x) => {
+                p.extra.frame_generation = next_value(
+                    &[0, 1, 2, 3, 4, 5, 6, -2, -3, -4, -5, -6],
+                    p.extra.frame_generation,
+                )
+            }
             14 => p.lows = !p.lows,
             15 => p.sensors = !p.sensors,
             _ => p.enabled[id] = !p.enabled[id],
@@ -3491,6 +3543,18 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
     }
     Action::None
 }
+#[test]
+fn generation_button_cycles_only_the_selected_profile() {
+    let mut c = Config::default();
+    let initial = c.clone();
+    for mode in [1, 2, 3, 4, 5, 6, -2, -3, -4, -5, -6, 0] {
+        click(&mut c, 204, 224);
+        assert_eq!(c.layouts[0].extra.frame_generation, mode);
+        assert_eq!(c.layouts[0].lows, initial.layouts[0].lows);
+    }
+    assert_eq!(c.layouts, initial.layouts);
+}
+
 #[test]
 fn profile_speed_buttons_are_independent_from_switches() {
     let mut c = Config::default();
@@ -3673,6 +3737,17 @@ fn render_profiles() {
     let mut view = FrameView::new();
     view.update(1, 0, &frames, &frames, true);
     c.layouts[0].extra.ram_speed = true;
+    for i in 0..3 {
+        c.current = i;
+        let mut fg = view.clone();
+        fg.mean = Some(1000. / 240.);
+        fg.app_fps = Some(120.);
+        fg.fg_label = "XeFG";
+        let (w, h) = canvas.overlay(&c, &data, 1, "DXGI ETW", &fg, "");
+        assert!(w <= 1024 && h <= 1400);
+        save_preview(&canvas, 90 + i, w, h);
+    }
+    c.current = 0;
     for i in [0, 1, 2, 3, 5, 4] {
         c.general = i == 5;
         let (w, h) = if i == 5 {

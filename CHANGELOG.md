@@ -1,6 +1,7 @@
-# FastestMon 1.1.1 · Unreleased
+# FastestMon 1.1.1 · 2026-12-18
 
-- Added adapter memory breakdown and per-app Windows memory budget to the overlay, plus six optional CSV columns and a memory summary.
+- Show displayed and application FPS for XeFG and AFMF when tagged SDK data is available. Mark inferred or manually scaled readings with ≈FG. Export both readings and the mode in CSV and support a visible game probe with `--smoke <path> --pid <pid> --show-graph`.
+- Added adapter memory breakdown and per-app Windows memory budget to the overlay, plus six optional memory columns and a memory summary.
 - Kept the overlay layout stable while waiting for frames. The recording still flags delivery gaps from 500 ms.
 - Added experimental Intel and AMD driver frame limits. Preserve unreadable recovery journals and report unsupported limits. Hardware validation of writes and restoration remains open.
 

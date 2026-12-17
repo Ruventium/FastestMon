@@ -1,5 +1,5 @@
-﻿PackageIdentifier: Ruventium.FastestMon
-PackageVersion: 1.1.0
+PackageIdentifier: Ruventium.FastestMon
+PackageVersion: 1.1.1
 Platform:
   - Windows.Desktop
 MinimumOSVersion: 10.0.17763.0
@@ -8,13 +8,13 @@ UpgradeBehavior: install
 Installers:
   - Architecture: x64
     Scope: user
-    InstallerUrl: https://github.com/Ruventium/FastestMon/releases/download/v1.1.0/FastestMon-1.1.0-windows-x64-setup.exe
-    InstallerSha256: 7BED38FB68B4CCE184B18F537D9215C95DE4B09E7B13CB6048B959A1DA38A55E
+    InstallerUrl: https://github.com/Ruventium/FastestMon/releases/download/v1.1.1/FastestMon-1.1.1-windows-x64-setup.exe
+    InstallerSha256: BC24F2F49DFC067D02F7871F3C2916A8EF5C6EF919806E0D34358D09DDDA07F7
     ProductCode: '{A37814B1-0CF2-4D28-A74C-B9BA4652C6C9}_is1'
   - Architecture: x64
     Scope: machine
-    InstallerUrl: https://github.com/Ruventium/FastestMon/releases/download/v1.1.0/FastestMon-1.1.0-windows-x64-setup.exe
-    InstallerSha256: 7BED38FB68B4CCE184B18F537D9215C95DE4B09E7B13CB6048B959A1DA38A55E
+    InstallerUrl: https://github.com/Ruventium/FastestMon/releases/download/v1.1.1/FastestMon-1.1.1-windows-x64-setup.exe
+    InstallerSha256: BC24F2F49DFC067D02F7871F3C2916A8EF5C6EF919806E0D34358D09DDDA07F7
     ProductCode: '{A37814B1-0CF2-4D28-A74C-B9BA4652C6C9}_is1'
 ManifestType: installer
 ManifestVersion: 1.6.0

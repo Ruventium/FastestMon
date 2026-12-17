@@ -8,6 +8,10 @@ pub const WAIT_WARN_MS: u128 = 1000;
 #[derive(Clone, PartialEq)]
 pub struct FrameView {
     pub bars: [f64; COLUMNS],
+    pub fg_label: &'static str,
+    pub tagged: bool,
+    pub estimated_display: Option<f64>,
+    pub app_fps: Option<f64>,
     pub mean: Option<f64>,
     pid: u32,
     offset: f64,
@@ -22,6 +26,10 @@ impl FrameView {
     pub fn new() -> Self {
         Self {
             bars: [0.; COLUMNS],
+            fg_label: "",
+            tagged: false,
+            estimated_display: None,
+            app_fps: None,
             mean: None,
             pid: 0,
             offset: 0.,
@@ -31,6 +39,10 @@ impl FrameView {
             graph_seconds: default_graph(),
             waiting_ms: 0,
         }
+    }
+
+    pub fn refreshed_at(&self, now: u128) -> bool {
+        self.last_text == now
     }
 
     pub fn configure(&mut self, p: &Layout) {

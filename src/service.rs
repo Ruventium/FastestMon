@@ -46,7 +46,12 @@ impl Drop for Library {
         }
     }
 }
+#[path = "generation.rs"]
+#[allow(dead_code)] // The standalone diagnostic has no overlay.
+pub mod generation;
+
 struct Session {
+    display_offsets: Option<(usize, usize)>,
     _dll: Library,
     session: Handle,
     query: Handle,
@@ -82,7 +87,7 @@ pub fn loader_path() -> Option<PathBuf> {
         .find(|p| p.is_absolute() && p.is_file())
 }
 impl Session {
-    fn open(pid: u32) -> Option<Self> {
+    fn open(pid: u32, display: bool) -> Option<Self> {
         let path = loader_path()?;
         let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         // Each symbol uses the x64 ABI from the installed PresentMonAPI.h.
@@ -123,6 +128,7 @@ impl Session {
                 return None;
             }
             let mut out = Self {
+                display_offsets: None,
                 _dll: library,
                 session,
                 query: null_mut(),
@@ -139,25 +145,47 @@ impl Session {
             };
             // Ask for swap chain address and Present start QPC. These are event
             // timestamps, not an average FPS converted into synthetic frame times.
-            let mut elements = [1, 77].map(|metric| Element {
+            // Optional display stream also requests FrameType and DisplayedTime.
+            // Keep the base query independent of these SDK capabilities.
+            let mut elements = [1, 77, 63, 17].map(|metric| Element {
                 metric,
                 ..Default::default()
             });
             let mut stride = 0;
             let mut query = null_mut();
-            if register(session, &mut query, elements.as_mut_ptr(), 2, &mut stride) != 0
+            if register(
+                session,
+                &mut query,
+                elements.as_mut_ptr(),
+                if display { 4 } else { 2 },
+                &mut stride,
+            ) != 0
                 || query.is_null()
             {
                 return None;
             }
             out.query = query;
             if !(16..=4096).contains(&stride)
-                || elements
+                || elements[..2]
                     .iter()
                     .any(|e| e.size != 8 || e.offset > u64::from(stride - 8))
                 || elements[0].offset.abs_diff(elements[1].offset) < 8
             {
                 return None;
+            }
+            if display {
+                for (i, e) in elements.iter().enumerate().skip(2) {
+                    if e.size != if i == 2 { 4 } else { 8 }
+                        || e.offset > u64::from(stride) - e.size
+                        || elements[..i]
+                            .iter()
+                            .any(|p| p.offset < e.offset + e.size && e.offset < p.offset + p.size)
+                    {
+                        return None;
+                    }
+                }
+                out.display_offsets =
+                    Some((elements[2].offset as usize, elements[3].offset as usize));
             }
             out.stride = stride as usize;
             out.chain = elements[0].offset as usize;
@@ -243,7 +271,7 @@ impl Service {
         // seconds of this PID's frames. Start at this request, never at ring 0.
         let start = crate::frames::qpc_now();
         let worker = thread::spawn(move || {
-            let Some(s) = Session::open(pid) else {
+            let Some(s) = Session::open(pid, false) else {
                 let _ = signal.send(false);
                 return;
             };

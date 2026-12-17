@@ -1,170 +1,130 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>FastestMon — Lightweight Windows x64 Performance Overlay</title>
-  <style>
-    :root {
-      --bg: #0f1018;
-      --panel: #171926;
-      --tile: #222538;
-      --ink: #eef0f7;
-      --muted: #9aa2bd;
-      --accent: #8b5cf6;
-      --accent-strong: #a78bfa;
-      --green: #34d399;
-      --amber: #f59e0b;
-      --border: rgba(255, 255, 255, 0.08);
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      background: radial-gradient(1100px 540px at 82% -10%, rgba(139, 92, 246, 0.22), transparent), var(--bg);
-      color: var(--ink);
-      font-family: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
-      line-height: 1.55;
-    }
-    .wrap { max-width: 1040px; margin: 0 auto; padding: 28px 20px 64px; }
-    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-    .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 1.15rem; text-decoration: none; color: var(--ink); }
-    .mark {
-      width: 36px; height: 36px; border-radius: 10px;
-      background: linear-gradient(135deg, #9333ea, #6d28d9);
-      display: grid; place-items: center; font-weight: 800; font-size: 1.2rem; color: #fff;
-      box-shadow: 0 8px 24px rgba(109, 40, 217, 0.35);
-    }
-    .nav { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .btn {
-      display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 10px;
-      border: 1px solid var(--border); background: var(--tile); color: var(--ink);
-      font-weight: 600; font-size: 0.92rem; text-decoration: none; cursor: pointer;
-    }
-    .btn.primary { background: var(--accent); border-color: transparent; color: #0b0c12; }
-    .btn.primary:hover { background: var(--accent-strong); }
-    .hero { margin-top: 44px; padding: 34px; border-radius: 18px; background: var(--panel); border: 1px solid var(--border); }
-    .pill {
-      display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600;
-      background: rgba(139, 92, 246, 0.16); color: var(--accent-strong); margin-bottom: 14px;
-    }
-    h1 { margin: 0 0 12px; font-size: clamp(1.85rem, 4vw, 2.65rem); line-height: 1.15; letter-spacing: -0.02em; }
-    .lead { margin: 0 0 24px; color: var(--muted); max-width: 720px; font-size: 1.05rem; }
-    .actions { display: flex; gap: 12px; flex-wrap: wrap; }
-    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-top: 28px; }
-    .stat { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
-    .stat strong { display: block; font-size: 1.3rem; color: var(--green); }
-    .stat span { color: var(--muted); font-size: 0.85rem; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-top: 28px; }
-    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
-    .card h3 { margin: 0 0 8px; font-size: 1.04rem; }
-    .card p { margin: 0; color: var(--muted); font-size: 0.92rem; }
-    .install-box {
-      margin-top: 28px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px;
-    }
-    .install-box h3 { margin: 0 0 10px; font-size: 1rem; }
-    code, pre {
-      font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.88rem;
-      background: var(--bg); color: var(--accent-strong); border-radius: 8px;
-    }
-    pre { margin: 0; padding: 12px 14px; overflow-x: auto; border: 1px solid var(--border); }
-    footer { margin-top: 38px; color: var(--muted); font-size: 0.85rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-    footer a { color: var(--accent-strong); text-decoration: none; }
-    [data-lang="ru"] { display: none; }
-    body.ru [data-lang="en"] { display: none; }
-    body.ru [data-lang="ru"] { display: inline; }
-    body.ru div[data-lang="ru"] { display: block; }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FastestMon — Windows performance overlay</title>
+<meta name="description" content="Free, open source FPS and hardware overlay for Windows x64. Track frame times, GPU memory and CPU load, then compare your runs.">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b0b11;color:#f5f4fc;font:16px/1.52 'Segoe UI',system-ui,sans-serif;--muted:#aaa9bf;--edge:#292834;--iris:#b49aff}
+html:lang(en) [lang=ru],html:lang(ru) [lang=en]{display:none}
+body>header,main,footer{width:min(1180px,90%);margin:auto}
+header,nav,.row,footer,.logo,.actions,.modes,button,.btn{display:flex;align-items:center;gap:20px}header,footer,.row{justify-content:space-between}
+header{height:86px;border-bottom:1px solid var(--edge)}a,button{color:inherit;text-decoration:none;font:inherit;cursor:pointer}button{background:none;border:0;padding:0}a:hover,button:hover{color:#cebcff}a:focus-visible,button:focus-visible{outline:2px solid #76edd0;outline-offset:5px}
+.logo{font-weight:730;font-size:21px;letter-spacing:-.7px;gap:11px}.logo svg{width:35px;height:35px;border-radius:10px;box-shadow:0 3px 22px #793eff30}
+nav,footer{font-size:14px;color:#c7c5d7;font-weight:500}nav{gap:30px}#lang{font-size:13px;border:1px solid #353443;border-radius:8px;padding:6px 13px}
+.hero{display:grid;grid-template-columns:46fr 54fr;gap:4%;align-items:center;padding:78px 0 85px}
+.release{display:inline-flex;align-items:center;gap:10px;font-size:13px;color:#c2bfce;font-weight:550}.dot{width:7px;height:7px;border-radius:50%;background:#62efc4;box-shadow:0 0 10px #62efc480}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(46px,5.2vw,74px);line-height:1.04;letter-spacing:-.056em;margin:24px 0}html:lang(ru) h1{font-size:clamp(40px,4.5vw,65px)}
+h1 em{font-style:normal;color:var(--iris)}p{color:var(--muted)}.copy p{font-size:18px;max-width:470px;line-height:1.6;text-wrap:pretty}
+.actions{flex-wrap:wrap;gap:12px;margin:32px 0 14px}.btn{font-size:15px;gap:10px;border:1px solid #373542;background:#1b1b27;border-radius:10px;min-height:51px;padding:0 21px;font-weight:650;justify-content:center}.main{background:#bba4ff;color:#140c27;border:0}.main:hover{background:#d1bdff;color:#140c27}.btn svg{width:18px}
+.small{font-size:13px;color:#9391ac}.stage{position:relative;isolation:isolate;min-width:0}.stage:before{content:"";position:absolute;inset:5%;background:#6534ee;filter:blur(100px);opacity:.24;z-index:-1}
+.scene{position:relative;overflow:hidden;border-radius:20px;border:1px solid #ffffff25;height:442px;background:#282443}.art{width:100%;height:100%;position:absolute;inset:0}
+.hud{position:absolute;top:21px;left:21px;padding:15px 16px;width:238px;max-width:calc(100% - 36px);background:#0c0a19ed;color:#fbfaff;font-size:13px;line-height:1.55;font-variant-numeric:tabular-nums;border-radius:9px;border:1px solid #ffffff22;box-shadow:0 12px 40px #09082144}
+.hud .row{gap:6px}.hud strong{font-size:21px;letter-spacing:-.8px}.hud .graph{display:block;margin:9px 0;width:100%;height:45px;background:#241f3b}.hud b{font-weight:650}.green{color:#73e8c8}.blue{color:#88c4ff}.lilac{color:#c3acff}
+.meter{height:3px;background:#39354b;margin:4px 0 10px}.meter i{display:block;height:100%;width:78%;background:#8cbdff}.hud .extra{font-size:12px;color:#ccc9e0;margin:5px 0 10px}.hud:not(.detail) .extra{display:none}.hud.strip{width:auto;display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:9px 12px}.strip .graph,.strip .meter,.strip .unit,.strip .vram{display:none}.strip strong{font-size:15px}
+.modes{gap:3px;border-radius:12px;background:#100e1bdd;padding:4px;position:absolute;bottom:17px;left:50%;transform:translateX(-50%);border:1px solid #ffffff33}.modes button{color:#d7d2ea;font-size:13px;font-weight:600;padding:8px 16px;border-radius:8px;white-space:nowrap}.modes [aria-pressed=true]{background:#d4c6ff;color:#1b1037}
+.label{font:600 12px/1.4 'Segoe UI',sans-serif;letter-spacing:.13em;text-transform:uppercase;color:var(--iris)}
+section+section{border-top:1px solid var(--edge);padding:46px 0}.tools{display:grid;grid-template-columns:repeat(3,1fr);gap:5%}h3{font-size:21px;letter-spacing:-.5px;font-weight:600;margin:12px 0 9px}.tools p{font-size:15px;line-height:1.65}.tools svg{width:32px;height:32px;stroke:var(--iris);stroke-width:1.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.keys{display:grid;grid-template-columns:1fr 1fr;gap:8%}h2{font-size:clamp(28px,3vw,42px);letter-spacing:-.043em;line-height:1.2;margin:12px 0 18px}
+.keys .row{padding:14px 0;border-bottom:1px solid var(--edge);font-size:15px}.keys .row:last-child{border:0}kbd{background:#1a1924;border:1px solid #363442;border-bottom-width:3px;padding:4px 10px;border-radius:7px;color:#e8e1ff;white-space:nowrap}
+details{margin-bottom:54px;border-block:1px solid var(--edge);padding:22px 0}summary{cursor:pointer;font-weight:600}details p{margin:18px 0}code{display:block;background:#181822;overflow:auto;white-space:nowrap;padding:16px;color:#cebbff;border-radius:8px}details a,.keys a{color:#c4adff;text-decoration:underline;text-underline-offset:4px}footer{padding-bottom:40px;flex-wrap:wrap}
+@media(max-width:940px){.hero{grid-template-columns:1fr;gap:40px;padding:52px 0}.scene{height:402px}.copy p{max-width:610px}.tools,.keys{gap:28px}.stage{max-width:730px;width:100%}.btn{padding:0 16px}h1,html:lang(ru) h1{font-size:clamp(40px,8.8vw,64px)}}
+@media(max-width:680px){.tools,.keys{grid-template-columns:1fr}header{height:70px}nav{gap:15px}header nav a:first-child{display:none}.logo{font-size:18px;gap:7px}.logo svg{width:30px;height:30px}#lang{padding:4px 8px}.copy p{font-size:16px}.modes button{padding:8px 10px}.hero{padding:38px 0}.scene{height:448px}.hud{top:14px;left:14px}.hud.strip{gap:10px}.actions{margin:24px 0 12px;gap:8px}.btn{font-size:14px;padding:0 12px;min-height:48px}section+section{padding:34px 0}footer nav{flex-wrap:wrap}}
+</style>
 </head>
 <body>
-  <div class="wrap">
-    <header>
-      <a class="brand" href="https://github.com/Ruventium/FastestMon">
-        <span class="mark">F</span>
-        <span>FastestMon</span>
-      </a>
-      <div class="nav">
-        <button class="btn" id="langBtn" type="button">RU / EN</button>
-        <a class="btn" href="https://github.com/Ruventium/FastestMon">GitHub</a>
-        <a class="btn primary" href="https://github.com/Ruventium/FastestMon/releases/latest">
-          <span data-lang="en">Download Latest</span>
-          <span data-lang="ru">Скачать релиз</span>
-        </a>
-      </div>
-    </header>
-
-    <section class="hero">
-      <span class="pill">Windows x64 · Rust · Zero DLL Injection · MIT</span>
-      <h1>
-        <span data-lang="en">Precise game telemetry with almost zero footprint.</span>
-        <span data-lang="ru">Точный игровой оверлей с минимальной нагрузкой.</span>
-      </h1>
-      <p class="lead">
-        <span data-lang="en">Native ETW &amp; PresentMon frame-time capture, multi-vendor CPU &amp; GPU sensors, battery wattage/runtime tracking, per-process VRAM/RAM accounting, and an interactive CSV analyzer.</span>
-        <span data-lang="ru">Захват кадров через DXGI ETW и PresentMon без внедрения DLL, датчики CPU/GPU всех производителей, ваттность и остаток батареи, точная память процессов и встроенный анализатор замеров.</span>
-      </p>
-      <div class="actions">
-        <a class="btn primary" href="https://github.com/Ruventium/FastestMon/releases/latest">
-          <span data-lang="en">Windows Installer &amp; Portable ZIP</span>
-          <span data-lang="ru">Установщик Windows и Portable ZIP</span>
-        </a>
-        <a class="btn" href="https://github.com/Ruventium/FastestMon/releases/latest">
-          <span data-lang="en">SHA256SUMS.txt &amp; Diagnostics.exe</span>
-          <span data-lang="ru">SHA256SUMS.txt и Diagnostics.exe</span>
-        </a>
-      </div>
-      <div class="stats">
-        <div class="stat"><strong>~0% CPU</strong><span data-lang="en">Idle background load</span><span data-lang="ru">Нагрузка в простое</span></div>
-        <div class="stat"><strong>19 MiB</strong><span data-lang="en">Working set (2.7 MiB private)</span><span data-lang="ru">Память процесса</span></div>
-        <div class="stat"><strong>DX11 · DX12 · VK</strong><span data-lang="en">Zero game hooking</span><span data-lang="ru">Без внедрения в игры</span></div>
-        <div class="stat"><strong>Alt+F7 / F10</strong><span data-lang="en">Profiles, FPS limit &amp; CSV</span><span data-lang="ru">Профили, лимит FPS и CSV</span></div>
-      </div>
-    </section>
-
-    <section class="grid">
-      <article class="card">
-        <h3><span data-lang="en">Seamless Frame Capture</span><span data-lang="ru">Надёжный захват кадров</span></h3>
-        <p><span data-lang="en">Automatic ETW to PresentMon handoff with rolling 1% &amp; 0.1% lows preserved across Alt+Tab and multi-window transitions.</span><span data-lang="ru">Переход между DXGI ETW и PresentMon без потерь кадров с сохранением 1% и 0,1% Low.</span></p>
-      </article>
-      <article class="card">
-        <h3><span data-lang="en">Intel · NVIDIA · AMD Sensors</span><span data-lang="ru">Intel · NVIDIA · AMD датчики</span></h3>
-        <p><span data-lang="en">Reads Intel IGCL, NVIDIA NVML (+ DRS FPS limit), AMD ADL2, WDDM, DDR clocks, and optional PawnIO CPU thermal/power counters.</span><span data-lang="ru">Официальные API IGCL, NVML (+ DRS лимит FPS), ADL2, WDDM и опциональный драйвер PawnIO для CPU.</span></p>
-      </article>
-      <article class="card">
-        <h3><span data-lang="en">Benchmarks &amp; Battery Charts</span><span data-lang="ru">Анализатор замеров и батареи</span></h3>
-        <p><span data-lang="en">19-column telemetry CSVs, A vs B comparisons, synchronized FPS, Temp/Load and Battery Power/Runtime charts with clickable moment diagnostics.</span><span data-lang="ru">19 столбцов телеметрии в CSV, сравнение A vs B, графики FPS, нагрева и ваттности батареи с разбором каждого фриза.</span></p>
-      </article>
-      <article class="card">
-        <h3><span data-lang="en">Clean Security &amp; Setup</span><span data-lang="ru">Чистая безопасность и установка</span></h3>
-        <p><span data-lang="en">Driver DLLs load strictly from System32. Supports per-user install, all-users Program Files task, portable mode, and SHA-256 checksums.</span><span data-lang="ru">Системные библиотеки грузятся только из System32. Поддержка установки для всех пользователей, portable-режима и проверки SHA-256.</span></p>
-      </article>
-    </section>
-
-    <section class="install-box">
-      <h3><span data-lang="en">Verify Downloads &amp; Code Signing (PowerShell)</span><span data-lang="ru">Проверка контрольной суммы и подпись кода (PowerShell)</span></h3>
-      <pre>Get-FileHash FastestMon-1.1.0-windows-x64-setup.exe -Algorithm SHA256</pre>
-      <p style="margin:12px 0 0;color:var(--muted);font-size:0.9rem">
-        <span data-lang="en">Free open-source code signing pipeline via <a style="color:var(--accent-strong)" href="https://signpath.org/">SignPath.io</a> (certificate by SignPath Foundation, enrollment in progress; verify current builds via <code>SHA256SUMS.txt</code>).</span>
-        <span data-lang="ru">Открытая подпись кода через <a style="color:var(--accent-strong)" href="https://signpath.org/">SignPath.io</a> (сертификат SignPath Foundation, заявка на подключении; текущие сборки сверяйте по <code>SHA256SUMS.txt</code>).</span>
-        · <a style="color:var(--accent-strong)" href="https://github.com/Ruventium/FastestMon/blob/main/SECURITY.md">SECURITY.md</a>
-      </p>
-    </section>
-
-    <footer>
-      <span>FastestMon · MIT License · <a href="https://signpath.org/">SignPath Foundation</a></span>
-      <span>
-        <a href="https://github.com/Ruventium/FastestMon/blob/main/docs/GUIDE.md">Guide</a> ·
-        <a href="https://github.com/Ruventium/FastestMon/blob/main/SECURITY.md">Security</a> ·
-        <a href="https://github.com/Ruventium/FastestMon/blob/main/docs/RESULTS.md">Results</a>
-      </span>
-    </footer>
-  </div>
-
-  <script>
-    const btn = document.getElementById('langBtn');
-    if (navigator.language && navigator.language.toLowerCase().startsWith('ru')) {
-      document.body.classList.add('ru');
-    }
-    btn.addEventListener('click', () => document.body.classList.toggle('ru'));
-  </script>
-</body>
-</html>
+<header><a class="logo" href="#"><svg viewBox="0 0 34 34" aria-hidden="true"><defs><linearGradient id="purple" x2="1" y2="1"><stop stop-color="#b770ff"/><stop offset="1" stop-color="#6c28ed"/></linearGradient></defs><rect width="34" height="34" fill="url(#purple)"/><path fill="white" d="M10 8H26L24 13H16V16H23L21 21H16V27H10Z"/></svg>FastestMon</a>
+<nav><a href="#keys"><span lang="en">Shortcuts</span><span lang="ru">Клавиши</span></a><a href="https://github.com/Ruventium/FastestMon">GitHub ↗</a><button id="lang" aria-label="Switch language / Сменить язык">RU</button></nav></header>
+<main>
+<section class="hero">
+<div class="copy"><a class="release" href="https://github.com/Ruventium/FastestMon/releases/tag/v1.1.1"><span class="dot"></span>v1.1.1　·　Windows x64</a>
+<h1><span lang="en">Game stats.<br><em>In plain sight.</em></span><span lang="ru">Показатели<br><em>поверх игры.</em></span></h1>
+<p lang="en">Watch FPS, frame times and GPU memory as you play. Record a run and see what changed when your frame rate dropped.</p>
+<p lang="ru">Следи за FPS, временем кадра и видеопамятью. Запиши игровой отрезок и проверь, что изменилось в момент просадки.</p>
+<div class="actions">
+<a class="btn main" href="https://github.com/Ruventium/FastestMon/releases/download/v1.1.1/FastestMon-1.1.1-windows-x64-setup.exe"><svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none"><path d="M12 2v13m-6-6 6 6 6-6M3 15v6h18v-6"/></svg><span lang="en">Get installer</span><span lang="ru">Установщик</span></a>
+<a class="btn" href="https://github.com/Ruventium/FastestMon/releases/download/v1.1.1/FastestMon-1.1.1-windows-x64-portable.zip">Portable ZIP</a></div>
+<div class="small"><span lang="en">Free & open source　·　MIT license</span><span lang="ru">Бесплатно　·　Открытый код　·　MIT</span></div></div><div class="stage"><div class="scene">
+<svg class="art" id="land" viewBox="0 0 640 460" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#20164f"/><stop offset=".29" stop-color="#744acf"/><stop offset=".51" stop-color="#e18edc"/><stop offset=".65" stop-color="#ffd0aa"/><stop offset="1" stop-color="#5548a4"/></linearGradient>
+<radialGradient id="halo"><stop stop-color="#ffbe99"/><stop offset="1" stop-color="#fc8fc5" stop-opacity="0"/></radialGradient>
+<linearGradient id="water" x2="0" y2="1"><stop stop-color="#f2b2d4"/><stop offset=".22" stop-color="#ac78d9"/><stop offset="1" stop-color="#241953"/></linearGradient>
+<linearGradient id="snow" x2=".6" y2="1"><stop stop-color="#ffcfde"/><stop offset="1" stop-color="#a072d8"/></linearGradient>
+</defs>
+<rect width="640" height="460" fill="url(#sky)"/><g id="stars"/>
+<circle cx="432" cy="174" r="169" fill="url(#halo)"/><circle cx="432" cy="174" r="66" fill="#fff1d5"/>
+<path d="M0 228L142 121L213 181L269 143L364 222L391 209L445 245L525 186L640 221V320H0Z" fill="#ae73d3"/>
+<path d="M0 164L180 94L309 214L379 242L430 272L468 241L513 190L536 187L596 110L640 127V316H0Z" fill="#774fba"/>
+<path d="M412 286L489 220L518 182L537 181L596 110L603 152L584 149L572 174L556 177L554 209L530 191L508 222L490 227L479 252Z" fill="url(#snow)"/>
+<path d="M0 175L70 193L130 159L225 202L275 238L349 254L400 286L528 222L554 226L618 173L640 161V324H0Z" fill="#463281"/>
+<g id="hills"/><path fill="url(#water)" d="M0 306H640V460H0Z"/><g id="ripples"/><g id="trees"/>
+</svg>
+<div class="hud" id="hud" aria-live="polite">
+<div class="row"><strong>110 (55)</strong><b class="lilac">FPS XeFG</b><b class="green unit">9.09 ms</b></div>
+<svg class="graph" viewBox="0 0 206 45" preserveAspectRatio="none"><path d="M0 31 9 30 10 25 11 31 24 31 25 28 33 29 35 32 49 31 50 23 51 30 68 31 69 27 71 31 83 30 86 8 88 30 96 28 97 32 115 30 117 28 119 31 139 30 142 20 143 29 154 31 165 29 172 32 182 30 183 25 185 30 206 31V45H0Z" fill="#b09af944" stroke="#bda6ff" stroke-width="1.6"/></svg>
+<div class="row"><b class="blue">GPU</b><b>96%</b></div>
+<div class="extra">49 °C　 3000 MHz　 92 W</div>
+<div class="row vram"><b class="blue">VRAM</b><b>9.2 / 11.8 GiB</b></div>
+<div class="meter"><i></i></div>
+<div class="extra"><div class="row">Game.exe <b>8.46 GiB</b></div><div class="row">Browser <b>342 MiB</b></div></div>
+<div class="row"><b class="lilac">CPU</b><b>28%</b></div><div class="extra">51 °C　 4700 MHz　 58 W</div>
+<div class="row"><b class="green">RAM</b><b>18.4 / 63.8 GiB</b></div>
+</div>
+<div class="modes"><button aria-pressed="true" data-profile=""><span lang="en">Game</span><span lang="ru">Игра</span></button><button aria-pressed="false" data-profile="strip"><span lang="en">Strip</span><span lang="ru">Строка</span></button><button aria-pressed="false" data-profile="detail"><span lang="en">Detailed</span><span lang="ru">Подробно</span></button></div>
+</div></div></section>
+<section class="tools">
+<div><svg viewBox="0 0 32 32"><path d="M2 17H9L13 5L18 27L22 13L25 17H30"/></svg><h3><span lang="en">Read both frame rates</span><span lang="ru">Кадры игры и генерации</span></h3><p lang="en">See the displayed FPS alongside the game’s own frames when markers are available. Estimates carry an ≈ symbol.</p><p lang="ru">При наличии меток видны общий FPS и кадры самой игры в скобках. Знак ≈ отмечает оценку.</p></div>
+<div><svg viewBox="0 0 32 32"><rect x="6" y="6" width="20" height="20" rx="4"/><path d="M11 3V6M16 3V6M21 3V6M11 26V29M16 26V29M21 26V29M3 11H6M3 16H6M3 21H6M26 11H29M26 16H29M26 21H29M12 12H20V20H12Z"/></svg><h3><span lang="en">Trace memory use</span><span lang="ru">Память по процессам</span></h3><p lang="en">Check what fits in the game’s VRAM budget and which background apps use memory on the same GPU.</p><p lang="ru">Сравни расход игры с её бюджетом VRAM и проверь, сколько памяти занимают фоновые приложения.</p></div>
+<div><svg viewBox="0 0 32 32"><path d="M4 5V27H29M10 21V15M16 21V8M22 21V12M28 21V4"/></svg><h3><span lang="en">Compare two runs</span><span lang="ru">Сравнение замеров</span></h3><p lang="en">Change one setting and replay the scene. Compare frame times, temperatures and power in the built-in viewer.</p><p lang="ru">Измени одну настройку и повтори сцену. Сравни время кадра, нагрев и потребление в окне «Замеры».</p></div>
+</section>
+<section class="keys" id="keys"><div><div class="label">FastestMon　·　F10</div><h2><span lang="en">Stay in the game.</span><span lang="ru">Управление в игре</span></h2><p lang="en">Try the sample profiles above, then set your own shortcuts in Settings. For best visibility use a borderless window.</p><p lang="ru">Переключи примеры профилей вверху страницы. В приложении клавиши можно переназначить. Для оверлея лучше подходит окно без рамок.</p></div>
+<div><div class="row"><span lang="en">Open settings</span><span lang="ru">Открыть настройки</span><kbd>F10</kbd></div>
+<div class="row"><span lang="en">Cycle profiles</span><span lang="ru">Сменить профиль</span><kbd>Alt + F7</kbd></div>
+<div class="row"><span lang="en">Show or hide overlay</span><span lang="ru">Показать или скрыть оверлей</span><kbd>Alt + F8</kbd></div>
+<div class="row"><span lang="en">Start or stop recording</span><span lang="ru">Начать или завершить замер</span><kbd>Alt + F11</kbd></div></div></section>
+<details><summary><span lang="en">Diagnostics and download verification</span><span lang="ru">Диагностика и проверка загрузки</span></summary>
+<p><a href="https://github.com/Ruventium/FastestMon/releases/download/v1.1.1/FastestMon-Diagnostics.exe">FastestMon-Diagnostics.exe</a>　·　<a href="https://github.com/Ruventium/FastestMon/releases/download/v1.1.1/SHA256SUMS.txt">SHA256SUMS.txt</a></p>
+<p lang="en">This build is unsigned. Compare the PowerShell result with the published SHA-256 checksum before installing.</p><p lang="ru">Сборка без цифровой подписи. Перед установкой сравни результат PowerShell с опубликованной суммой SHA-256.</p>
+<code>Get-FileHash FastestMon-1.1.1-windows-x64-setup.exe -Algorithm SHA256</code></details>
+</main>
+<footer><span>FastestMon　·　<a href="https://github.com/Ruventium/FastestMon/blob/main/LICENSE">MIT License</a></span><nav><a href="https://github.com/Ruventium/FastestMon/blob/main/docs/GUIDE.md"><span lang="en">Guide</span><span lang="ru">Руководство</span></a><a href="https://github.com/Ruventium/FastestMon/blob/main/docs/RESULTS.md"><span lang="en">Test results</span><span lang="ru">Тесты</span></a><a href="https://github.com/Ruventium/FastestMon/blob/main/SECURITY.md"><span lang="en">Security</span><span lang="ru">Безопасность</span></a></nav></footer>
+<script>
+const root=document.documentElement,lang=document.querySelector('#lang'),hud=document.querySelector('#hud')
+function setLanguage(l){root.lang=l==='ru'?'ru':'en';lang.textContent=root.lang==='ru'?'EN':'RU'}
+setLanguage(navigator.language.startsWith('ru')?'ru':'en')
+try{setLanguage(localStorage.getItem('fm-lang')||root.lang)}catch{}
+lang.onclick=()=>{setLanguage(lang.textContent.toLowerCase());try{localStorage.setItem('fm-lang',root.lang)}catch{}}
+const modes=document.querySelectorAll('[data-profile]')
+for(const mode of modes)mode.onclick=()=>{
+  hud.className='hud '+mode.dataset.profile
+  for(const b of modes)b.setAttribute('aria-pressed',String(b===mode))
+}
+let seed=716
+function rnd(){seed=seed*16807%2147483647;return seed/2147483647}
+function add(id,tag,attrs){const el=document.createElementNS('http://www.w3.org/2000/svg',tag)
+  for(const k in attrs)el.setAttribute(k,attrs[k])
+  document.getElementById(id).append(el)
+}
+for(let i=0;i<150;i++)add('stars','circle',{cx:rnd()*640,cy:rnd()*150,r:.2+rnd()*.85,fill:'white',opacity:.2+rnd()*.68})
+for(let i=0;i<155;i++){const x=rnd()*640,y=306+rnd()*151
+  add('ripples','rect',{x,y,width:2+rnd()*54,height:.3+rnd()*1.6,fill:Math.abs(x-408)<60?'#ffd1a9':'#594999',opacity:.16+rnd()*.54})}
+function ridge(id,color,base,slope,h,step){
+ let path='M-5 '+base,trees=''
+ for(let x=-5;x<650;x+=step){
+  const y=base-Math.abs(x-421)*slope+Math.sin(x/34)*6+rnd()*4
+  path+='L'+x+' '+y
+  const size=h*(.2+rnd()*.8)
+  if(id==='trees'&&y>base-8)continue
+  for(let j=0;j<4;j++){let top=y-size+j*.18*size,w=size*(.075+j*.028)
+    trees+='M'+x+' '+top+'l'+w+' '+size*.48+'h'+(-w*2)+'Z'}
+ }
+ add(id,'path',{d:path+'V'+(id==='trees'?480:306)+'H-5Z '+trees,fill:color})
+}
+ridge('hills','#3b2872',308,.23,19,3)
+ridge('hills','#281f56',322,.25,30,4)
+ridge('trees','#211943',408,.42,53,5)
+ridge('trees','#110f28',482,.64,124,12)
+</script>
+</body></html>
