@@ -83,7 +83,7 @@ fn hardware(sampler: Option<&Sampler>, drivers: &mut Drivers) -> Value {
         .gpu_rows
         .iter()
         .filter(|r| r.compositor())
-        .map(|r| json!({"dedicated_bytes":r.bytes,"shared_system_bytes":r.extra}))
+        .map(|r| json!({"dedicated_bytes":r.bytes,"shared_system_bytes":r.extra,"above_adapter_total":s.video.map(|n|r.bytes>n)}))
         .collect();
     json!({"desktop_compositors":desktop,"gpu":s.gpu,"vram_bytes":s.capacity,"vram_used_bytes":s.video,"gpu_load":s.gpu_busy,
  "source":s.telemetry,"power_percent":d.power_percent,"node0_mv":d.voltage_mv,"gpu_c":d.core_c,"vram_c":d.memory_c,"gpu_mhz":d.core_mhz,"vram_mhz":d.memory_mhz,"gpu_w":d.gpu_watts,"fans_rpm":d.fans,

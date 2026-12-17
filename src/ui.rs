@@ -1155,7 +1155,13 @@ impl Canvas {
             if i == 5 {
                 for r in rows.iter().filter(|r| r.compositor()) {
                     self.text(12, y, right - 106, "DWM · вкл. общие", DIM, 0);
-                    self.text(right - 94, y, 94, &size(r.bytes), DIM, 3);
+                    let invalid = s.video.is_some_and(|used| r.bytes > used);
+                    warning |= invalid;
+                    if invalid {
+                        self.text(right - 94, y, 94, "— *", WAIT_COLOR, 3);
+                    } else {
+                        self.text(right - 94, y, 94, &size(r.bytes), DIM, 3);
+                    }
                     if column {
                         self.text(right, y, 96, &r.extra.map_or("—".into(), size), DIM, 3);
                     }
@@ -1167,7 +1173,7 @@ impl Canvas {
                 }
             }
             if warning {
-                self.text(12, y, w - 24, "* Выше общего расхода VRAM", DIM, 0);
+                self.text(12, y, w - 24, "* Счётчик выше итога VRAM", DIM, 0);
                 y += 22;
             }
         }
