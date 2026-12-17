@@ -1,0 +1,614 @@
+//! Offline frame-time + telemetry session loader, downsampler and spike diagnoser.
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+const MAX_BINS: usize = 120;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bin {
+    pub t_s: f64,
+    pub avg_ms: f64,
+    pub max_ms: f64,
+    pub cpu_load: Option<f64>,
+    pub gpu_load: Option<f64>,
+    pub cpu_c: Option<f64>,
+    pub gpu_c: Option<f64>,
+    pub cpu_mhz: Option<u32>,
+    pub gpu_mhz: Option<f64>,
+    pub ram_mb: Option<u64>,
+    pub vram_mb: Option<u64>,
+    pub stutter: bool,
+    pub source_change: bool,
+    pub throttling: bool,
+    pub source: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    Throttle,
+    SourceSwitch,
+    Stutter,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    pub bin_index: usize,
+    pub t_s: f64,
+    pub frame_ms: f64,
+    pub kind: EventKind,
+    pub cause_en: &'static str,
+    pub cause_ru: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionData {
+    pub name: String,
+    pub count: usize,
+    pub duration_s: f64,
+    pub avg_fps: f64,
+    pub low_1: Option<f64>,
+    pub low_01: Option<f64>,
+    pub mean_ms: f64,
+    pub max_ms: f64,
+    pub stutters: usize,
+    pub source_changes: usize,
+    pub throttle_frames: usize,
+    pub bins: Vec<Bin>,
+    pub events: Vec<Event>,
+}
+
+pub fn diagnose_bin(b: &Bin) -> (&'static str, &'static str) {
+    if b.throttling {
+        (
+            "CPU thermal throttling (frequency cap)",
+            "Тепловой троттлинг CPU (сброс частот)",
+        )
+    } else if b.source_change {
+        (
+            "Capture source handoff (ETW / PresentMon)",
+            "Смена источника захвата (ETW / PresentMon)",
+        )
+    } else if b.gpu_c.is_some_and(|c| c >= 88.0) {
+        (
+            "High GPU temperature (>= 88 °C)",
+            "Высокая температура GPU (>= 88 °C)",
+        )
+    } else if b.cpu_c.is_some_and(|c| c >= 90.0) {
+        (
+            "High CPU temperature (>= 90 °C)",
+            "Высокая температура CPU (>= 90 °C)",
+        )
+    } else if b.gpu_load.is_some_and(|g| g >= 95.0) {
+        (
+            "GPU-bound load (>= 95% GPU busy)",
+            "Упор в видеокарту (GPU >= 95%)",
+        )
+    } else if b.cpu_load.is_some_and(|c| c >= 85.0)
+        || (b.stutter
+            && b.gpu_load.is_some_and(|g| g < 80.0)
+            && b.cpu_load.is_some_and(|c| c >= 40.0))
+    {
+        (
+            "CPU bottleneck / thread saturation",
+            "Упор в процессор / потоки CPU",
+        )
+    } else if b.stutter {
+        (
+            "Frame spike (shaders, I/O or engine)",
+            "Фриз кадра (шейдеры, подгрузка или движок)",
+        )
+    } else if b.gpu_load.is_some() || b.cpu_load.is_some() {
+        ("Smooth frame pacing", "Ровное время кадра")
+    } else {
+        (
+            "Frame timing only (legacy CSV without telemetry)",
+            "Только кадры (в CSV нет столбцов телеметрии)",
+        )
+    }
+}
+
+pub fn session_label(path: &Path) -> (String, String) {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let parts: Vec<&str> = stem.split('-').collect();
+    if parts.len() == 3 && parts[0] == "frames" && parts[2].bytes().all(|b| b.is_ascii_digit()) {
+        let tail = &parts[1][parts[1].len().saturating_sub(6)..];
+        (format!("PID {}", parts[2]), format!("#{tail}"))
+    } else {
+        (stem, "CSV".to_owned())
+    }
+}
+
+pub fn list_sessions(folder: &Path) -> Vec<PathBuf> {
+    let dir = folder.join("benchmarks");
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<(SystemTime, String, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_file()
+                || !p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+            {
+                return None;
+            }
+            let modified = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            let name = p
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Some((modified, name, p))
+        })
+        .collect();
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    entries.truncate(16);
+    entries.into_iter().map(|(_, _, p)| p).collect()
+}
+
+struct FrameRow {
+    t_s: f64,
+    ms: f64,
+    source_change: bool,
+    source: String,
+    cpu_load: Option<f64>,
+    gpu_load: Option<f64>,
+    cpu_c: Option<f64>,
+    gpu_c: Option<f64>,
+    cpu_mhz: Option<u32>,
+    gpu_mhz: Option<f64>,
+    ram_mb: Option<u64>,
+    vram_mb: Option<u64>,
+    throttling: bool,
+}
+
+fn col_opt_f64(row: &csv::StringRecord, idx: Option<usize>) -> Option<f64> {
+    idx.and_then(|i| row.get(i))
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+}
+
+fn col_opt_u64(row: &csv::StringRecord, idx: Option<usize>) -> Option<u64> {
+    idx.and_then(|i| row.get(i))
+        .and_then(|s| s.trim().parse::<u64>().ok())
+}
+
+fn avg_opt<I: Iterator<Item = f64>>(it: I) -> Option<f64> {
+    let (mut sum, mut n) = (0.0, 0usize);
+    for v in it {
+        sum += v;
+        n += 1;
+    }
+    (n > 0).then(|| sum / n as f64)
+}
+
+fn avg_opt_u64<I: Iterator<Item = u64>>(it: I) -> Option<u64> {
+    let (mut sum, mut n) = (0u128, 0u128);
+    for v in it {
+        sum += u128::from(v);
+        n += 1;
+    }
+    (n > 0).then(|| (sum / n) as u64)
+}
+
+pub fn load_session(path: &Path) -> io::Result<SessionData> {
+    let mut rdr = csv::Reader::from_path(path)?;
+    let headers = rdr.headers()?.clone();
+    let find = |candidates: &[&str]| {
+        headers.iter().position(|h| {
+            let trimmed = h.trim();
+            candidates.iter().any(|c| trimmed.eq_ignore_ascii_case(c))
+        })
+    };
+    let ms_col =
+        find(&["frame_ms", "msbetweenpresents", "frametime"]).ok_or(io::ErrorKind::InvalidData)?;
+    let src_col = find(&["source"]);
+    let cpu_load_col = find(&["cpu_load"]);
+    let gpu_load_col = find(&["gpu_load"]);
+    let cpu_c_col = find(&["cpu_c"]);
+    let gpu_c_col = find(&["gpu_c"]);
+    let cpu_mhz_col = find(&["cpu_mhz"]);
+    let gpu_mhz_col = find(&["gpu_mhz"]);
+    let ram_mb_col = find(&["ram_mb"]);
+    let vram_mb_col = find(&["vram_mb"]);
+    let throt_col = find(&["throttling"]);
+
+    let mut rows = Vec::new();
+    let mut times = Vec::new();
+    let mut total_ms = 0.0;
+    let mut previous = String::new();
+    let mut source_changes = 0usize;
+    let mut throttle_frames = 0usize;
+    let mut rec = csv::StringRecord::new();
+
+    while rdr.read_record(&mut rec)? {
+        let Some(ms) = rec
+            .get(ms_col)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+        else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        let src = src_col
+            .and_then(|c| rec.get(c))
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default();
+        let mut source_change = false;
+        if !rows.is_empty() && !src.is_empty() && src != previous {
+            source_change = true;
+            source_changes += 1;
+        }
+        if !src.is_empty() {
+            previous.clear();
+            previous.push_str(&src);
+        }
+        let throttling = throt_col
+            .and_then(|c| rec.get(c))
+            .is_some_and(|v| matches!(v.trim(), "1" | "true"));
+        if throttling {
+            throttle_frames += 1;
+        }
+        total_ms += ms;
+        times.push(ms);
+        rows.push(FrameRow {
+            t_s: total_ms / 1000.0,
+            ms,
+            source_change,
+            source: src,
+            cpu_load: col_opt_f64(&rec, cpu_load_col),
+            gpu_load: col_opt_f64(&rec, gpu_load_col),
+            cpu_c: col_opt_f64(&rec, cpu_c_col),
+            gpu_c: col_opt_f64(&rec, gpu_c_col),
+            cpu_mhz: col_opt_u64(&rec, cpu_mhz_col).map(|v| v as u32),
+            gpu_mhz: col_opt_f64(&rec, gpu_mhz_col),
+            ram_mb: col_opt_u64(&rec, ram_mb_col),
+            vram_mb: col_opt_u64(&rec, vram_mb_col),
+            throttling,
+        });
+    }
+
+    let count = rows.len();
+    if count == 0 || !total_ms.is_finite() || total_ms <= 0.0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let duration_s = total_ms / 1000.0;
+    let mean_ms = total_ms / count as f64;
+    let avg_fps = 1000.0 / mean_ms;
+    let stutter_limit = (mean_ms * 2.0).max(25.0);
+    let stutters = times.iter().filter(|&&v| v >= 25.0).count();
+
+    let n_low_1 = count.div_ceil(100);
+    let k_1 = count - n_low_1;
+    times.select_nth_unstable_by(k_1, f64::total_cmp);
+    let low_1 = (count >= 100).then(|| {
+        let worst = &times[k_1..];
+        1000.0 * worst.len() as f64 / worst.iter().sum::<f64>()
+    });
+    let n_low_01 = count.div_ceil(1000);
+    let k_01 = count - n_low_01;
+    times.select_nth_unstable_by(k_01, f64::total_cmp);
+    let worst_01 = &times[k_01..];
+    let low_01 =
+        (count >= 1000).then(|| 1000.0 * worst_01.len() as f64 / worst_01.iter().sum::<f64>());
+    let max_ms = worst_01.iter().copied().fold(0.0_f64, f64::max);
+
+    let num_bins = count.min(MAX_BINS);
+    let mut bins = Vec::with_capacity(num_bins);
+    for b in 0..num_bins {
+        let lo = b * count / num_bins;
+        let hi = ((b + 1) * count / num_bins).max(lo + 1);
+        let slice = &rows[lo..hi];
+        let avg_bin_ms = slice.iter().map(|r| r.ms).sum::<f64>() / slice.len() as f64;
+        let max_bin_ms = slice.iter().map(|r| r.ms).fold(0.0_f64, f64::max);
+        let source = slice
+            .iter()
+            .rev()
+            .find(|r| !r.source.is_empty())
+            .map(|r| r.source.clone())
+            .unwrap_or_default();
+        bins.push(Bin {
+            t_s: slice.last().map_or(0.0, |r| r.t_s),
+            avg_ms: avg_bin_ms,
+            max_ms: max_bin_ms,
+            cpu_load: avg_opt(slice.iter().filter_map(|r| r.cpu_load)),
+            gpu_load: avg_opt(slice.iter().filter_map(|r| r.gpu_load)),
+            cpu_c: avg_opt(slice.iter().filter_map(|r| r.cpu_c)),
+            gpu_c: avg_opt(slice.iter().filter_map(|r| r.gpu_c)),
+            cpu_mhz: avg_opt_u64(slice.iter().filter_map(|r| r.cpu_mhz.map(u64::from)))
+                .map(|v| v as u32),
+            gpu_mhz: avg_opt(slice.iter().filter_map(|r| r.gpu_mhz)),
+            ram_mb: avg_opt_u64(slice.iter().filter_map(|r| r.ram_mb)),
+            vram_mb: avg_opt_u64(slice.iter().filter_map(|r| r.vram_mb)),
+            stutter: max_bin_ms >= stutter_limit,
+            source_change: slice.iter().any(|r| r.source_change),
+            throttling: slice.iter().any(|r| r.throttling),
+            source,
+        });
+    }
+
+    let mut candidates: Vec<(usize, u8, f64, Event)> = Vec::new();
+    for (idx, bin) in bins.iter().enumerate() {
+        let (kind, priority) = if bin.throttling {
+            (EventKind::Throttle, 3)
+        } else if bin.source_change {
+            (EventKind::SourceSwitch, 2)
+        } else if bin.stutter {
+            (EventKind::Stutter, 1)
+        } else {
+            continue;
+        };
+        let (cause_en, cause_ru) = diagnose_bin(bin);
+        candidates.push((
+            idx,
+            priority,
+            bin.max_ms,
+            Event {
+                bin_index: idx,
+                t_s: bin.t_s,
+                frame_ms: bin.max_ms,
+                kind,
+                cause_en,
+                cause_ru,
+            },
+        ));
+    }
+    candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.total_cmp(&a.2)));
+    let mut events: Vec<Event> = Vec::new();
+    for (idx, _, _, ev) in candidates {
+        if events
+            .iter()
+            .any(|kept| kept.kind == ev.kind && kept.bin_index.abs_diff(idx) < 3)
+        {
+            continue;
+        }
+        events.push(ev);
+        if events.len() == 4 {
+            break;
+        }
+    }
+    events.sort_by_key(|e| e.bin_index);
+
+    let name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+
+    Ok(SessionData {
+        name,
+        count,
+        duration_s,
+        avg_fps,
+        low_1,
+        low_01,
+        mean_ms,
+        max_ms,
+        stutters,
+        source_changes,
+        throttle_frames,
+        bins,
+        events,
+    })
+}
+
+#[derive(Default)]
+pub struct AnalyzerState {
+    pub active: bool,
+    pub files: Vec<PathBuf>,
+    pub selected: usize,
+    pub compare: Option<usize>,
+    pub session: Option<SessionData>,
+    pub other: Option<SessionData>,
+    pub cursor: usize,
+    pub revision: u64,
+}
+
+impl AnalyzerState {
+    pub fn refresh(&mut self, folder: &Path) {
+        let prev_a = self.files.get(self.selected).cloned();
+        let prev_b = self.compare.and_then(|i| self.files.get(i).cloned());
+        self.files = list_sessions(folder);
+        self.selected = prev_a
+            .and_then(|p| self.files.iter().position(|x| x == &p))
+            .unwrap_or(0);
+        self.compare = prev_b
+            .and_then(|p| self.files.iter().position(|x| x == &p))
+            .filter(|&i| i != self.selected);
+        self.reload();
+    }
+
+    pub fn select(&mut self, index: usize) {
+        if index < self.files.len() {
+            self.selected = index;
+            if self.compare == Some(index) {
+                self.compare = None;
+            }
+            self.reload();
+        }
+    }
+
+    pub fn toggle_compare_index(&mut self, index: usize) {
+        if index >= self.files.len() || index == self.selected {
+            return;
+        }
+        self.compare = if self.compare == Some(index) {
+            None
+        } else {
+            Some(index)
+        };
+        self.other = self.compare.and_then(|i| load_session(&self.files[i]).ok());
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn toggle_compare(&mut self) {
+        if self.files.len() < 2 || self.compare.is_some() {
+            self.compare = None;
+            self.other = None;
+        } else {
+            let next = (self.selected + 1) % self.files.len();
+            self.compare = Some(next);
+            self.other = load_session(&self.files[next]).ok();
+        }
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn set_cursor(&mut self, idx: usize) {
+        if let Some(s) = &self.session
+            && !s.bins.is_empty()
+        {
+            self.cursor = idx.min(s.bins.len() - 1);
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    pub fn window_start(&self, rows: usize) -> usize {
+        if rows == 0 || self.files.len() <= rows {
+            return 0;
+        }
+        self.selected
+            .saturating_sub(rows - 1)
+            .min(self.files.len() - rows)
+    }
+
+    fn reload(&mut self) {
+        self.session = self
+            .files
+            .get(self.selected)
+            .and_then(|p| load_session(p).ok());
+        self.other = self.compare.and_then(|i| load_session(&self.files[i]).ok());
+        self.cursor = self
+            .session
+            .as_ref()
+            .and_then(|s| {
+                s.events
+                    .first()
+                    .map(|e| e.bin_index)
+                    .or_else(|| (!s.bins.is_empty()).then_some(0))
+            })
+            .unwrap_or(0);
+        self.revision = self.revision.wrapping_add(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_legacy_and_telemetry_csvs_with_events_and_diagnosis() {
+        let dir = std::env::temp_dir().join(format!("FastestMon-analysis-{}", std::process::id()));
+        let bench = dir.join("benchmarks");
+        fs::create_dir_all(&bench).unwrap();
+
+        let legacy = bench.join("frames-1000-10.csv");
+        let mut s = String::from("pid,source,frame,frame_ms\n");
+        for i in 1..=120 {
+            let ms = if i == 60 { 42.0 } else { 10.0 };
+            s.push_str(&format!("10,DXGI ETW,{i},{ms}\n"));
+        }
+        fs::write(&legacy, s).unwrap();
+        let d_legacy = load_session(&legacy).unwrap();
+        assert_eq!(d_legacy.count, 120);
+        assert_eq!(d_legacy.stutters, 1);
+        assert_eq!(d_legacy.max_ms, 42.0);
+        assert!((d_legacy.low_1.unwrap() - (2000.0 / 52.0)).abs() < 0.01);
+        assert_eq!(d_legacy.bins.len(), 120);
+        assert!(d_legacy.bins[59].stutter);
+        assert_eq!(
+            diagnose_bin(&d_legacy.bins[0]).0,
+            "Frame timing only (legacy CSV without telemetry)"
+        );
+
+        let rich = bench.join("frames-2000-20.csv");
+        let mut r = String::from(
+            "pid,source,frame,frame_ms,cpu_load,gpu_load,cpu_c,gpu_c,cpu_mhz,gpu_mhz,ram_mb,vram_mb,throttling\n",
+        );
+        for i in 1..=200 {
+            let (src, ms, cpu, gpu, cc, gc, cm, gm, th) = match i {
+                50 => ("DXGI ETW", 55.0, 92.0, 65.0, 91.0, 70.0, 4200, 2100, 1),
+                120..=200 => (
+                    "PresentMon",
+                    if i == 120 { 32.0 } else { 8.0 },
+                    25.0,
+                    97.0,
+                    60.0,
+                    72.0,
+                    4600,
+                    2500,
+                    0,
+                ),
+                _ => ("DXGI ETW", 8.0, 20.0, 70.0, 58.0, 66.0, 4500, 2400, 0),
+            };
+            r.push_str(&format!(
+                "20,{src},{i},{ms},{cpu},{gpu},{cc},{gc},{cm},{gm},8192,3072,{th}\n"
+            ));
+        }
+        fs::write(&rich, r).unwrap();
+
+        let mut st = AnalyzerState::default();
+        st.refresh(&dir);
+        assert_eq!(st.files.len(), 2);
+        let s_rich = st.session.as_ref().unwrap();
+        assert_eq!(s_rich.count, 200);
+        assert_eq!(s_rich.source_changes, 1);
+        assert_eq!(s_rich.throttle_frames, 1);
+        assert!(!s_rich.events.is_empty());
+        assert!(s_rich.events.iter().any(|e| e.kind == EventKind::Throttle));
+        assert!(
+            s_rich
+                .events
+                .iter()
+                .any(|e| e.kind == EventKind::SourceSwitch)
+        );
+
+        st.toggle_compare();
+        assert!(st.other.is_some());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn diagnose_covers_every_cause() {
+        let mut b = Bin {
+            t_s: 1.0,
+            avg_ms: 10.0,
+            max_ms: 10.0,
+            cpu_load: Some(20.0),
+            gpu_load: Some(70.0),
+            cpu_c: Some(55.0),
+            gpu_c: Some(62.0),
+            cpu_mhz: Some(4500),
+            gpu_mhz: Some(2400.0),
+            ram_mb: Some(8000),
+            vram_mb: Some(3000),
+            stutter: false,
+            source_change: false,
+            throttling: false,
+            source: "DXGI ETW".into(),
+        };
+        assert!(diagnose_bin(&b).0.contains("Smooth"));
+        b.stutter = true;
+        assert!(diagnose_bin(&b).0.contains("spike"));
+        b.cpu_load = Some(50.0);
+        assert!(diagnose_bin(&b).0.contains("CPU bottleneck"));
+        b.gpu_load = Some(98.0);
+        assert!(diagnose_bin(&b).0.contains("GPU-bound"));
+        b.cpu_c = Some(92.0);
+        assert!(diagnose_bin(&b).0.contains("CPU temp"));
+        b.gpu_c = Some(89.0);
+        assert!(diagnose_bin(&b).0.contains("GPU temp"));
+        b.source_change = true;
+        assert!(diagnose_bin(&b).0.contains("source handoff"));
+        b.throttling = true;
+        assert!(diagnose_bin(&b).0.contains("throttling"));
+    }
+}
