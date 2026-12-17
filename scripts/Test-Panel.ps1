@@ -34,6 +34,7 @@ if($LocalBuild) {
 }
 rustc scripts/fixture.rs -o "$dir/fixture.exe"
 if($LASTEXITCODE){throw 'Could not build CSV fixture'}
+$isElevated=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $previousPath=$env:FASTESTMON_PRESENTMON
 try {
     $env:FASTESTMON_PRESENTMON="$dir/fixture.exe"
@@ -87,56 +88,67 @@ if([PanelCheck]::IsWindowVisible($h) -ne $expected){throw 'visibility'}
 }
 [void][PanelCheck]::PostMessageW($h,786,5,0)
 for($i=0;$i -lt 30 -and !(Test-Path "$dir/benchmarks/*.csv");$i++){Start-Sleep -Milliseconds 100}
-if($WithMenu) {
-    [void][PanelCheck]::PostMessageW($h,32819,1,517)
-    for($i=0;$i -lt 40;$i++){
-        Start-Sleep -Milliseconds 50
-        $popup=[PanelCheck]::FindOwned("FastestMon-popup",$p.Id)
-        $menu=[PanelCheck]::FindOwned("#32768",$p.Id)
-        if ($popup -and $menu -and [PanelCheck]::IsWindowVisible($menu)){break}
+if($isElevated) {
+    # Never execute an environment-selected provider with administrator rights.
+    # Exercise the real recording start/stop paths on elevated Windows runners.
+    if($WithMenu) { throw 'For the replay-under-menu test use a standard session.' }
+    if (!(Test-Path "$dir/benchmarks/*.csv")) {throw 'Recording did not start'}
+    [void][PanelCheck]::PostMessageW($h,786,5,0)
+    Start-Sleep -Milliseconds 400
+    if (!(Test-Path "$dir/benchmarks/*.txt")) {throw 'Recording did not finish'}
+    'Verified CSV lifecycle without the unelevated test provider'
+} else {
+    if($WithMenu) {
+        [void][PanelCheck]::PostMessageW($h,32819,1,517)
+        for($i=0;$i -lt 40;$i++){
+            Start-Sleep -Milliseconds 50
+            $popup=[PanelCheck]::FindOwned("FastestMon-popup",$p.Id)
+            $menu=[PanelCheck]::FindOwned("#32768",$p.Id)
+            if ($popup -and $menu -and [PanelCheck]::IsWindowVisible($menu)){break}
+        }
+        if (!$menu -or !$popup -or ![PanelCheck]::IsWindowVisible($menu)) {throw "Missing native tray popup"}
+        Start-Sleep -Milliseconds 250
+        Add-Type -AssemblyName System.Drawing
+        $bounds=New-Object PanelCheck+Rect
+        $oldDpi=[PanelCheck]::SetThreadDpiAwarenessContext([IntPtr](-4))
+        try { [void][PanelCheck]::GetWindowRect($menu,[ref]$bounds) }
+        finally { if($oldDpi) {[void][PanelCheck]::SetThreadDpiAwarenessContext($oldDpi)} }
+        $bitmap=[Drawing.Bitmap]::new(($bounds.right-$bounds.left),($bounds.bottom-$bounds.top))
+        $graphics=[Drawing.Graphics]::FromImage($bitmap)
+        $dc=$graphics.GetHdc()
+        try { $printed=[PanelCheck]::PrintWindow($menu,$dc,2) }
+        finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
+        try { if ($printed) { $bitmap.Save("$dir/tray.png",[Drawing.Imaging.ImageFormat]::Png) } }
+        finally { $bitmap.Dispose() }
+        "Native popup in $dir"
     }
-    if (!$menu -or !$popup -or ![PanelCheck]::IsWindowVisible($menu)) {throw "Missing native tray popup"}
-    Start-Sleep -Milliseconds 250
-    Add-Type -AssemblyName System.Drawing
-    $bounds=New-Object PanelCheck+Rect
-    $oldDpi=[PanelCheck]::SetThreadDpiAwarenessContext([IntPtr](-4))
-    try { [void][PanelCheck]::GetWindowRect($menu,[ref]$bounds) }
-    finally { if($oldDpi) {[void][PanelCheck]::SetThreadDpiAwarenessContext($oldDpi)} }
-    $bitmap=[Drawing.Bitmap]::new(($bounds.right-$bounds.left),($bounds.bottom-$bounds.top))
-    $graphics=[Drawing.Graphics]::FromImage($bitmap)
-    $dc=$graphics.GetHdc()
-    try { $printed=[PanelCheck]::PrintWindow($menu,$dc,2) }
-    finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
-    try { if ($printed) { $bitmap.Save("$dir/tray.png",[Drawing.Imaging.ImageFormat]::Png) } }
-    finally { $bitmap.Dispose() }
-    "Native popup in $dir"
-}
-New-Item -ItemType File -Path "$dir/emit.flag" | Out-Null
-for($i=0;$i -lt 60;$i++){
-    Start-Sleep -Milliseconds 100
+    New-Item -ItemType File -Path "$dir/emit.flag" | Out-Null
+    for($i=0;$i -lt 60;$i++){
+        Start-Sleep -Milliseconds 100
+        $rows=@(Import-Csv "$dir/benchmarks/*.csv")
+        if($rows.Count -ge 1001){break}
+    }
+    if($WithMenu){
+        $stillOpen=[PanelCheck]::IsWindowVisible($menu)
+        [void][PanelCheck]::PostMessageW($popup,16,0,0)
+        if(!$stillOpen -or $rows.Count -ne 1001) {throw "Expected 1001 samples while popup visible, got $($rows.Count) (visible=$stillOpen)"}
+        "Received $($rows.Count) intervals while the native menu was open"
+        Start-Sleep -Milliseconds 200
+        if([PanelCheck]::IsWindowVisible($menu)) {throw 'Menu did not close'}
+    }
+    [void][PanelCheck]::PostMessageW($h,786,5,0)
+    Start-Sleep -Milliseconds 300
     $rows=@(Import-Csv "$dir/benchmarks/*.csv")
-    if($rows.Count -ge 1001){break}
+    if($rows.Count -ne 1001){throw "Expected 1001 samples, got $($rows.Count)"}
+    for($i=0;$i -lt $rows.Count;$i++){
+        $row=$rows[$i]
+        $ms=if($i -eq 1000){32.0}else{8.25}
+        if([int]$row.frame -ne $i+1 -or [double]$row.frame_ms -ne $ms -or $row.source -ne 'PresentMon' -or [int]$row.pid -ne $PID){throw "Incorrect CSV row $i"}
+    }
+    $report=Get-Content -Raw -Encoding UTF8 "$dir/benchmarks/*.txt"
+    if ($report -notmatch 'Batches|\u041F\u0430\u043A\u0435\u0442\u043E\u0432 \u0434\u0430\u043D\u043D\u044B\u0445' -or $report -notmatch 'Longest delivery gap|\u041C\u0430\u043A\u0441\u0438\u043C\u0430\u043B\u044C\u043D\u0430\u044F \u043F\u0430\u0443\u0437\u0430 \u043C\u0435\u0436\u0434\u0443 \u043F\u0430\u043A\u0435\u0442\u0430\u043C\u0438' -or $report -notmatch '1001' -or $report -notmatch '32\.000' -or $report -notmatch '0[,.]1% Low \u2014 49\.69 FPS') { throw "Unexpected report $report" }
+    'CSV and summary verified for 1001 intervals'
 }
-if($WithMenu){
-    $stillOpen=[PanelCheck]::IsWindowVisible($menu)
-    [void][PanelCheck]::PostMessageW($popup,16,0,0)
-    if(!$stillOpen -or $rows.Count -ne 1001) {throw "Expected 1001 samples while popup visible, got $($rows.Count) (visible=$stillOpen)"}
-    "Received $($rows.Count) intervals while the native menu was open"
-    Start-Sleep -Milliseconds 200
-    if([PanelCheck]::IsWindowVisible($menu)) {throw 'Menu did not close'}
-}
-[void][PanelCheck]::PostMessageW($h,786,5,0)
-Start-Sleep -Milliseconds 300
-$rows=@(Import-Csv "$dir/benchmarks/*.csv")
-if($rows.Count -ne 1001){throw "Expected 1001 samples, got $($rows.Count)"}
-for($i=0;$i -lt $rows.Count;$i++){
-    $row=$rows[$i]
-    $ms=if($i -eq 1000){32.0}else{8.25}
-    if([int]$row.frame -ne $i+1 -or [double]$row.frame_ms -ne $ms -or $row.source -ne 'PresentMon' -or [int]$row.pid -ne $PID){throw "Incorrect CSV row $i"}
-}
-$report=Get-Content -Raw -Encoding UTF8 "$dir/benchmarks/*.txt"
-if ($report -notmatch 'Batches|\u041F\u0430\u043A\u0435\u0442\u043E\u0432 \u0434\u0430\u043D\u043D\u044B\u0445' -or $report -notmatch 'Longest delivery gap|\u041C\u0430\u043A\u0441\u0438\u043C\u0430\u043B\u044C\u043D\u0430\u044F \u043F\u0430\u0443\u0437\u0430 \u043C\u0435\u0436\u0434\u0443 \u043F\u0430\u043A\u0435\u0442\u0430\u043C\u0438' -or $report -notmatch '1001' -or $report -notmatch '32\.000' -or $report -notmatch '0[,.]1% Low \u2014 49\.69 FPS') { throw "Unexpected report $report" }
-'CSV and summary verified for 1001 intervals'
 # The second launch should restore settings without stealing the draft.
 [void][PanelCheck]::PostMessageW($h,786,2,0)
 Start-Sleep -Milliseconds 250

@@ -794,7 +794,7 @@ pub fn run() -> Value {
  "mean_frame_ms":fps.map(|v|1000./v),"sources":sources,"etw_pause_test":test.attempted,"fallback_observed":test.fallback,"return_observed":test.resumed&&test.fallback,
  "switch_status":test.status(),"etw_resumed":test.resumed,"phase_intervals":test.phase_counts,"phase_batches":test.phase_batches,
  "normal_gap_ms":test.normal_gap,"transition_gap_ms":test.transition_gap,
- "presentmon":{"bundled":crate::console::BUNDLED,"console_found":console,"loader_found":loader,"console_started":launched,"sdk_connected":connected},
+ "presentmon":{"bundled":crate::console::BUNDLED,"console_found":console,"loader_found":loader,"console_started":launched,"console_launches":capture.console_launches,"console_last_exit":capture.console_exit,"sdk_connected":connected},
  "first_batch_ms":first,"span_s":span,"max_batch_gap_ms":gap,"latest_event_age_p50_ms":pct(50),"latest_event_age_p95_ms":pct(95),"etw_error":capture.etw_error(),"capture":capture.diagnostics()});
     let result = verdict(reference, fps, span, test.normal_gap);
     report["fps_status"] = json!(if result == "ok" && span < 9. {

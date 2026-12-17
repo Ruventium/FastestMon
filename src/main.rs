@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod benchmark;
+mod chains;
 mod checks;
 mod config;
 mod console;
@@ -836,7 +837,7 @@ fn run() -> Result<(), String> {
             );
             stats.configure(profile.extra.stutter_ms);
             if profile.lows || profile.extra.stutter_ms > 0 {
-                stats.update(&capture.fresh, capture.discontinuity || frames.is_empty());
+                stats.observe(target, !frames.is_empty(), &capture.fresh);
             } else if !stats.label.is_empty() {
                 stats.update(&[], true);
             }

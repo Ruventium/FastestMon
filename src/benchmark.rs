@@ -18,6 +18,8 @@ const WINDOW: usize = 3000;
 #[derive(Default)]
 pub struct Statistics {
     times: VecDeque<f64>,
+    scratch: Vec<f64>,
+    pid: u32,
     pub label: String,
     threshold: u16,
     slow: usize,
@@ -55,6 +57,13 @@ impl Statistics {
             .collect::<Vec<_>>()
             .join("    ")
     }
+    /// A source handoff within the same game keeps the rolling sample
+    /// window. Only a new target or an expired stream invalidates it.
+    pub fn observe(&mut self, pid: u32, active: bool, fresh: &[f64]) {
+        let reset = self.pid != pid || !active;
+        self.pid = pid;
+        self.update(fresh, reset);
+    }
     pub fn update(&mut self, fresh: &[f64], reset: bool) {
         if reset {
             self.times.clear();
@@ -78,8 +87,15 @@ impl Statistics {
                 self.slow += 1;
             }
         }
-        let mut sorted: Vec<_> = self.times.iter().copied().collect();
-        sorted.sort_unstable_by(|a, b| b.total_cmp(a));
+        // Reuse storage. Only the slowest 1% need ordering for both lows.
+        let sorted = &mut self.scratch;
+        sorted.clear();
+        sorted.extend(self.times.iter().copied());
+        if sorted.len() >= 100 {
+            let count = sorted.len().div_ceil(100);
+            sorted.select_nth_unstable_by(count, |a, b| b.total_cmp(a));
+            sorted[..count].sort_unstable_by(|a, b| b.total_cmp(a));
+        }
         let fps = |v: &[f64]| 1000. * v.len() as f64 / v.iter().sum::<f64>();
         let low = |div: usize| {
             if sorted.len() < div {
@@ -91,7 +107,7 @@ impl Statistics {
         self.label = crate::local_format!(
             "AVG {:.0}    1% {}    0.1% {}",
             "AVG {:.0}    1% {}    0,1% {}",
-            fps(&sorted),
+            fps(sorted),
             low(100),
             low(1000)
         );
@@ -667,5 +683,35 @@ mod tests {
             "Смен источника: 0 -> 1"
         )));
         fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn rolling_lows_survive_a_handoff_but_not_a_new_target() {
+    let mut s = Statistics::default();
+    s.observe(17, true, &[8.; 998]);
+    s.observe(17, true, &[]);
+    s.observe(17, true, &[16., 40.]);
+    assert!(s.label.ends_with("% 25"));
+    assert_eq!(s.times.len(), 1000);
+    s.observe(24, true, &[10.]);
+    assert_eq!(s.times.len(), 1);
+    s.observe(24, false, &[]);
+    assert_eq!(s.times.len(), 0);
+}
+#[test]
+fn partial_selection_matches_a_full_sort_on_a_rolling_window() {
+    let mut s = Statistics::default();
+    for i in 0..80 {
+        let batch = (0..57)
+            .map(|j| (((i * 57 + j) * 251 % 1951) + 50) as f64 / 50.)
+            .collect::<Vec<_>>();
+        s.update(&batch, false);
+        let mut expected = Vec::from(s.times.clone());
+        expected.sort_unstable_by(|a, b| b.total_cmp(a));
+        if expected.len() >= 100 {
+            let n = expected.len().div_ceil(100);
+            assert_eq!(expected[..n], s.scratch[..n]);
+        }
     }
 }

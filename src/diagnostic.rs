@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod chains;
 mod checks;
 mod console;
 mod diagnostic_ui;

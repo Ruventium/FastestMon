@@ -1,5 +1,5 @@
 ﻿# Exercise an isolated copy. Never attach to an existing user session.
-param([switch]$Standalone)
+param([switch]$Standalone,[ValidateSet('Auto','English','Russian')][string]$Interface='Auto')
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $dir=New-Item -ItemType Directory -Path "$root/target/Тест диагностики $([guid]::NewGuid())"
@@ -26,7 +26,10 @@ function Wait-TestWindow($proc){
 $panel=$null
 $check=$null
 try{
-    if($Standalone){$check=Start-Process $exe -PassThru}
+    if($Standalone){
+        $language=switch($Interface){'Russian'{'ru'} 'English'{'en'} default{'auto'}}
+        $check=Start-Process $exe -ArgumentList "--diagnostics --lang $language --theme paper" -PassThru
+    }
     else{
         $panel=Start-Process $exe -ArgumentList '--settings' -PassThru
         $h=Wait-TestWindow $panel
@@ -61,6 +64,12 @@ try{
     if ($data.elevated -isnot [bool]) {throw 'Missing elevation state'}
     if (!$data.hardware.PSObject.Properties['wddm_resident_non_aperture_bytes']) {throw 'Missing WDDM cross-check field'}
     if (!$data.frames.display.state) {throw 'Missing display state'}
+    if ($data.frames.phase_batches.Count -ne 3 -or !$data.frames.presentmon.PSObject.Properties['console_launches']){throw 'Missing frame delivery diagnostics'}
+    if($Standalone -and $Interface -ne 'Auto'){
+        $summary=Get-Content "$dir/out/summary.txt" -Raw -Encoding UTF8
+        if($Interface -eq 'English' -and $summary -notmatch 'Reference FPS') {throw 'Expected English summary'}
+        if($Interface -eq 'Russian' -and $summary -notmatch '\u041A\u043E\u043D\u0442\u0440\u043E\u043B\u044C\u043D\u044B\u0439 FPS') {throw 'Expected Russian summary'}
+    }
     foreach ($record in $data.hardware.desktop_compositors) {
         if ($null -ne $data.hardware.vram_used_bytes -and $null -ne $record.dedicated_bytes -and $record.above_adapter_total -ne ($record.dedicated_bytes -gt $data.hardware.vram_used_bytes)) {throw 'Inconsistent DWM warning'}
     }
