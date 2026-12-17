@@ -337,8 +337,8 @@ impl Canvas {
                     ),
                     toggle(c.elevate),
                     crate::locale::tr(
-                        "Windows will ask for consent at launch. Some sensors need this access.",
-                        "При обычном запуске появится UAC. При отказе часть датчиков недоступна.",
+                        "Ask when applying and at launch. Decline to keep standard access.",
+                        "Запрос при применении и запуске. Отказ оставит обычный доступ.",
                     ),
                 ),
             ]
@@ -391,8 +391,8 @@ impl Canvas {
                 536,
                 600,
                 &crate::local_format!(
-                    "App rules — {}     ·     CPU — {}",
-                    "Правил приложений — {}     ·     CPU — {}",
+                    "App rules — {}   ·   CPU — {}   ·   {}",
+                    "Правил — {}   ·   CPU — {}   ·   {}",
                     c.rules.len(),
                     match package_status {
                         "ok" => crate::locale::tr("PawnIO ready", "PawnIO работает"),
@@ -401,6 +401,11 @@ impl Canvas {
                         "unsupported" => crate::locale::tr("unsupported", "нет поддержки"),
                         "disabled" => crate::locale::tr("off", "отключён"),
                         _ => crate::locale::tr("unavailable", "нет данных"),
+                    },
+                    if unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } != 0 {
+                        crate::locale::tr("Administrator", "Администратор")
+                    } else {
+                        crate::locale::tr("Standard access", "Обычный доступ")
                     }
                 ),
                 colors.muted,
@@ -2587,5 +2592,38 @@ fn embedded_digits_are_tabular_at_common_scales() {
                 SelectObject(canvas.dc, old);
             }
         }
+    }
+}
+
+#[test]
+fn tray_previews_follow_the_active_profile_and_theme() {
+    let canvas = Canvas::new(null_mut()).unwrap();
+    let mut cfg = Config::default();
+    let mut focus = crate::visibility::Focus::default();
+    focus.recent = r"c:\games\example.exe".to_owned();
+    focus.history = vec![focus.recent.clone(), "editor.exe".to_owned()];
+    cfg.app_profiles.insert(focus.recent.clone(), 2);
+    for (i, dpi) in [96, 144, 192, 120].into_iter().enumerate() {
+        if i % 2 == 0 {
+            crate::locale::Language::Russian
+        } else {
+            crate::locale::Language::English
+        }
+        .activate();
+        let rows = crate::tray::Menu {
+            visible: true,
+            editing: false,
+            recording: i == 2,
+            admin: i % 2 == 1,
+            focus: &focus,
+            cfg: &cfg,
+            shortcuts: std::array::from_fn(|j| crate::hotkeys::requested(&cfg, j).label()),
+        }
+        .rows();
+        assert_eq!(rows.iter().any(|r| r.id == crate::tray::ADMIN), i % 2 == 0);
+        let (w, h) = crate::popup::preview(&rows, canvas.dc, cfg.theme.palette(0), dpi);
+        assert!(w > 300 && h > 400 && h <= 1400);
+        save_preview(&canvas, 60 + i, w, h);
+        cfg.theme = cfg.theme.next();
     }
 }

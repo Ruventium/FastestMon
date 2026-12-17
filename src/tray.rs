@@ -1,5 +1,11 @@
 //! The installed app and each portable configuration have one owner per Windows session.
-use crate::metrics::wide;
+use crate::{
+    config::{Config, modes},
+    locale::tr,
+    metrics::wide,
+    popup::Row,
+    visibility::Focus,
+};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io,
@@ -15,23 +21,52 @@ use windows_sys::Win32::{
 pub struct Instance(HANDLE);
 impl Instance {
     pub fn claim(path: &Path) -> io::Result<Option<Self>> {
+        Self::claim_after(path, std::time::Duration::ZERO)
+    }
+    pub fn claim_after(path: &Path, timeout: std::time::Duration) -> io::Result<Option<Self>> {
+        let start = std::time::Instant::now();
         let mut key = DefaultHasher::new();
         path.to_string_lossy().to_lowercase().hash(&mut key);
         let name = wide(&format!("Local\\FastestMon.settings.{:016x}", key.finish()));
-        unsafe {
-            let event = CreateEventW(null(), 0, 0, name.as_ptr());
-            let status = GetLastError();
-            if event.is_null() {
-                return Err(io::Error::from_raw_os_error(status as i32));
-            }
-            let owner = Self(event);
-            if status == ERROR_ALREADY_EXISTS {
-                if SetEvent(event) == 0 {
-                    return Err(io::Error::last_os_error());
+        loop {
+            unsafe {
+                let event = CreateEventW(null(), 0, 0, name.as_ptr());
+                let status = GetLastError();
+                if event.is_null() {
+                    if status == ERROR_ACCESS_DENIED {
+                        // An elevated owner may reject EVENT_ALL_ACCESS. A second
+                        // copy only needs to signal the existing settings event.
+                        let signal = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+                        if !signal.is_null() {
+                            let signal = Self(signal);
+                            if SetEvent(signal.0) != 0 {
+                                return Ok(None);
+                            }
+                        }
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            tr(
+                                "Cannot open the running instance. Use its tray icon to open settings.",
+                                "Нет доступа к запущенному экземпляру. Откройте настройки через значок в трее.",
+                            ),
+                        ));
+                    }
+                    return Err(io::Error::from_raw_os_error(status as i32));
                 }
-                return Ok(None);
+                let owner = Self(event);
+                if status == ERROR_ALREADY_EXISTS {
+                    if start.elapsed() < timeout {
+                        drop(owner);
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                        continue;
+                    }
+                    if SetEvent(event) == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    return Ok(None);
+                }
+                return Ok(Some(owner));
             }
-            Ok(Some(owner))
         }
     }
     pub fn requested(&self) -> bool {
@@ -48,6 +83,10 @@ impl Drop for Instance {
 
 pub const CALLBACK: u32 = WM_APP + 51;
 pub const COMMAND: u32 = WM_APP + 52;
+pub const DONE: usize = 100;
+pub const DIAGNOSE: usize = 115;
+pub const ADMIN: usize = 116;
+pub const RECORD: usize = 117;
 pub const SETTINGS: usize = 101;
 pub const TOGGLE: usize = 102;
 pub const EXIT: usize = 103;
@@ -96,13 +135,161 @@ pub unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         }
     }
 }
+pub struct Menu<'a> {
+    pub visible: bool,
+    pub editing: bool,
+    pub recording: bool,
+    pub admin: bool,
+    pub focus: &'a Focus,
+    pub cfg: &'a Config,
+    pub shortcuts: [String; crate::hotkeys::COUNT],
+}
+impl Menu<'_> {
+    pub fn rows(&self) -> Vec<Row> {
+        let cfg = self.cfg;
+        let app = &self.focus.recent;
+        let active = modes()[cfg.profile_for(app)];
+        let access = if self.admin {
+            tr("Administrator", "Администратор")
+        } else {
+            tr("Standard user", "Обычный доступ")
+        };
+        let profile = crate::local_format!("Profile · {active}", "Профиль · {active}");
+        let shortcut = &self.shortcuts;
+        let mut rows = vec![
+            Row::heading(&profile, access),
+            Row::new(SETTINGS, tr("Settings", "Настройки"), '\u{e713}').hint(&shortcut[2]),
+            Row::new(
+                TOGGLE,
+                if self.visible {
+                    tr("Hide overlay", "Скрыть оверлей")
+                } else {
+                    tr("Show overlay", "Показать оверлей")
+                },
+                '\u{e890}',
+            )
+            .hint(&shortcut[1]),
+            Row::new(PROFILE, tr("Next profile", "Следующий профиль"), '\u{e7c4}')
+                .hint(&shortcut[0])
+                .enabled(!self.editing),
+        ];
+        if !app.is_empty() {
+            let rule = cfg.rules.get(app).copied();
+            rows.push(Row::divider());
+            rows.push(Row::group(crate::visibility::name(app)));
+            for (id, label, value) in [
+                (AUTO, tr("Follow global rules", "По общим правилам"), None),
+                (
+                    ALLOW,
+                    tr("Always show here", "Всегда показывать"),
+                    Some(true),
+                ),
+                (DENY, tr("Always hide here", "Всегда скрывать"), Some(false)),
+            ] {
+                rows.push(Row::new(id, label, ' ').checked(rule == value));
+            }
+            let bound = cfg.app_profiles.get(app).copied();
+            let mut profiles = vec![
+                Row::new(APP_PROFILE_AUTO, tr("Global profile", "Общий профиль"), ' ')
+                    .checked(bound.is_none()),
+            ];
+            for (i, mode) in modes().iter().enumerate() {
+                profiles.push(Row::new(APP_PROFILE_BASE + i, mode, ' ').checked(bound == Some(i)));
+            }
+            rows.push(
+                Row::new(0, tr("App profile", "Профиль приложения"), '\u{e7fc}')
+                    .nested(profiles)
+                    .enabled(!self.editing),
+            );
+        }
+        if self.focus.history.len() > 1 {
+            let mut apps = vec![];
+            for (index, path) in self.focus.history.iter().enumerate() {
+                let actions = [
+                    (tr("Use defaults", "По общим правилам"), None),
+                    (tr("Show", "Показывать"), Some(true)),
+                    (tr("Hide", "Скрывать"), Some(false)),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, value))| {
+                    Row::new(RECENT + index * 3 + i, name, ' ')
+                        .checked(cfg.rules.get(path).copied() == value)
+                })
+                .collect();
+                apps.push(Row::new(0, crate::visibility::name(path), ' ').nested(actions));
+            }
+            rows.push(
+                Row::new(0, tr("Recent apps", "Недавние приложения"), '\u{e81c}').nested(apps),
+            );
+        }
+        rows.extend([
+            Row::divider(),
+            if self.recording {
+                Row::new(
+                    RECORD,
+                    tr("Stop recording", "Остановить запись"),
+                    '\u{e71a}',
+                )
+                .danger()
+            } else {
+                Row::new(RECORD, tr("Record CSV", "Записать CSV"), '\u{e7c8}')
+                    .enabled(!self.editing)
+            }
+            .hint(&shortcut[4]),
+            Row::new(
+                RESET,
+                tr("Reset statistics", "Сбросить статистику"),
+                '\u{e72c}',
+            )
+            .hint(&shortcut[5]),
+            Row::new(
+                REPORTS,
+                tr("Open recordings", "Открыть папку замеров"),
+                '\u{e8b7}',
+            ),
+            Row::divider(),
+            Row::new(DIAGNOSE, tr("Diagnostics", "Диагностика"), '\u{e9d9}'),
+        ]);
+        if !self.admin {
+            rows.push(
+                Row::new(
+                    ADMIN,
+                    tr(
+                        "Restart as administrator",
+                        "Перезапустить от администратора",
+                    ),
+                    '\u{ea18}',
+                )
+                .enabled(!self.editing && !self.recording),
+            );
+        }
+        rows.push(
+            Row::new(EXIT, tr("Exit", "Выход"), '\u{e7e8}')
+                .hint(&shortcut[3])
+                .danger(),
+        );
+        rows
+    }
+}
+
 pub struct Tray {
+    pending: Option<std::thread::JoinHandle<usize>>,
     data: NOTIFYICONDATAW,
 }
 impl Tray {
     pub fn install(hwnd: HWND, module: HMODULE) -> Self {
         unsafe {
-            let mut icon = LoadIconW(module, std::ptr::without_provenance(1));
+            // Choose the small icon resource for the taskbar DPI instead of
+            // letting the shell downsample a large icon again.
+            let mut icon = LoadImageW(
+                module,
+                std::ptr::without_provenance(1),
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_SHARED,
+            );
             if icon.is_null() {
                 icon = LoadIconW(null_mut(), IDI_APPLICATION)
             }
@@ -123,7 +310,10 @@ impl Tray {
             data.szTip[..tip.len()].copy_from_slice(&tip);
             let restored = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
             RESTART.store(restored, std::sync::atomic::Ordering::Relaxed);
-            let tray = Self { data };
+            let tray = Self {
+                data,
+                pending: None,
+            };
             tray.restore();
             tray
         }
@@ -133,183 +323,58 @@ impl Tray {
             Shell_NotifyIconW(NIM_ADD, &self.data);
         }
     }
-    pub fn menu(
-        &self,
-        visible: bool,
-        editing: bool,
-        focus: &crate::visibility::Focus,
-        cfg: &crate::config::Config,
-        shortcut: &str,
-    ) -> usize {
+    pub fn refresh(&mut self) {
+        let tip = wide(&format!(
+            "FastestMon {}  ·  {}",
+            env!("CARGO_PKG_VERSION"),
+            tr("Open settings", "Открыть настройки")
+        ));
+        self.data.szTip.fill(0);
+        self.data.szTip[..tip.len()].copy_from_slice(&tip);
         unsafe {
-            let hwnd = self.data.hWnd;
-            let menu = CreatePopupMenu();
-            if menu.is_null() {
-                return 0;
-            }
-            let recent = &focus.recent;
-            let rule = cfg.rules.get(recent).copied();
-            if !recent.is_empty() {
-                let title = crate::visibility::name(recent).replace('&', "&&");
-                AppendMenuW(menu, MF_GRAYED, 0, wide(&title).as_ptr());
-                for (id, label, value) in [
-                    (
-                        AUTO,
-                        crate::locale::tr("Use default rules", "По общим правилам"),
-                        None,
-                    ),
-                    (
-                        ALLOW,
-                        crate::locale::tr("Show in this app", "Показывать в приложении"),
-                        Some(true),
-                    ),
-                    (
-                        DENY,
-                        crate::locale::tr("Hide in this app", "Скрывать в приложении"),
-                        Some(false),
-                    ),
-                ] {
-                    AppendMenuW(
-                        menu,
-                        if value == rule { MF_CHECKED } else { MF_STRING },
-                        id,
-                        wide(label).as_ptr(),
-                    );
-                }
-                let pm = CreatePopupMenu();
-                if !pm.is_null() {
-                    let bound = cfg.app_profiles.get(recent).copied();
-                    AppendMenuW(
-                        pm,
-                        if bound.is_none() {
-                            MF_CHECKED
-                        } else {
-                            MF_STRING
-                        },
-                        APP_PROFILE_AUTO,
-                        wide(crate::locale::tr("Default", "Общий")).as_ptr(),
-                    );
-                    for (i, name) in crate::config::modes().iter().enumerate() {
-                        AppendMenuW(
-                            pm,
-                            if bound == Some(i) {
-                                MF_CHECKED
-                            } else {
-                                MF_STRING
-                            },
-                            APP_PROFILE_BASE + i,
-                            wide(name).as_ptr(),
-                        );
-                    }
-                    if AppendMenuW(
-                        menu,
-                        MF_POPUP,
-                        pm as usize,
-                        wide(crate::locale::tr("App profile", "Профиль приложения")).as_ptr(),
-                    ) == 0
-                    {
-                        DestroyMenu(pm);
-                    }
-                }
-                AppendMenuW(menu, MF_SEPARATOR, 0, null());
-            }
-            if focus.history.len() > 1 {
-                let list = CreatePopupMenu();
-                if !list.is_null() {
-                    for (index, path) in focus.history.iter().enumerate() {
-                        let sub = CreatePopupMenu();
-                        if sub.is_null() {
-                            continue;
-                        }
-                        for (offset, (title, value)) in [
-                            (crate::locale::tr("Auto", "Авто"), None),
-                            (crate::locale::tr("Show", "Показывать"), Some(true)),
-                            (crate::locale::tr("Hide", "Скрывать"), Some(false)),
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
-                            let flags = if cfg.rules.get(path).copied() == *value {
-                                MF_CHECKED
-                            } else {
-                                MF_STRING
-                            };
-                            AppendMenuW(
-                                sub,
-                                flags,
-                                RECENT + index * 3 + offset,
-                                wide(title).as_ptr(),
-                            );
-                        }
-                        let title = crate::visibility::name(path).replace('&', "&&");
-                        if AppendMenuW(list, MF_POPUP, sub as usize, wide(&title).as_ptr()) == 0 {
-                            DestroyMenu(sub);
-                        }
-                    }
-                    if AppendMenuW(
-                        menu,
-                        MF_POPUP,
-                        list as usize,
-                        wide(crate::locale::tr("Recent apps", "Недавние приложения")).as_ptr(),
-                    ) == 0
-                    {
-                        DestroyMenu(list);
-                    }
-                }
-            }
-            for (id, label) in [
-                (SETTINGS, crate::locale::tr("Settings", "Настройки")),
-                (
-                    TOGGLE,
-                    if visible {
-                        crate::locale::tr("Hide overlay", "Скрыть оверлей")
-                    } else {
-                        crate::locale::tr("Show overlay", "Показать оверлей")
-                    },
-                ),
-                (
-                    PROFILE,
-                    crate::locale::tr("Next profile", "Следующий профиль"),
-                ),
-                (
-                    RESET,
-                    crate::locale::tr("Reset statistics", "Сбросить статистику"),
-                ),
-                (
-                    REPORTS,
-                    crate::locale::tr("Open recordings", "Открыть папку замеров"),
-                ),
-                (0, ""),
-                (EXIT, crate::locale::tr("Exit", "Выход")),
-            ] {
-                let flags = match id {
-                    0 => MF_SEPARATOR,
-                    PROFILE if editing => MF_GRAYED,
-                    _ => MF_STRING,
-                };
-                let label = if id == TOGGLE {
-                    format!("{label}\t{shortcut}")
-                } else {
-                    label.to_owned()
-                };
-                AppendMenuW(menu, flags, id, wide(&label).as_ptr());
-            }
-            let mut pos = POINT::default();
-            GetCursorPos(&mut pos);
-            SetForegroundWindow(hwnd);
-            let choice = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
-                pos.x,
-                pos.y,
-                0,
-                hwnd,
-                null(),
-            );
-            PostMessageW(hwnd, WM_NULL, 0, 0);
-            DestroyMenu(menu);
-            choice as usize
+            Shell_NotifyIconW(NIM_MODIFY, &self.data);
         }
+    }
+    pub fn open(&mut self, menu: Menu<'_>) -> io::Result<()> {
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        let hwnd = self.data.hWnd as usize;
+        let rows = menu.rows();
+        let palette = menu.cfg.theme.palette(menu.cfg.accent);
+        let system_font = menu.cfg.system_font;
+        let mut point = POINT::default();
+        unsafe {
+            GetCursorPos(&mut point);
+        }
+        self.pending = Some(
+            std::thread::Builder::new()
+                .name("FastestMon menu".into())
+                .spawn(move || {
+                    let result = crate::popup::show(rows, point, palette, system_font);
+                    unsafe {
+                        PostMessageW(hwnd as HWND, COMMAND, DONE, 0);
+                    }
+                    result
+                })?,
+        );
+        Ok(())
+    }
+    pub fn finish(&mut self) -> usize {
+        if self.pending.as_ref().is_some_and(|job| !job.is_finished()) {
+            // The completion message can arrive just before the thread exits.
+            return 0;
+        }
+        self.pending
+            .take()
+            .and_then(|job| job.join().ok())
+            .unwrap_or(0)
+    }
+    pub fn menu_active(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub fn completed(&self) -> bool {
+        self.pending.as_ref().is_some_and(|job| job.is_finished())
     }
 }
 impl Drop for Tray {
@@ -331,4 +396,21 @@ fn second_launch_only_signals_matching_config() {
     assert!(!owner.requested());
     drop(owner);
     assert!(Instance::claim(path).unwrap().is_some());
+}
+
+#[test]
+fn consented_handoff_waits_without_reopening_the_original_window() {
+    let path = std::path::PathBuf::from(format!("FastestMon-handoff-{}", std::process::id()));
+    let first = Instance::claim(&path).unwrap().unwrap();
+    let child = path.clone();
+    let next = std::thread::spawn(move || {
+        Instance::claim_after(&child, std::time::Duration::from_secs(2))
+            .unwrap()
+            .is_some()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    assert!(!first.requested());
+    drop(first);
+    assert!(next.join().unwrap());
+    assert!(Instance::claim(&path).unwrap().is_some());
 }

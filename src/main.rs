@@ -14,6 +14,7 @@ mod memory;
 mod metrics;
 mod nvidia;
 mod pawn;
+mod popup;
 #[path = "../examples/dxgi_probe.rs"]
 mod probe;
 mod report_zip;
@@ -98,10 +99,17 @@ fn run() -> Result<(), String> {
     let smoke = report.is_some();
     let fixed = number("--pid");
     let path = config::file().map_err(|e| e.to_string())?;
-    let mut owner = if smoke {
+    let admin = unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 };
+    let handoff = admin && args.len() == 2 && args[1] == "--consented";
+    let owner = if smoke {
         None
     } else {
-        let Some(instance) = tray::Instance::claim(&path).map_err(|e| e.to_string())? else {
+        let claim = if handoff {
+            tray::Instance::claim_after(&path, Duration::from_secs(8))
+        } else {
+            tray::Instance::claim(&path)
+        };
+        let Some(instance) = claim.map_err(|e| e.to_string())? else {
             return Ok(());
         };
         Some(instance)
@@ -115,17 +123,12 @@ fn run() -> Result<(), String> {
     cfg.language.activate();
     let mut active_language = cfg.language;
     if !smoke {
-        if cfg.elevate
-            && args.len() == 1
-            && unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } == 0
-        {
-            drop(owner.take());
-            if startup::request_admin() {
-                return Ok(());
-            }
-            owner = tray::Instance::claim(&path).map_err(|e| e.to_string())?;
-            if owner.is_none() {
-                return Ok(());
+        if cfg.elevate && args.len() == 1 && !admin {
+            match startup::request_admin() {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(e) if error.is_empty() => error = startup::consent_message(Err(e)),
+                Err(_) => {}
             }
         }
         cfg.startup = startup::enabled().unwrap_or(false);
@@ -297,7 +300,7 @@ fn run() -> Result<(), String> {
         let display = probe::display::DisplayWatch::new(window);
         let mut last_display = "";
         let mut display_off_seen = false;
-        let tray = (!smoke).then(|| tray::Tray::install(window, module));
+        let mut tray = (!smoke).then(|| tray::Tray::install(window, module));
         let (mut keys, conflict) = if smoke {
             (hotkeys::Shortcuts::default(), false)
         } else {
@@ -324,7 +327,14 @@ fn run() -> Result<(), String> {
         let mut msg = MSG::default();
         'main: loop {
             let foreground = GetForegroundWindow();
-            if !was_editing && !foreground.is_null() && foreground != window {
+            if tray.as_ref().is_some_and(tray::Tray::completed) {
+                PostMessageW(window, tray::COMMAND, tray::DONE, 0);
+            }
+            if !was_editing
+                && !foreground.is_null()
+                && foreground != window
+                && !tray.as_ref().is_some_and(tray::Tray::menu_active)
+            {
                 anchor = foreground;
             }
             if owner.as_ref().is_some_and(tray::Instance::requested) {
@@ -340,10 +350,28 @@ fn run() -> Result<(), String> {
                 match msg.message {
                     WM_QUIT | WM_CLOSE => break 'main,
                     tray::COMMAND => {
-                        let choice = if msg.wParam == 0 {
-                            tray.as_ref().map_or(0, |t| {
-                                t.menu(visible, settings, &focus, &cfg, &keys.labels(&cfg, &cfg)[1])
-                            })
+                        if msg.wParam == 0 {
+                            if let Some(t) = tray.as_mut()
+                                && let Err(e) = t.open(tray::Menu {
+                                    visible,
+                                    editing: settings,
+                                    recording: recording.is_some(),
+                                    admin,
+                                    focus: &focus,
+                                    cfg: &cfg,
+                                    shortcuts: keys.labels(&cfg, &cfg),
+                                })
+                            {
+                                if !settings {
+                                    draft = cfg.edit_for(&focus.recent);
+                                }
+                                settings = true;
+                                error = e.to_string();
+                            }
+                            continue;
+                        }
+                        let choice = if msg.wParam == tray::DONE {
+                            tray.as_mut().map_or(0, tray::Tray::finish)
                         } else {
                             msg.wParam
                         };
@@ -406,6 +434,26 @@ fn run() -> Result<(), String> {
                                         settings = true;
                                     }
                                 }
+                            }
+                            tray::ADMIN if !admin && !settings && recording.is_none() => {
+                                match startup::request_admin() {
+                                    Ok(true) => break 'main,
+                                    result => {
+                                        draft = cfg.edit_for(&focus.recent);
+                                        draft.general = true;
+                                        settings = true;
+                                        error = startup::consent_message(result);
+                                    }
+                                }
+                            }
+                            tray::RECORD if !settings || recording.is_some() => {
+                                toggle_record = true
+                            }
+                            tray::DIAGNOSE => {
+                                if !settings {
+                                    draft = cfg.edit_for(&focus.recent);
+                                }
+                                action = Action::Diagnostic;
                             }
                             tray::TOGGLE => visible = !visible,
                             tray::PROFILE if !settings => {
@@ -582,10 +630,26 @@ fn run() -> Result<(), String> {
                     }) {
                         Ok(()) => {
                             keys = staged;
+                            let prompt = !smoke
+                                && !admin
+                                && !cfg.elevate
+                                && candidate.elevate
+                                && recording.is_none();
                             cfg = candidate;
                             settings = false;
                             visible = true;
                             error.clear();
+                            if prompt {
+                                match startup::request_admin() {
+                                    Ok(true) => break 'main,
+                                    result => {
+                                        draft = cfg.edit_for(&focus.recent);
+                                        draft.general = true;
+                                        settings = true;
+                                        error = startup::consent_message(result);
+                                    }
+                                }
+                            }
                         }
                         Err(e) => {
                             settings = true;
@@ -604,6 +668,9 @@ fn run() -> Result<(), String> {
             if language != active_language {
                 active_language = language;
                 language.activate();
+                if let Some(t) = tray.as_mut() {
+                    t.refresh();
+                }
             }
             if let Ok((origin, result)) = rx.try_recv()
                 && last_request.as_ref() == Some(&origin)
@@ -635,7 +702,7 @@ fn run() -> Result<(), String> {
                     }
                 }
             }
-            if !settings {
+            if !settings && !tray.as_ref().is_some_and(tray::Tray::menu_active) {
                 if was_editing && GetForegroundWindow() == window && IsWindow(anchor) != 0 && !smoke
                 {
                     SetForegroundWindow(anchor);

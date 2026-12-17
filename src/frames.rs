@@ -3,7 +3,6 @@ use std::{
     collections::{HashMap, VecDeque},
     ffi::OsString,
     os::windows::process::CommandExt,
-    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
         Arc,
@@ -346,11 +345,10 @@ struct External {
 }
 
 pub fn presentmon_path() -> Option<OsString> {
-    if let Some(path) = std::env::var_os("FASTESTMON_PRESENTMON") {
-        return PathBuf::from(&path).is_absolute().then_some(path);
+    if let Some(path) = crate::console::development_override() {
+        return Some(path.clone());
     }
-    let dir = PathBuf::from(std::env::var_os("ProgramFiles")?)
-        .join("Intel/PresentMon/PresentMonConsoleApplication");
+    let dir = crate::console::install_root()?.join("PresentMonConsoleApplication");
     if let Some(path) = std::fs::read_dir(dir)
         .ok()
         .into_iter()
@@ -921,7 +919,7 @@ impl Capture {
             self.external = None;
         }
         if self.feed.is_none() && now >= self.next_retry && (self.etw.is_none() || age >= WARMUP) {
-            if self.prefer_sdk(std::env::var_os("FASTESTMON_PRESENTMON").is_some()) {
+            if self.prefer_sdk(crate::console::development_override().is_some()) {
                 let (service, rx) = crate::service::Service::start(pid);
                 self.service_since = now;
                 self.service = Some(service);
@@ -944,7 +942,7 @@ impl Capture {
             // Reconnect to the SDK promptly if the console exits.
             self.next_retry = if self.console_failed
                 && self.etw.is_some()
-                && std::env::var_os("FASTESTMON_PRESENTMON").is_none()
+                && crate::console::development_override().is_none()
             {
                 now + Duration::from_millis(200)
             } else {
@@ -971,7 +969,7 @@ impl Capture {
                             };
                             self.service_ready = false;
                         } else if self.etw.is_some()
-                            && std::env::var_os("FASTESTMON_PRESENTMON").is_none()
+                            && crate::console::development_override().is_none()
                         {
                             self.console_failed = true;
                             self.next_retry = now;
@@ -1028,7 +1026,7 @@ impl Capture {
             && self
                 .console_start
                 .is_some_and(|t| now.duration_since(t) >= STALE)
-            && std::env::var_os("FASTESTMON_PRESENTMON").is_none()
+            && crate::console::development_override().is_none()
         {
             self.external = None;
             self.feed = None;

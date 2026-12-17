@@ -75,26 +75,52 @@ fn link(path: &Path, exe: &Path, request: Option<bool>) -> io::Result<bool> {
     Ok(true)
 }
 
-// Only an explicit preference on a normal launch may request consent.
-// Never forward arbitrary arguments to the elevated process.
-pub fn request_admin() -> bool {
+// Keep the current instance alive during consent so cancellation never
+// drops a tray icon or a shortcut. The replacement waits for the old owner
+// to finish. Only a fixed argument is accepted across the privilege boundary.
+pub fn request_admin() -> io::Result<bool> {
     use crate::metrics::wide;
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    unsafe {
-        if IsUserAnAdmin() != 0 {
-            return false;
-        }
+    use std::os::windows::ffi::OsStrExt;
+    if unsafe { IsUserAnAdmin() != 0 } {
+        return Ok(false);
+    }
+    let path = std::env::current_exe()?;
+    let exe = path
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect::<Vec<_>>();
+    let result = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             wide("runas").as_ptr(),
-            wide(&exe.to_string_lossy()).as_ptr(),
+            exe.as_ptr(),
             wide("--consented").as_ptr(),
             std::ptr::null(),
             1,
-        ) as isize
-            > 32
+        )
+    } as isize;
+    if result > 32 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_CANCELLED as i32) {
+        return Ok(false);
+    }
+    Err(error)
+}
+
+pub fn consent_message(result: io::Result<bool>) -> String {
+    match result {
+        Err(e) => crate::local_format!(
+            "Could not restart as administrator — {e}",
+            "Не удалось запросить права — {e}"
+        ),
+        _ => crate::locale::tr(
+            "Administrator access declined. Standard monitoring continues.",
+            "Запрос отменён. Мониторинг продолжается с обычными правами.",
+        )
+        .to_owned(),
     }
 }
 #[test]

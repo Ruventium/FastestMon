@@ -75,7 +75,7 @@ impl Drop for Session {
     }
 }
 pub fn loader_path() -> Option<PathBuf> {
-    let base = PathBuf::from(std::env::var_os("ProgramFiles")?).join("Intel/PresentMon");
+    let base = crate::console::install_root()?;
     ["SDK", "PresentMonApplication"]
         .into_iter()
         .map(|dir| base.join(dir).join("PresentMonAPI2Loader.dll"))

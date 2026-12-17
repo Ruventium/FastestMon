@@ -1,5 +1,5 @@
 # Exercise a fresh portable copy. Only its own window receives messages.
-param([switch]$LocalBuild)
+param([switch]$LocalBuild, [switch]$WithMenu)
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $ErrorActionPreference='Stop'
 Add-Type -TypeDefinition @"
@@ -9,6 +9,18 @@ public static class PanelCheck {
 [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h,int msg,int w,int l);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect rect);
+[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
+[DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
+[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,int flags);
+public static IntPtr FindOwned(string cls,int pid){
+    IntPtr h=IntPtr.Zero;
+    int id;
+    while((h=FindWindowExW(IntPtr.Zero,h,cls,null))!=IntPtr.Zero) {
+        if(GetWindowThreadProcessId(h,out id)!=0 && id==pid) return h;
+    }
+    return IntPtr.Zero;
+}
 public struct Rect{ public int left,top,right,bottom; }
 }
 "@
@@ -75,11 +87,43 @@ if([PanelCheck]::IsWindowVisible($h) -ne $expected){throw 'visibility'}
 }
 [void][PanelCheck]::PostMessageW($h,786,5,0)
 for($i=0;$i -lt 30 -and !(Test-Path "$dir/benchmarks/*.csv");$i++){Start-Sleep -Milliseconds 100}
+if($WithMenu) {
+    [void][PanelCheck]::PostMessageW($h,32819,1,517)
+    for($i=0;$i -lt 40;$i++){
+        Start-Sleep -Milliseconds 50
+        $popup=[PanelCheck]::FindOwned("FastestMon-popup",$p.Id)
+        $menu=[PanelCheck]::FindOwned("#32768",$p.Id)
+        if ($popup -and $menu -and [PanelCheck]::IsWindowVisible($menu)){break}
+    }
+    if (!$menu -or !$popup -or ![PanelCheck]::IsWindowVisible($menu)) {throw "Missing native tray popup"}
+    Start-Sleep -Milliseconds 250
+    Add-Type -AssemblyName System.Drawing
+    $bounds=New-Object PanelCheck+Rect
+    $oldDpi=[PanelCheck]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    try { [void][PanelCheck]::GetWindowRect($menu,[ref]$bounds) }
+    finally { if($oldDpi) {[void][PanelCheck]::SetThreadDpiAwarenessContext($oldDpi)} }
+    $bitmap=[Drawing.Bitmap]::new(($bounds.right-$bounds.left),($bounds.bottom-$bounds.top))
+    $graphics=[Drawing.Graphics]::FromImage($bitmap)
+    $dc=$graphics.GetHdc()
+    try { $printed=[PanelCheck]::PrintWindow($menu,$dc,2) }
+    finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
+    try { if ($printed) { $bitmap.Save("$dir/tray.png",[Drawing.Imaging.ImageFormat]::Png) } }
+    finally { $bitmap.Dispose() }
+    "Native popup in $dir"
+}
 New-Item -ItemType File -Path "$dir/emit.flag" | Out-Null
 for($i=0;$i -lt 60;$i++){
     Start-Sleep -Milliseconds 100
     $rows=@(Import-Csv "$dir/benchmarks/*.csv")
     if($rows.Count -ge 1001){break}
+}
+if($WithMenu){
+    $stillOpen=[PanelCheck]::IsWindowVisible($menu)
+    [void][PanelCheck]::PostMessageW($popup,16,0,0)
+    if(!$stillOpen -or $rows.Count -ne 1001) {throw "Expected 1001 samples while popup visible, got $($rows.Count) (visible=$stillOpen)"}
+    "Received $($rows.Count) intervals while the native menu was open"
+    Start-Sleep -Milliseconds 200
+    if([PanelCheck]::IsWindowVisible($menu)) {throw 'Menu did not close'}
 }
 [void][PanelCheck]::PostMessageW($h,786,5,0)
 Start-Sleep -Milliseconds 300
