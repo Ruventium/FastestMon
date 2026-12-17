@@ -94,6 +94,7 @@ pub const THRESHOLDS: [u16; 6] = [0, 25, 33, 50, 75, 100];
 pub const LIMITS: [u16; 6] = [0, 8, 16, 33, 50, 100];
 pub const HEIGHTS: [u16; 4] = [0, 24, 64, 88];
 pub const TEMP_WARNS: [u8; 6] = [0, 75, 80, 85, 90, 95];
+pub const FPS_LIMITS: [u16; 10] = [0, 30, 45, 60, 75, 90, 120, 144, 165, 240];
 impl Extra {
     fn valid(&self) -> bool {
         self.driver <= 3
@@ -116,6 +117,7 @@ pub struct Config {
     pub accent: u8,
     pub temp_warn_c: u8,
     pub block_order: u8,
+    pub fps_limit: u16,
     pub rules: std::collections::BTreeMap<String, bool>,
     pub app_profiles: std::collections::BTreeMap<String, usize>,
     pub hide_key: u8,
@@ -166,6 +168,7 @@ impl Default for Config {
             accent: 0,
             temp_warn_c: 0,
             block_order: 0,
+            fps_limit: 0,
             rules: Default::default(),
             app_profiles: Default::default(),
             hide_key: 0,
@@ -190,6 +193,36 @@ pub fn file() -> io::Result<PathBuf> {
     };
     Ok(folder.join("profiles.json"))
 }
+pub(crate) fn write_atomic_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    fs::create_dir_all(path.parent().ok_or(io::ErrorKind::NotFound)?)?;
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    {
+        use std::io::Write;
+        let mut file = fs::File::create_new(&temp)?;
+        if let Err(e) = file
+            .write_all(&serde_json::to_vec_pretty(value)?)
+            .and_then(|_| file.sync_all())
+        {
+            drop(file);
+            let _ = fs::remove_file(&temp);
+            return Err(e);
+        }
+    }
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    if unsafe {
+        MoveFileExW(
+            wide(&temp).as_ptr(),
+            wide(path).as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        let e = io::Error::last_os_error();
+        let _ = fs::remove_file(&temp);
+        return Err(e);
+    }
+    Ok(())
+}
 impl Config {
     pub fn load(path: &Path) -> io::Result<Self> {
         let bytes = match fs::read(path) {
@@ -205,6 +238,7 @@ impl Config {
             || c.accent > 4
             || !TEMP_WARNS.contains(&c.temp_warn_c)
             || c.block_order > 2
+            || (c.fps_limit != 0 && !(20..=1000).contains(&c.fps_limit))
             || c.current >= c.layouts.len()
             || c.app_profiles.values().any(|&v| v >= c.layouts.len())
             || c.layouts.iter().any(|p| {
@@ -263,34 +297,7 @@ impl Config {
         self.write_atomic(path)
     }
     fn write_atomic(&self, path: &Path) -> io::Result<()> {
-        fs::create_dir_all(path.parent().ok_or(io::ErrorKind::NotFound)?)?;
-        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        {
-            use std::io::Write;
-            let mut file = fs::File::create_new(&temp)?;
-            if let Err(e) = file
-                .write_all(&serde_json::to_vec_pretty(self)?)
-                .and_then(|_| file.sync_all())
-            {
-                drop(file);
-                let _ = fs::remove_file(&temp);
-                return Err(e);
-            }
-        }
-        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-        if unsafe {
-            MoveFileExW(
-                wide(&temp).as_ptr(),
-                wide(path).as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        } == 0
-        {
-            let e = io::Error::last_os_error();
-            let _ = fs::remove_file(&temp);
-            return Err(e);
-        }
-        Ok(())
+        write_atomic_json(path, self)
     }
     pub fn edit_for(&self, app: &str) -> Self {
         let mut draft = self.clone();

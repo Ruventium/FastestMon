@@ -54,6 +54,7 @@ pub struct SessionData {
     pub mean_ms: f64,
     pub max_ms: f64,
     pub stutters: usize,
+    pub skipped_rows: usize,
     pub source_changes: usize,
     pub throttle_frames: usize,
     pub bins: Vec<Bin>,
@@ -235,6 +236,7 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
     let mut total_ms = 0.0;
     let mut previous = String::new();
     let mut source_changes = 0usize;
+    let mut skipped_rows = 0usize;
     let mut throttle_frames = 0usize;
     let mut rec = csv::StringRecord::new();
 
@@ -245,6 +247,7 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
                 if e.is_io_error() {
                     return Err(e.into());
                 }
+                skipped_rows += 1;
                 continue;
             }
             Ok(true) => {}
@@ -254,6 +257,7 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
             .and_then(|v| v.trim().parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.0)
         else {
+            skipped_rows += 1;
             continue;
         };
         let src = src_col
@@ -410,6 +414,7 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
         mean_ms,
         max_ms,
         stutters,
+        skipped_rows,
         source_changes,
         throttle_frames,
         bins,
@@ -660,6 +665,7 @@ mod tests {
 
         let loaded = load_session(&file).unwrap();
         assert_eq!(loaded.count, 120);
+        assert_eq!(loaded.skipped_rows, 3);
         assert_eq!(loaded.stutters, 1);
         assert_eq!(loaded.bins.iter().filter(|b| b.stutter).count(), 1);
         fs::remove_dir_all(&dir).unwrap();

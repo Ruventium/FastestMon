@@ -11,6 +11,7 @@ mod frame_view;
 mod frames;
 mod hotkeys;
 mod intel;
+mod limiter;
 mod locale;
 mod memory;
 mod metrics;
@@ -155,7 +156,15 @@ fn run() -> Result<(), String> {
     .map_err(|e| format!("{} — {e}", path.display()))?;
     cfg.language.activate();
     let mut active_language = cfg.language;
+    let mut limiter = limiter::Limiter::new(path.parent().unwrap());
     if !smoke {
+        limiter.restore_leftover();
+        if cfg.fps_limit > 0
+            && let Err(e) = limiter.apply(cfg.fps_limit)
+            && error.is_empty()
+        {
+            error = e;
+        }
         if cfg.elevate && args.len() == 1 && !admin {
             match startup::request_admin() {
                 Ok(true) => return Ok(()),
@@ -684,6 +693,7 @@ fn run() -> Result<(), String> {
                     }) {
                         Ok(()) => {
                             keys = staged;
+                            let limit_changed = cfg.fps_limit != candidate.fps_limit;
                             let prompt = !smoke
                                 && !admin
                                 && !cfg.elevate
@@ -703,6 +713,14 @@ fn run() -> Result<(), String> {
                                         error = startup::consent_message(result);
                                     }
                                 }
+                            } else if !smoke
+                                && (limit_changed || cfg.fps_limit > 0)
+                                && let Err(msg) = limiter.apply(cfg.fps_limit)
+                            {
+                                draft = cfg.edit_for(&focus.recent);
+                                draft.general = true;
+                                settings = true;
+                                error = msg;
                             }
                         }
                         Err(e) => {

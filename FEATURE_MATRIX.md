@@ -27,7 +27,7 @@
 | Загрузка GPU без PDH GPU Engine (`D3DKMT`) | Реализована | `src/wddm.rs` (`D3DKMT_QUERYSTATISTICS_NODE`), подтверждено на Arc B580, RX 6700 XT, RTX 3060 |
 | Телеметрия Intel Arc (`IGCL`) | Реализована | `src/intel.rs`, подтверждено на Intel Arc B580 |
 | Телеметрия NVIDIA (`NVML`, вкл. вентилятор % и `THM/PWR/HW`) | Реализована | `src/nvidia.rs`, `src/ui.rs`, подтверждено на RTX 3060 (`51,0 °C`, `18,8 Вт`), модульный тест `throttle_label` |
-| Определение графического API (`DX12`, `Vulkan`, `DX11`, `OpenGL`, `DX9`) | Реализована | `src/visibility.rs`, `Toolhelp32`, вывод рядом с источником кадров, тест приоритета |
+| Определение графического API (`DX12`, `Vulkan`, `DX11`, `DX10`, `OpenGL`, `DX9`) | Реализована | `src/visibility.rs`, `Toolhelp32` + автообновление, тест приоритета |
 | Телеметрия AMD Radeon (`WDDM`) | Частично (WDDM без ADL) | `src/wddm.rs`, подтверждено на RX 6700 XT в простое; требуется замер под 3D-нагрузкой |
 | Таблицы VRAM/RAM по процессам, `shared` и `commit` | Реализована | `src/metrics.rs`, отделение `null` от 0, системный `Commit`, подсветка активной игры |
 | Отделение композиторов (DWM / CSRSS) от игр | Реализована | `Row::compositor` (`dwm`/`csrss`), флаг `above_adapter_total`, [GUIDE](GUIDE.md) |
@@ -37,7 +37,7 @@
 | Переназначение горячих клавиш с проверкой конфликтов | Реализована | `src/hotkeys.rs` (6 сочетаний), модульные тесты |
 | Тематическое меню трея в отдельном потоке и повышение прав по согласию | Реализована | `src/popup.rs`, `src/tray.rs`, `src/startup.rs`, запись CSV без пауз при открытом меню |
 | Автономная диагностика (`FastestMon-Diagnostics.exe`) и 4 с нагрузка | Реализована | `src/checks.rs`, `examples/dxgi_probe.rs`, `src/diagnostic_ui.rs`, `Test-Diagnostics.ps1` |
-| Ограничитель FPS (Frame Limiter) | Отсутствует | Требует отдельного исследования после 1.0 без риска для античитов |
+| Ограничитель FPS (драйвер NVIDIA DRS без инжекта) | Реализована (NVIDIA DRS) | `src/limiter.rs`, журнал `frame-limit.json` + откат, модульные тесты ABI; для не-NVIDIA и живого GPU требуется ручная проверка |
 | Разгон GPU, андервольтинг, управление вентиляторами | Не входит в целевую область | Только чтение телеметрии без модификации оборудования |
 | Поддержка Linux / macOS / Android | Отсутствует (после Windows 1.0) | План выделения переносимого ядра описан в [ROADMAP](ROADMAP.md) |
 
