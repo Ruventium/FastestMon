@@ -38,7 +38,7 @@ fn collect() -> Option<Value> {
                     Some(json!({"status":"worker_failed","exit":status.code()}))
                 };
             }
-            Ok(None) if start.elapsed().as_secs() < 30 => {
+            Ok(None) if start.elapsed().as_secs() < 45 => {
                 std::thread::sleep(Duration::from_millis(100))
             }
             _ => {
@@ -206,6 +206,8 @@ fn report() -> Result<Report, ()> {
             "high_cpu" => "высокая нагрузка CPU (> 5 %)",
             "high_ram" => "высокое потребление RAM (> 128 МиБ)",
             "slow_sampler" => "медленный опрос датчиков (> 1500 мс)",
+            "load_test_skipped" => "тест нагрузки не выполнен",
+            "low_load_response" => "слабый отклик датчиков под нагрузкой",
             "probe_failed" | "probe_start_failed" => "тест DirectX не завершён",
             "no_frames" => "кадры не получены",
             "short_sample" | "partial_capture" => "получена только часть интервала",
@@ -221,8 +223,15 @@ fn report() -> Result<Report, ()> {
         "fail" => "[ОШИБКА]",
         _ => "[?]",
     };
+    let lt = &data["load_test"];
+    let lt_opt = |field: &str, unit: &str, dec: usize| {
+        lt[field]
+            .as_f64()
+            .map(|v| format!("{v:.dec$} {unit}"))
+            .unwrap_or_else(|| "—".into())
+    };
     summary.push_str(&format!(
-        "\r\nЗапуск — {mode}\r\n{}Мониторы — {monitors_text}\r\nVRAM по PDH — {}\r\nРезидентная память WDDM (сегменты без апертуры) — {}\r\n{}\r\nАвтопроверка:\r\n",
+        "\r\nЗапуск — {mode}\r\n{}Мониторы — {monitors_text}\r\nVRAM по PDH — {}\r\nРезидентная память WDDM (сегменты без апертуры) — {}\r\n{}Нагрузка (4 с) — GPU {}, {}, {} | CPU {}, {}, {}\r\n\r\nАвтопроверка:\r\n",
         if data["system"]["remote_session"] == true {
             "Удалённый рабочий стол — да\r\n"
         } else {
@@ -233,7 +242,13 @@ fn report() -> Result<Report, ()> {
         hw["sample_ms_max"]
             .as_u64()
             .map(|ms| format!("Макс. время опроса датчиков — {ms} мс\r\n"))
-            .unwrap_or_default()
+            .unwrap_or_default(),
+        lt_opt("gpu_load_peak", "%", 0),
+        lt_opt("gpu_c_peak", "°C", 1),
+        lt_opt("gpu_mhz_peak", "МГц", 0),
+        lt_opt("cpu_load_peak", "%", 0),
+        lt_opt("cpu_c_peak", "°C", 1),
+        lt_opt("cpu_w_peak", "Вт", 1),
     ));
     for (key, label) in [
         ("fps", "Кадры и FPS"),
@@ -243,6 +258,7 @@ fn report() -> Result<Report, ()> {
         ("cpu_sensors", "Датчики CPU / PawnIO"),
         ("displays", "Мониторы и DPI"),
         ("overhead", "Нагрузка диагностики"),
+        ("load_test", "Тест под нагрузкой (4 с)"),
     ] {
         let entry = &checks[key];
         let st = entry["status"].as_str().unwrap_or("unknown");
@@ -269,8 +285,9 @@ fn report() -> Result<Report, ()> {
         Some("fail") => "есть ошибки",
         _ => "не выполнена",
     };
-    let gpu_load = hw["gpu_load_peak"]
+    let gpu_load = lt["gpu_load_peak"]
         .as_f64()
+        .or_else(|| hw["gpu_load_peak"].as_f64())
         .or_else(|| hw["gpu_load"].as_f64())
         .map(|v| format!("{v:.0}%"))
         .unwrap_or_else(|| "—".into());
@@ -321,6 +338,15 @@ pub fn dispatch(standalone: bool) -> bool {
         Some("--font-license") => print!("{}", include_str!("../third_party/plex/LICENSE.txt")),
         Some("--probe") => {
             if probe::main().is_err() {
+                std::process::exit(1)
+            }
+        }
+        Some("--load") => {
+            let secs = std::env::args()
+                .nth(2)
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(4);
+            if probe::load(secs).is_err() {
                 std::process::exit(1)
             }
         }
@@ -384,7 +410,7 @@ fn paint(h: HWND, state: &State) {
         let mut body = String::new();
         let (title, label) = match state {
             State::Ready => {
-                body.push_str("Проверим CPU, GPU, память и захват FPS. На 12 секунд появится окно DirectX. В ZIP попадут модели устройств, версии Windows и драйверов, показатели и коды ошибок.");
+                body.push_str("Проверим CPU, GPU, память, датчики под нагрузкой и захват FPS (~16 секунд). В ZIP попадут модели устройств, версии Windows и драйверов, показатели и коды ошибок.");
                 ("Проверка компьютера", "Диагностика")
             }
             State::Busy(t, _) => {
@@ -428,7 +454,7 @@ fn paint(h: HWND, state: &State) {
                 rect(
                     28,
                     166,
-                    28 + (t.elapsed().as_millis().min(12000) * 484 / 12000) as i32,
+                    28 + (t.elapsed().as_millis().min(16000) * 484 / 16000) as i32,
                     170,
                 ),
                 0xff9abb,

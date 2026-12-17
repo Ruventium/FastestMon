@@ -422,6 +422,24 @@ pub fn evaluate(report: &Value) -> Value {
     } else {
         item("pass", "ok")
     };
+    let lt = &report["load_test"];
+    let load_test = if lt["samples"].as_u64().unwrap_or(0) == 0 {
+        item("warn", "load_test_skipped")
+    } else if !in_range(&lt["gpu_c_peak"], 0.0, 125.0)
+        || !in_range(&lt["gpu_w_peak"], 0.0, 1000.0)
+        || !in_range(&lt["gpu_load_peak"], 0.0, 100.0)
+        || !in_range(&lt["cpu_c_peak"], 0.0, 125.0)
+        || !in_range(&lt["cpu_w_peak"], 0.0, 1000.0)
+        || !in_range(&lt["cpu_load_peak"], 0.0, 100.0)
+    {
+        item("fail", "sensor_out_of_range")
+    } else if lt["gpu_load_peak"].as_f64().is_some_and(|v| v >= 10.0)
+        || lt["cpu_load_peak"].as_f64().is_some_and(|v| v >= 15.0)
+    {
+        item("pass", "ok")
+    } else {
+        item("warn", "low_load_response")
+    };
     let all = [
         &fps,
         &switch,
@@ -430,6 +448,7 @@ pub fn evaluate(report: &Value) -> Value {
         &cpu_sensors,
         &displays,
         &overhead,
+        &load_test,
     ];
     let overall = if all.iter().any(|c| c["status"] == "fail") {
         "fail"
@@ -447,6 +466,78 @@ pub fn evaluate(report: &Value) -> Value {
         "cpu_sensors": cpu_sensors,
         "displays": displays,
         "overhead": overhead,
+        "load_test": load_test,
+    })
+}
+fn max_opt(acc: &mut Option<f64>, val: Option<f64>) {
+    if let Some(v) = val.filter(|x| x.is_finite()) {
+        *acc = Some(acc.map_or(v, |p| p.max(v)));
+    }
+}
+fn run_load_test(mut sampler: Option<&mut Sampler>, drivers: &mut Drivers) -> Value {
+    let Ok(exe) = std::env::current_exe() else {
+        return json!({"samples": 0});
+    };
+    let Ok(mut child) = Command::new(exe)
+        .args(["--load", "4"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return json!({"samples": 0});
+    };
+    let started = Instant::now();
+    let mut samples = 0u32;
+    let (mut gpu_load_peak, mut gpu_c_peak, mut gpu_mhz_peak, mut vram_mhz_peak) =
+        (None, None, None, None);
+    let (mut gpu_w_peak, mut power_percent_peak) = (None, None);
+    let (mut cpu_load_peak, mut cpu_c_peak, mut cpu_w_peak) = (None, None, None);
+    let mut fans_rpm_peak: Vec<u64> = Vec::new();
+    while started.elapsed() < Duration::from_secs(7) {
+        std::thread::sleep(Duration::from_millis(900));
+        let snap = hardware(sampler.as_deref_mut(), drivers);
+        if !snap.is_null() {
+            samples += 1;
+            max_opt(&mut gpu_load_peak, snap["gpu_load"].as_f64());
+            max_opt(&mut gpu_c_peak, snap["gpu_c"].as_f64());
+            max_opt(&mut gpu_mhz_peak, snap["gpu_mhz"].as_f64());
+            max_opt(&mut vram_mhz_peak, snap["vram_mhz"].as_f64());
+            max_opt(&mut gpu_w_peak, snap["gpu_w"].as_f64());
+            max_opt(&mut power_percent_peak, snap["power_percent"].as_f64());
+            max_opt(&mut cpu_load_peak, snap["cpu_load"].as_f64());
+            max_opt(&mut cpu_c_peak, snap["cpu_c"].as_f64());
+            max_opt(&mut cpu_w_peak, snap["cpu_w"].as_f64());
+            if let Some(fans) = snap["fans_rpm"].as_array() {
+                for (i, rpm) in fans.iter().filter_map(|v| v.as_u64()).enumerate() {
+                    if i >= fans_rpm_peak.len() {
+                        fans_rpm_peak.push(rpm);
+                    } else {
+                        fans_rpm_peak[i] = fans_rpm_peak[i].max(rpm);
+                    }
+                }
+            }
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+    }
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    json!({
+        "duration_s": (started.elapsed().as_secs_f64() * 100.0).round() / 100.0,
+        "samples": samples,
+        "gpu_load_peak": gpu_load_peak,
+        "gpu_c_peak": gpu_c_peak,
+        "gpu_mhz_peak": gpu_mhz_peak,
+        "vram_mhz_peak": vram_mhz_peak,
+        "gpu_w_peak": gpu_w_peak,
+        "power_percent_peak": power_percent_peak,
+        "fans_rpm_peak": fans_rpm_peak,
+        "cpu_load_peak": cpu_load_peak,
+        "cpu_c_peak": cpu_c_peak,
+        "cpu_w_peak": cpu_w_peak,
     })
 }
 pub fn run() -> Value {
@@ -463,7 +554,7 @@ pub fn run() -> Value {
         json!({"gpu":name,"vram_bytes":capacity,"query_succeeded":available,"temperature_c":d.core_c,"memory_mhz":d.memory_mhz,"node0_mhz":d.core_mhz,"node0_mv":d.voltage_mv,"power_percent":d.power_percent,"fans_rpm":d.fans})
     }).collect());
     // Match the main monitor: a slow PDH or driver read must not delay frame polling.
-    let (stop, done) = std::sync::mpsc::channel::<()>();
+    let (phase_tx, phase_rx) = std::sync::mpsc::channel::<bool>();
     let sensors = std::thread::spawn(move || {
         let mut sampler = Sampler::new().ok();
         let mut drivers = Drivers::default();
@@ -471,7 +562,7 @@ pub fn run() -> Value {
         let mut peak_gpu_load: Option<f64> = None;
         let mut sample_count = 0u32;
         let mut sample_ms_max = 0u64;
-        loop {
+        let run_load = loop {
             let t0 = Instant::now();
             let snapshot = hardware(sampler.as_mut(), &mut drivers);
             let elapsed_ms = t0.elapsed().as_millis() as u64;
@@ -483,18 +574,23 @@ pub fn run() -> Value {
                 }
                 latest = snapshot;
             }
-            if !matches!(
-                done.recv_timeout(Duration::from_secs(2)),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-            ) {
-                if let Some(obj) = latest.as_object_mut() {
-                    obj.insert("gpu_load_peak".into(), json!(peak_gpu_load));
-                    obj.insert("sample_count".into(), json!(sample_count));
-                    obj.insert("sample_ms_max".into(), json!(sample_ms_max));
-                }
-                return latest;
+            match phase_rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(do_load) => break do_load,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break false,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             }
+        };
+        if let Some(obj) = latest.as_object_mut() {
+            obj.insert("gpu_load_peak".into(), json!(peak_gpu_load));
+            obj.insert("sample_count".into(), json!(sample_count));
+            obj.insert("sample_ms_max".into(), json!(sample_ms_max));
         }
+        let load = if run_load {
+            run_load_test(sampler.as_mut(), &mut drivers)
+        } else {
+            json!({"samples": 0})
+        };
+        (latest, load)
     });
     let mut capture = Capture::new();
     let Ok(mut child) = Command::new(std::env::current_exe().unwrap())
@@ -503,8 +599,9 @@ pub fn run() -> Value {
         .stderr(Stdio::null())
         .spawn()
     else {
-        drop(stop);
-        report["hardware"] = sensors.join().unwrap_or_default();
+        let _ = phase_tx.send(false);
+        let (hw, _) = sensors.join().unwrap_or_default();
+        report["hardware"] = hw;
         return report;
     };
     let start = Instant::now();
@@ -556,8 +653,10 @@ pub fn run() -> Value {
         let _ = child.kill();
     }
     let output = child.wait_with_output().ok();
-    drop(stop);
-    report["hardware"] = sensors.join().unwrap_or_default();
+    let _ = phase_tx.send(true);
+    let (hw, load) = sensors.join().unwrap_or_default();
+    report["hardware"] = hw;
+    report["load_test"] = load;
     let text = output
         .as_ref()
         .map(|v| String::from_utf8_lossy(&v.stdout))
@@ -629,6 +728,14 @@ fn evaluate_verdicts_cover_pass_skip_warn_fail() {
                 "cpu_c": 61.0,
                 "cpu_w": 55.0
             },
+            "load_test": {
+                "samples": 4,
+                "gpu_load_peak": 82.0,
+                "gpu_c_peak": 62.0,
+                "cpu_load_peak": 35.0,
+                "cpu_c_peak": 68.0,
+                "cpu_w_peak": 75.0
+            },
             "worker": {"cpu_percent_machine": 0.4, "working_set_bytes": 20_000_000u64}
         })
     };
@@ -685,5 +792,24 @@ fn evaluate_verdicts_cover_pass_skip_warn_fail() {
     assert_eq!(
         res["overhead"],
         json!({"status": "warn", "code": "slow_sampler"})
+    );
+
+    let mut low_load = base();
+    low_load["load_test"]["gpu_load_peak"] = json!(2.0);
+    low_load["load_test"]["cpu_load_peak"] = json!(4.0);
+    let res = evaluate(&low_load);
+    assert_eq!(res["overall"], "warn");
+    assert_eq!(
+        res["load_test"],
+        json!({"status": "warn", "code": "low_load_response"})
+    );
+
+    let mut skipped_load = base();
+    skipped_load["load_test"] = json!({"samples": 0});
+    let res = evaluate(&skipped_load);
+    assert_eq!(res["overall"], "warn");
+    assert_eq!(
+        res["load_test"],
+        json!({"status": "warn", "code": "load_test_skipped"})
     );
 }

@@ -45,7 +45,7 @@ try{
     }
     $h=Wait-TestWindow $check
     [void][DiagnosticTest]::PostMessageW($h,256,13,0)
-    for($i=0;$i -lt 36;$i++){
+    for($i=0;$i -lt 45;$i++){
         Start-Sleep -Seconds 1
         $zip=Get-ChildItem $dir.FullName -Filter '*.zip'
         if($zip){break}
@@ -69,6 +69,8 @@ try{
     if (-not $data.hardware.backends.igcl -or -not $data.hardware.backends.nvml) { throw 'Missing GPU backend status' }
     if ($data.hardware.sample_count -lt 1) { throw 'Missing sampler telemetry count' }
     if ($data.checks.overall -notin @('pass','warn','fail')) { throw "Unexpected checks overall: $($data.checks.overall)" }
+    if ($data.load_test.samples -lt 1) { throw 'Missing 4s load test samples' }
+    if ($data.checks.load_test.status -notin @('pass','warn','fail')) { throw "Unexpected load_test status: $($data.checks.load_test.status)" }
     if (-not $data.system.displays -or $data.system.displays.Count -lt 1) { throw 'Missing display topology' }
     foreach ($disp in $data.system.displays) {
         if ($disp.overlay_fit -isnot [bool]) { throw 'Missing display overlay_fit' }

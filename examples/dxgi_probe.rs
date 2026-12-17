@@ -180,3 +180,109 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+#[allow(dead_code)]
+pub fn load(seconds: u64) -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let seconds = seconds.clamp(1, 10);
+    let stop = Arc::new(AtomicBool::new(false));
+    let workers: Vec<_> = (0..4)
+        .map(|seed| {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let mut x = (seed as u64).wrapping_add(1);
+                while !stop.load(Ordering::Relaxed) {
+                    for _ in 0..10_000 {
+                        x = x
+                            .wrapping_mul(6364136223846793005)
+                            .wrapping_add(1442695040888963407);
+                    }
+                    std::hint::black_box(x);
+                }
+            })
+        })
+        .collect();
+    let result = (|| unsafe {
+        let (mut device, mut context) = (None, None);
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_FLAG::default(),
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )?;
+        let (Some(device), Some(context)) = (device, context) else {
+            return Err("D3D11 load device failed".into());
+        };
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: 2048,
+            Height: 2048,
+            MipLevels: 0,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+        };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        device.CreateTexture2D(&desc, None, Some(&mut texture))?;
+        let texture = texture.ok_or("Load texture failed")?;
+        let mut rtv = None;
+        device.CreateRenderTargetView(&texture, None, Some(&mut rtv))?;
+        let rtv = rtv.ok_or("Load RTV failed")?;
+        let mut srv = None;
+        device.CreateShaderResourceView(&texture, None, Some(&mut srv))?;
+        let srv = srv.ok_or("Load SRV failed")?;
+        let mut query = None;
+        device.CreateQuery(
+            &D3D11_QUERY_DESC {
+                Query: D3D11_QUERY_EVENT,
+                MiscFlags: 0,
+            },
+            Some(&mut query),
+        )?;
+        let query = query.ok_or("Load query failed")?;
+        let start = Instant::now();
+        let mut step = 0usize;
+        while start.elapsed() < Duration::from_secs(seconds) {
+            for _ in 0..4 {
+                let c = ((step % 100) as f32) * 0.01;
+                context.ClearRenderTargetView(&rtv, &[0.1 + c * 0.5, 0.2, 0.6 - c * 0.3, 1.0]);
+                context.GenerateMips(&srv);
+                step = step.wrapping_add(1);
+            }
+            context.End(&query);
+            context.Flush();
+            let wait = Instant::now();
+            while wait.elapsed() < Duration::from_millis(500) {
+                let mut done: i32 = 0;
+                if context
+                    .GetData(&query, Some(std::ptr::from_mut(&mut done).cast()), 4, 0)
+                    .is_err()
+                    || done != 0
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })();
+    stop.store(true, Ordering::Relaxed);
+    for w in workers {
+        let _ = w.join();
+    }
+    result
+}
