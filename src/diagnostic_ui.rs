@@ -195,6 +195,7 @@ pub fn dispatch(standalone: bool) -> bool {
         .and_then(|v| v.into_string().ok())
         .as_deref()
     {
+        Some("--font-license") => print!("{}", include_str!("../third_party/plex/LICENSE.txt")),
         Some("--probe") => {
             if probe::main().is_err() {
                 std::process::exit(1)
@@ -215,7 +216,10 @@ enum State {
     Done(Report),
     Failed,
 }
-thread_local! { static STATE:std::cell::RefCell<State>=const{std::cell::RefCell::new(State::Ready)}; }
+thread_local! {
+    static USE_SYSTEM_FONT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static STATE: std::cell::RefCell<State> = const { std::cell::RefCell::new(State::Ready) };
+}
 fn px(v: i32) -> i32 {
     v * unsafe { GetDpiForSystem() } as i32 / 96
 }
@@ -228,6 +232,7 @@ fn rect(x: i32, y: i32, r: i32, b: i32) -> RECT {
     }
 }
 fn paint(h: HWND, state: &State) {
+    let system_font = USE_SYSTEM_FONT.get();
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(h, &mut ps);
@@ -237,22 +242,14 @@ fn paint(h: HWND, state: &State) {
             DeleteObject(brush);
         };
         let text = |s: &str, mut area: RECT, size, color, flags| {
-            let font = CreateFontW(
-                -px(size),
-                0,
-                0,
-                0,
-                if size >= 17 { 600 } else { 400 },
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                5,
-                0,
-                wide("Segoe UI").as_ptr(),
-            );
+            let style = if size >= 22 {
+                2
+            } else if size >= 17 {
+                1
+            } else {
+                0
+            };
+            let font = crate::font::create(px(size), style, system_font);
             let prev = SelectObject(dc, font);
             SetTextColor(dc, color);
             SetBkMode(dc, TRANSPARENT as i32);
@@ -371,7 +368,12 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, w: usize, l: isize) -> isiz
                                 h,
                                 wide("runas").as_ptr(),
                                 wide(&exe.to_string_lossy()).as_ptr(),
-                                wide("--diagnostics-run").as_ptr(),
+                                wide(if USE_SYSTEM_FONT.get() {
+                                    "--diagnostics-run --system-font"
+                                } else {
+                                    "--diagnostics-run"
+                                })
+                                .as_ptr(),
                                 null_mut(),
                                 SW_SHOWNORMAL,
                             );
@@ -401,6 +403,9 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, w: usize, l: isize) -> isiz
     0
 }
 fn window(run: bool) {
+    let registration = crate::font::Registration::load();
+    USE_SYSTEM_FONT
+        .set(!registration.available() || std::env::args_os().any(|v| v == "--system-font"));
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
         let instance = GetModuleHandleW(null_mut());

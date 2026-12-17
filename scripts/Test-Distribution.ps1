@@ -1,4 +1,3 @@
-#Requires -Version 7.0
 # Use a known list of names. Never use a path supplied by a downloaded manifest.
 param([Parameter(Mandatory)][string]$Directory)
 $ErrorActionPreference = 'Stop'

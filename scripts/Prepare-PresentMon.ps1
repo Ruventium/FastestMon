@@ -1,4 +1,3 @@
-#requires -Version 7.0
 # Fetch the original, pinned Intel console only at build time. Never install it.
 [CmdletBinding()]
 param([string] $LocalFile)
@@ -20,7 +19,8 @@ try {
         Invoke-WebRequest -Uri "https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/$name" -OutFile $temp
     }
     if ((Get-FileHash -LiteralPath $temp).Hash -ne $hash) { throw "Unexpected digest for $name" }
-    [IO.File]::Move($temp, $destination, $true)
+    if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Force }
+    [IO.File]::Move($temp, $destination)
     Write-Output "Verified $name"
 } finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }

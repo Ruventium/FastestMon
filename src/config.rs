@@ -99,6 +99,7 @@ impl Extra {
 #[serde(default)]
 pub struct Config {
     pub everywhere: bool,
+    pub system_font: bool,
     pub rules: std::collections::BTreeMap<String, bool>,
     pub hide_key: u8,
     pub elevate: bool,
@@ -137,6 +138,7 @@ impl Default for Config {
         Self {
             current: 0,
             everywhere: false,
+            system_font: false,
             rules: Default::default(),
             hide_key: 0,
             elevate: false,

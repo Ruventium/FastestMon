@@ -1,5 +1,9 @@
 # Exercise the visible overlay against an already running game.
-param([string]$ProcessName = 'Megabonk', [ValidateRange(1,10)][int]$Cycles = 3)
+param(
+    [string]$ProcessName = 'Megabonk',
+    [ValidateRange(1,10)][int]$Cycles = 3,
+    [ValidateSet('Auto','Sdk','Both')][string]$Backup = 'Auto'
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $game = @(Get-Process -Name $ProcessName)
@@ -7,12 +11,16 @@ if ($game.Count -ne 1) { throw 'Specify one running game by process name.' }
 $exe = (Resolve-Path (Join-Path $root 'target/release/FastestMon.exe')).Path
 $report = Join-Path $root "target/game-$([guid]::NewGuid()).log"
 if ($env:FASTESTMON_PRESENTMON) { throw 'Remove the custom console override before this test.' }
-$options = "--smoke `"$report`" --pid $($game[0].Id) --cycles $Cycles --verify-switch --show-graph --require-frames"
+$total = if ($Backup -eq 'Both') { 2 * $Cycles } else { $Cycles }
+if ($total -gt 10) { throw 'At most five cycles per provider in Both mode.' }
+$options = "--smoke `"$report`" --pid $($game[0].Id) --cycles $total --verify-switch --show-graph --require-frames"
+if ($Backup -eq 'Sdk') { $options += ' --sdk-from-cycle 1' }
+if ($Backup -eq 'Both') { $options += " --sdk-from-cycle $($Cycles + 1)" }
 $monitor = Start-Process -FilePath $exe -ArgumentList $options -Verb RunAs -PassThru
-$monitor.WaitForExit()
+if (!$monitor.WaitForExit(15000 * $total + 30000)) { throw 'Game capture timed out.' }
 Write-Output $report
 $lines = Get-Content -LiteralPath $report
-$lines | Select-Object -Last 5
+$lines | Where-Object { $_ -match '^(etw_total_target_present|cycle|switch_counts|clock_source|packets|samples)=' }
 # A handoff includes both detecting the stall and receiving the first batch.
 # Report them separately so slow app startup isn't mistaken for a slow frame.
 $lastAt = $null
@@ -36,4 +44,12 @@ foreach ($line in $lines) {
     }
 }
 if ($monitor.ExitCode -or $lines[-1] -notmatch 'result=OK$') { throw 'Game capture validation failed.' }
+if ($Backup -ne 'Auto') {
+    for ($i = 0; $i -lt $total; $i++) {
+        $phase = 3 * $i + 1
+        $source = if ($Backup -eq 'Both' -and $i -lt $Cycles) { 'PresentMon' } else { 'PresentMon SDK' }
+        $pattern = "^at_ms=\d+ source=$source new_intervals=.+ phase=$phase$"
+        if (@($lines -match $pattern).Count -lt 3) { throw "Missing $source frames in phase $phase" }
+    }
+}
 if ($game[0].HasExited) { throw 'Game closed during capture.' }

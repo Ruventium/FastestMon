@@ -84,8 +84,8 @@ for($i=0;$i -lt $rows.Count;$i++){
     $ms=if($i -eq 1000){32.0}else{8.25}
     if([int]$row.frame -ne $i+1 -or [double]$row.frame_ms -ne $ms -or $row.source -ne 'PresentMon' -or [int]$row.pid -ne $PID){throw "Incorrect CSV row $i"}
 }
-$report=Get-Content -Raw "$dir/benchmarks/*.txt"
-if ($report -notmatch 'Пакетов данных' -or $report -notmatch 'Максимальная пауза между пакетами' -or $report -notmatch '1001' -or $report -notmatch '32\.000' -or $report -notmatch '0,1% Low — 49\.69 FPS') { throw "Unexpected report $report" }
+$report=Get-Content -Raw -Encoding UTF8 "$dir/benchmarks/*.txt"
+if ($report -notmatch '\u041F\u0430\u043A\u0435\u0442\u043E\u0432 \u0434\u0430\u043D\u043D\u044B\u0445' -or $report -notmatch '\u041C\u0430\u043A\u0441\u0438\u043C\u0430\u043B\u044C\u043D\u0430\u044F \u043F\u0430\u0443\u0437\u0430 \u043C\u0435\u0436\u0434\u0443 \u043F\u0430\u043A\u0435\u0442\u0430\u043C\u0438' -or $report -notmatch '1001' -or $report -notmatch '32\.000' -or $report -notmatch '0,1% Low \u2014 49\.69 FPS') { throw "Unexpected report $report" }
 'CSV and summary verified for 1001 intervals'
 # The second launch should restore settings without stealing the draft.
 [void][PanelCheck]::PostMessageW($h,786,2,0)
@@ -120,13 +120,14 @@ foreach($binding in 1,2){
         [void][PanelCheck]::PostMessageW($h,786,3,0)
         Start-Sleep -Milliseconds 300
     }
-    foreach($pt in @(@(212,26),@(470,215),@(480,608))){
+    foreach($pt in @(@(212,26),@(504,74),@(470,215),@(480,608))){
         $ax=[int]($pt[0]*($r.right-$r.left)/976)
         $ay=[int]($pt[1]*($r.bottom-$r.top)/646)
         [void][PanelCheck]::PostMessageW($h,513,1,$ax+65536*$ay)
     }
     Start-Sleep -Milliseconds 400
     $saved=Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json
+    if ($saved.system_font -ne ($binding -eq 1)) { throw "Font preference mismatch $binding" }
     if($saved.hide_key -ne $binding -or $saved.everywhere){throw "Visibility preference mismatch $binding"}
     $slot=if($binding -eq 1){7}else{2}
     foreach($expected in $false,$true){
@@ -135,30 +136,34 @@ foreach($binding in 1,2){
         if([PanelCheck]::IsWindowVisible($h) -ne $expected){throw 'Rebound key did not toggle panel'}
     }
 }
-'Page Up and Page Down bindings applied'
-}finally{if($h){[void][PanelCheck]::PostMessageW($h,786,4,0)};if(!$p.WaitForExit(3000)){Stop-Process -InputObject $p;throw 'Window did not close'};if($p.ExitCode -ne 0){throw 'Unexpected exit'}}
+'Both typefaces and Page Up / Page Down bindings applied'
+}finally{if($h -and $h -ne [IntPtr]::Zero){[void][PanelCheck]::PostMessageW($h,786,4,0)};if(!$p.WaitForExit(3000)){Stop-Process -InputObject $p;throw 'Window did not close'};if($p.ExitCode -ne 0){throw 'Unexpected exit'}}
 
 # Simulate an interrupted edit on the isolated portable copy.
 $expected=Get-Content -Raw "$dir/profiles.bak" | ConvertFrom-Json
 [IO.File]::WriteAllText("$dir/profiles.json", '{"current":')
 $broken=(Get-FileHash "$dir/profiles.json").Hash
 $p=Start-Process -FilePath "$dir/FastestMon.exe" -PassThru
-$h=$null
+$h=[IntPtr]::Zero
 try {
-    for($i=0;$i -lt 40 -and !$h;$i++){
+    for($i=0;$i -lt 40 -and $h -eq [IntPtr]::Zero;$i++){
         Start-Sleep -Milliseconds 100
         $p.Refresh()
         $h=$p.MainWindowHandle
     }
-    if(!$h){throw 'Recovery settings did not open'}
+    if($h -eq [IntPtr]::Zero){throw 'Recovery settings did not open'}
     $copies=@(Get-ChildItem "$dir/profiles-invalid-*.json")
     if ($copies.Count -ne 1 -or (Get-FileHash $copies[0].FullName).Hash -ne $broken) { throw 'Original profile not preserved' }
+    Start-Sleep -Milliseconds 350
     [void][PanelCheck]::PostMessageW($h,786,1,0)
-    for($i=0;$i -lt 30 -and (Get-FileHash "$dir/profiles.json").Hash -eq $broken;$i++){ Start-Sleep -Milliseconds 100 }
+    for($i=0;$i -lt 30;$i++){
+        try { if((Get-FileHash "$dir/profiles.json").Hash -ne $broken){ break } } catch {}
+        Start-Sleep -Milliseconds 100
+    }
     $restored=Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json
     if (($restored | ConvertTo-Json -Depth 8) -ne ($expected | ConvertTo-Json -Depth 8)) { throw 'Backup restore mismatch' }
     'Profile recovery and original file integrity OK'
 } finally {
-    if($h){[void][PanelCheck]::PostMessageW($h,786,4,0)}
+    if($h -and $h -ne [IntPtr]::Zero){[void][PanelCheck]::PostMessageW($h,786,4,0)}
     if(!$p.WaitForExit(3000)){Stop-Process -InputObject $p;throw 'Recovery window did not close'}
 }

@@ -1,0 +1,167 @@
+//! Test-only observation path enabled by --verify-switch. The live pipeline
+//! discards primary events during the outage. Compare the backup afterwards,
+//! over the same Present_Start window, not two consecutive game scenes.
+use crate::frames::{Reference, qpc_frequency};
+use std::{collections::HashMap, fmt::Write};
+
+#[derive(Default)]
+pub struct Comparison {
+    chains: HashMap<u64, Vec<u64>>,
+    backup: Vec<(u64, f64)>,
+}
+
+struct Match {
+    reference: usize,
+    exact: usize,
+    aligned: usize,
+    p95_skew_us: f64,
+    p95_delta_us: f64,
+    fps: f64,
+    reference_fps: f64,
+}
+
+// Independent ETW sessions can timestamp one call a few ticks apart.
+// A close endpoint alone is insufficient: the preceding interval must
+// also agree. Do not match one reference event to multiple samples.
+const TOLERANCE_US: f64 = 50.;
+
+fn nearest(stamps: &[u64], tick: u64) -> usize {
+    let i = stamps.partition_point(|&s| s < tick);
+    if i > 0 && (i == stamps.len() || tick - stamps[i - 1] < stamps[i] - tick) {
+        i - 1
+    } else {
+        i
+    }
+}
+
+fn p95(mut values: Vec<u64>, frequency: f64) -> f64 {
+    values.sort_unstable();
+    values[(values.len() * 95).div_ceil(100) - 1] as f64 * 1e6 / frequency
+}
+
+impl Comparison {
+    pub fn observe(&mut self, events: &Reference) {
+        for &(chain, tick) in &events.dxgi {
+            self.chains.entry(chain).or_default().push(tick);
+        }
+        self.backup.extend_from_slice(&events.backup);
+    }
+
+    fn compare(&mut self, frequency: f64) -> Option<Match> {
+        let &(first, ms) = self.backup.first()?;
+        let start = first.checked_sub((ms * frequency / 1000.).round() as u64)?;
+        let end = self.backup.last()?.0;
+        if end <= start {
+            return None;
+        }
+        // A game may have multiple swap chains. Select the one containing
+        // the most matching endpoints; never sum events from other windows.
+        let mut best = None;
+        for stamps in self.chains.values_mut() {
+            stamps.sort_unstable();
+            let a = nearest(stamps, start);
+            let b = nearest(stamps, end);
+            if b <= a {
+                continue;
+            }
+            let mut exact = 0;
+            let mut aligned = 0;
+            let mut last_match = None;
+            let mut skews = vec![];
+            let mut errors = vec![];
+            let tolerance = (frequency * TOLERANCE_US / 1e6).floor() as u64;
+            for &(stamp, value) in &self.backup {
+                let i = nearest(stamps, stamp);
+                if i == 0 {
+                    continue;
+                }
+                let skew = stamp.abs_diff(stamps[i]);
+                let error = (stamps[i] - stamps[i - 1])
+                    .abs_diff((value * frequency / 1000.).round() as u64);
+                skews.push(skew);
+                errors.push(error);
+                if skew <= tolerance && error <= tolerance && last_match != Some(i) {
+                    aligned += 1;
+                    exact += usize::from(skew == 0 && error == 0);
+                    last_match = Some(i);
+                }
+            }
+            if !skews.is_empty() && best.as_ref().is_none_or(|m: &Match| m.aligned < aligned) {
+                let duration: f64 = self.backup.iter().map(|(_, value)| value).sum();
+                best = Some(Match {
+                    reference: b - a,
+                    exact,
+                    aligned,
+                    p95_skew_us: p95(skews, frequency),
+                    p95_delta_us: p95(errors, frequency),
+                    fps: self.backup.len() as f64 * 1000. / duration,
+                    reference_fps: (b - a) as f64 * frequency / (stamps[b] - stamps[a]) as f64,
+                });
+            }
+        }
+        best
+    }
+
+    pub fn report(&mut self, cycle: usize, log: &mut String) -> bool {
+        let Some(m) = qpc_frequency().and_then(|frequency| self.compare(frequency)) else {
+            let _ = writeln!(log, "cycle={cycle} dxgi_comparison=unavailable");
+            // DxgKrnl-only games do not expose a corresponding DXGI stream.
+            return self.chains.is_empty();
+        };
+        let total = self.backup.len();
+        let ok = total >= 30
+            && m.aligned * 100 >= 99 * total.max(m.reference)
+            && (m.fps / m.reference_fps - 1.).abs() <= 0.01;
+        let _ = writeln!(
+            log,
+            "cycle={cycle} dxgi_comparison={} backup_intervals={total} dxgi_intervals={} identical_intervals={} within_50us={} p95_stamp_skew_us={:.2} p95_frame_error_us={:.2} backup_fps={:.3} dxgi_fps={:.3}",
+            if ok { "pass" } else { "fail" },
+            m.reference,
+            m.exact,
+            m.aligned,
+            m.p95_skew_us,
+            m.p95_delta_us,
+            m.fps,
+            m.reference_fps
+        );
+        ok
+    }
+}
+
+#[test]
+fn compares_only_matching_swap_chain_and_time_range() {
+    let mut comparison = Comparison::default();
+    comparison.observe(&Reference {
+        dxgi: vec![
+            (1, 15),
+            (2, 16),
+            (1, 10),
+            (1, 25),
+            (1, 20),
+            (1, 30),
+            (2, 24),
+        ],
+        backup: vec![(15, 5.), (20, 5.), (25, 5.)],
+    });
+    let m = comparison.compare(1000.).unwrap();
+    assert_eq!(
+        (m.reference, m.exact, m.fps, m.reference_fps),
+        (3, 3, 200., 200.)
+    );
+    comparison.backup = vec![(15, 5.), (25, 10.)];
+    let m = comparison.compare(1000.).unwrap();
+    assert_eq!((m.reference, m.exact), (3, 1));
+    assert!(m.fps < m.reference_fps);
+}
+
+#[test]
+fn clock_skew_does_not_mask_bad_intervals() {
+    let mut c = Comparison::default();
+    c.observe(&Reference {
+        dxgi: vec![(1, 1000), (1, 6000), (1, 11000), (1, 16000), (1, 21000)],
+        backup: vec![(6003, 5.002), (11008, 5.005), (16001, 4.90), (21100, 5.)],
+    });
+    let m = c.compare(1e6).unwrap();
+    assert_eq!((m.reference, m.exact, m.aligned), (4, 0, 2));
+    assert_eq!((m.p95_skew_us, m.p95_delta_us), (100., 100.));
+}

@@ -1,11 +1,12 @@
 [CmdletBinding()]
 param(
     [string] $Configuration = 'release',
-    [string] $OutputRoot = (Join-Path (Split-Path -Parent $PSScriptRoot) 'dist')
+    [string] $OutputRoot
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+if (!$OutputRoot) { $OutputRoot = Join-Path $root 'dist' }
 $exe = Join-Path $root "target/$Configuration/FastestMon.exe"
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {
     throw "Build the application first. Missing $exe"

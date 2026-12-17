@@ -1,5 +1,4 @@
-#requires -Version 7.0
-# Exercise an isolated copy. Never attach to an existing user session.
+﻿# Exercise an isolated copy. Never attach to an existing user session.
 param([switch]$Standalone)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot

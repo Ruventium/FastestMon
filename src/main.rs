@@ -4,6 +4,7 @@ mod checks;
 mod config;
 mod console;
 mod diagnostic_ui;
+mod font;
 mod frames;
 mod intel;
 mod memory;
@@ -17,6 +18,7 @@ mod service;
 mod startup;
 mod tray;
 mod ui;
+mod verification;
 mod viewport;
 mod visibility;
 mod wddm;
@@ -178,6 +180,12 @@ fn run() -> Result<(), String> {
     } else {
         1
     };
+    let sdk_from_cycle = number("--sdk-from-cycle").unwrap_or(u32::MAX) as usize;
+    let mut comparisons = Vec::new();
+    if verify_switch {
+        capture.reference = Some(frames::Reference::default());
+        comparisons.resize_with(cycles, verification::Comparison::default);
+    }
     let mut phase_batches = vec![0usize; 3 * cycles];
     let mut phases = vec![0usize; 3 * cycles];
     let test_seconds = if verify_switch {
@@ -188,7 +196,7 @@ fn run() -> Result<(), String> {
     let start = Instant::now();
     let mut log = String::new();
     let mut samples = 0;
-    let mut ages = Vec::new();
+    let mut ages = std::collections::BTreeMap::<String, Vec<f64>>::new();
     let mut delivery = benchmark::Delivery::default();
     let mut intervals = 0usize;
     let mut duration_ms = 0.;
@@ -451,7 +459,10 @@ fn run() -> Result<(), String> {
                         .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
                     {
                         match std::env::current_exe().and_then(|exe| {
-                            std::process::Command::new(exe).arg("--diagnostics").spawn()
+                            std::process::Command::new(exe)
+                                .arg("--diagnostics")
+                                .args(draft.system_font.then_some("--system-font"))
+                                .spawn()
                         }) {
                             Ok(child) => {
                                 diagnostic = Some(child);
@@ -652,7 +663,11 @@ fn run() -> Result<(), String> {
                 0
             };
             capture.pause_primary = verify_switch && phase % 3 == 1;
+            capture.test_sdk = verify_switch && phase / 3 + 1 >= sdk_from_cycle;
             let (source, frames) = capture.poll(if active { target } else { 0 });
+            if let Some(events) = &capture.reference {
+                comparisons[phase / 3].observe(events);
+            }
             view.configure(profile);
             view.update(
                 target,
@@ -841,14 +856,8 @@ fn run() -> Result<(), String> {
                 if settings && !was_editing && !smoke {
                     SetForegroundWindow(window);
                 }
-                if smoke && let Some((stamp, freq)) = capture.latest_qpc {
-                    let mut qpc = 0;
-                    if windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut qpc)
-                        != 0
-                        && qpc as u64 >= stamp
-                    {
-                        ages.push((qpc as u64 - stamp) as f64 * 1000. / freq);
-                    }
+                if smoke && let Some(age) = capture.latest_age_ms() {
+                    ages.entry(source.clone()).or_default().push(age);
                 }
                 if !canvas.blit(window, size) && live {
                     empty_graph += 1;
@@ -899,12 +908,17 @@ fn run() -> Result<(), String> {
                 }
                 log.push_str(&format!("{}\n", capture.diagnostics()));
                 if verify_switch {
+                    for (i, comparison) in comparisons.iter_mut().enumerate() {
+                        if !comparison.report(i + 1, &mut log) {
+                            validation = Err("PresentMon / DXGI comparison failed".into());
+                        }
+                    }
                     log.push_str(&format!("switch_counts={phases:?} batches={phase_batches:?} empty_graph={empty_graph}\n"));
                     if phases.iter().any(|&n| n < 30)
                         || (live
                             && (empty_graph != 0
                                 || phase_batches.iter().any(|&n| n < 3)
-                                || delivery.longest > 1200))
+                                || delivery.longest >= benchmark::LATE_MS))
                     {
                         validation = Err("ETW / PresentMon / ETW verification failed".into());
                     }
@@ -914,10 +928,10 @@ fn run() -> Result<(), String> {
                 {
                     validation=Err("Во время замера дисплей был выключен. Повторите тест с включённым экраном.".into());
                 }
-                if !ages.is_empty() {
+                for (name, ages) in &mut ages {
                     ages.sort_unstable_by(f64::total_cmp);
                     log.push_str(&format!(
-                        "sdk_batch_count={} newest_age_p50_ms={:.2} newest_age_p95_ms={:.2}\n",
+                        "clock_source={name} batch_count={} newest_age_p50_ms={:.2} newest_age_p95_ms={:.2}\n",
                         ages.len(),
                         ages[ages.len() / 2],
                         ages[(ages.len() * 95).div_ceil(100) - 1]

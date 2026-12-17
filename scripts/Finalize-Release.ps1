@@ -1,4 +1,3 @@
-#Requires -Version 7.0
 # Freeze exactly the tested executable. Never rebuild between the game
 # measurement and verifying the final portable/installer hashes.
 [CmdletBinding()]
@@ -7,6 +6,8 @@ param(
     [switch]$Install, [string]$UpgradeFrom
 )
 $ErrorActionPreference = 'Stop'
+$ps = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
+$psArgs = if ($ps -eq 'pwsh') { @('-NoProfile') } else { @('-NoProfile', '-ExecutionPolicy', 'Bypass') }
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root 'dist'
 $version = (Select-String -Path "$root/Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
@@ -29,11 +30,11 @@ function Assert-TestedBinary {
 Assert-TestedBinary
 foreach($script in 'Package-Portable','Build-Installer','Package-Source','Test-Panel'){
     $options = @(if ($script -eq 'Package-Source') { '-IncludeDiagnostics' })
-    & pwsh -NoProfile -File "$PSScriptRoot/$script.ps1" @options
+    & $ps @psArgs -File "$PSScriptRoot/$script.ps1" @options
     if($LASTEXITCODE){throw "$script failed"}
 }
 & "$PSScriptRoot/Test-Docs.ps1" -Archives
-& pwsh -NoProfile -File "$PSScriptRoot/Test-Diagnostics.ps1" -Standalone
+& $ps @psArgs -File "$PSScriptRoot/Test-Diagnostics.ps1" -Standalone
 if ($LASTEXITCODE) { throw 'Standalone diagnostics failed' }
 & "$PSScriptRoot/Test-Release.ps1" -Install:$Install -UpgradeFrom $UpgradeFrom
 Assert-TestedBinary

@@ -6,6 +6,7 @@ $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^versio
 $dist = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $root 'dist' }
 [void][IO.Directory]::CreateDirectory($dist)
 $inputs = @(
+    'third_party/plex/IBMPlexSans-Medium.ttf','third_party/plex/IBMPlexSans-SemiBold.ttf','third_party/plex/IBMPlexSans-Bold.ttf','third_party/plex/LICENSE.txt',
     'third_party/pawnio/IntelMSR.bin','third_party/pawnio/AMDFamily17.bin','third_party/pawnio/COPYING','third_party/pawnio/source.zip',
     '.github/workflows/ci.yml', '.github/ISSUE_TEMPLATE/bug_report.md', '.gitignore', '.gitattributes', 'AGENTS.md', 'CONTRIBUTING.md', 'ROADMAP.md', 'Cargo.toml', 'build.rs', 'packaging/FastestMon.ico', 'packaging/icon.rs', 'packaging/FastestMon.png', 'Cargo.lock', 'LICENSE',
     'README.md','GUIDE.md','TESTING.md','RESULTS.md','DEVELOPMENT.md', 'THIRD-PARTY-NOTICES.txt', 'packaging/New-WizardBanner.ps1',
@@ -13,9 +14,10 @@ $inputs = @(
     'scripts/Test-Distribution.ps1', 'scripts/Test-Docs.ps1', 'scripts/Test-Cpu.ps1', 'scripts/Prepare-PresentMon.ps1', 'scripts/Package-Source.ps1', 'scripts/Test-Panel.ps1','scripts/Test-Diagnostics.ps1', 'scripts/fixture.rs','examples/dxgi_probe.rs','scripts/Test-Dxgi.ps1','scripts/Test-Game.ps1','scripts/Test-Release.ps1','scripts/Finalize-Release.ps1','CHANGELOG.md'
 )
 $inputs += Get-ChildItem (Join-Path $root 'src') -Filter '*.rs' -Recurse -File |
-    ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\','/') }
+    ForEach-Object { $_.FullName.Substring($root.Length).TrimStart('\','/').Replace('\','/') }
 $zip = Join-Path $dist "FastestMon-$version-source.zip"
 $temp = Join-Path $dist "$([guid]::NewGuid()).tmp"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 try {
     $archive = [IO.Compression.ZipFile]::Open($temp, 'Create')
     try {
@@ -25,7 +27,8 @@ try {
     } finally {
         $archive.Dispose()
     }
-    [IO.File]::Move($temp, $zip, $true)
+    if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+    [IO.File]::Move($temp, $zip)
 } finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }
 }

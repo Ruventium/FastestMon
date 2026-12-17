@@ -13,6 +13,7 @@ foreach ($doc in $docs) {
 }
 if (!$Archives) { return }
 $version = (Select-String -Path "$root/Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 foreach ($suffix in 'source','windows-x64-portable') {
     $zip = [IO.Compression.ZipFile]::OpenRead("$root/dist/FastestMon-$version-$suffix.zip")
     try {

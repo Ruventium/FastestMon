@@ -29,7 +29,7 @@ Write-Output "Test logs in $dir"
 $reference = Get-Content "$dir/workload.log" -Raw
 $stats = Get-Content "$dir/monitor.log" -Tail 1
 Write-Output $reference
-Get-Content "$dir/monitor.log" | Select-String '^(sdk_batch_count|switch_counts|etw_total_target_present)=' | ForEach-Object { $_.Line }
+Get-Content "$dir/monitor.log" | Select-String '^(clock_source|cycle|switch_counts|etw_total_target_present)=' | ForEach-Object { $_.Line }
 Write-Output $stats
 if ($generator.ExitCode -or $reference -notmatch 'fps=([0-9.]+)') { throw 'The D3D11 workload failed.' }
 $fps = [double]$Matches[1]

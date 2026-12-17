@@ -13,7 +13,32 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use windows_sys::{Win32::System::Diagnostics::Etw::*, core::GUID};
+use windows_sys::{
+    Win32::System::{
+        Diagnostics::Etw::*,
+        Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
+    },
+    core::GUID,
+};
+
+// All native sources timestamp Present_Start on this machine's QPC clock.
+// Never compare FILETIME or the packet arrival time with a QPC event.
+pub(crate) fn qpc_now() -> u64 {
+    let mut value = 0;
+    unsafe { QueryPerformanceCounter(&mut value) };
+    value.max(0) as u64
+}
+
+pub(crate) fn qpc_frequency() -> Option<f64> {
+    let mut freq = 0;
+    (unsafe { QueryPerformanceFrequency(&mut freq) } != 0 && freq > 0).then_some(freq as f64)
+}
+
+fn after_boundary(stamp: u64, ms: f64, freq: f64, boundary: u64) -> bool {
+    // The first complete interval must start on or after the last accepted
+    // endpoint. Round back to integer ticks to tolerate CSV decimal encoding.
+    stamp > boundary && stamp - boundary >= (ms * freq / 1000.).round() as u64
+}
 
 const HISTORY: usize = 150;
 // Launch the fallback before the graph expires. A single delayed ETW
@@ -21,11 +46,21 @@ const HISTORY: usize = 150;
 const WARMUP: Duration = Duration::from_millis(170);
 const STARTUP_BURST: Duration = Duration::from_millis(350);
 
+// Never sleep a whole extra tick if rendering crossed the failover deadline.
+// Round up: 169.7 ms is still too early to switch at a 170 ms threshold.
+fn until_fallback(age: Duration) -> u32 {
+    WARMUP
+        .saturating_sub(age)
+        .as_nanos()
+        .div_ceil(1_000_000)
+        .clamp(1, 100) as u32
+}
+
 fn startup_wait(elapsed: Duration, received: bool) -> u32 {
     if !received && elapsed < STARTUP_BURST {
         20
     } else {
-        100
+        30
     }
 }
 const STALE: Duration = Duration::from_millis(1800);
@@ -158,6 +193,7 @@ unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
 }
 
 struct Etw {
+    frequency: f64,
     session: CONTROLTRACE_HANDLE,
     kernel_status: u32,
     next_check: Instant,
@@ -173,6 +209,7 @@ struct Etw {
 
 impl Etw {
     fn start() -> Result<Self, u32> {
+        let frequency = qpc_frequency().ok_or(50u32)?;
         let mut name: Vec<u16> = format!("FastestMon-rust-dxgi-{}", std::process::id())
             .encode_utf16()
             .chain([0])
@@ -192,7 +229,9 @@ impl Etw {
         let mut log = EVENT_TRACE_LOGFILEW {
             LoggerName: name.as_mut_ptr(),
             Anonymous1: EVENT_TRACE_LOGFILEW_0 {
-                ProcessTraceMode: PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD,
+                ProcessTraceMode: PROCESS_TRACE_MODE_REAL_TIME
+                    | PROCESS_TRACE_MODE_EVENT_RECORD
+                    | PROCESS_TRACE_MODE_RAW_TIMESTAMP,
             },
             Anonymous2: EVENT_TRACE_LOGFILEW_1 {
                 EventRecordCallback: Some(on_event),
@@ -205,6 +244,7 @@ impl Etw {
             return Err(status);
         }
         let mut result = Self {
+            frequency,
             session,
             kernel_status: 0,
             next_check: Instant::now(),
@@ -322,7 +362,7 @@ pub fn presentmon_path() -> Option<OsString> {
     None
 }
 
-// Console CSV lacks an absolute timestamp. Carry QPC only for SDK events.
+// Legacy custom providers may have no event clock. Never convert their arrival time into a frame timestamp.
 pub type Interval = (f64, Option<(u64, f64)>);
 fn read_csv(reader: impl std::io::Read, tx: SyncSender<Interval>) {
     let mut csv = csv::ReaderBuilder::new().flexible(true).from_reader(reader);
@@ -333,12 +373,29 @@ fn read_csv(reader: impl std::io::Read, tx: SyncSender<Interval>) {
     }) else {
         return;
     };
+    let clock = headers
+        .iter()
+        .position(|v| v.trim().eq_ignore_ascii_case("QPCTime"))
+        .zip(qpc_frequency());
     for row in csv.records().filter_map(Result::ok) {
+        let stamp = match clock {
+            Some((column, frequency)) => {
+                let Some(ticks) = row
+                    .get(column)
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .filter(|n| *n > 0)
+                else {
+                    continue;
+                };
+                Some((ticks, frequency))
+            }
+            None => None,
+        };
         if let Some(value) = row
             .get(column)
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| valid_ms(*v))
-            && let Err(mpsc::TrySendError::Disconnected(_)) = tx.try_send((value, None))
+            && let Err(mpsc::TrySendError::Disconnected(_)) = tx.try_send((value, stamp))
         {
             break;
         }
@@ -357,6 +414,7 @@ impl External {
                 &format!("FastestMon-rust-pm-{}", std::process::id()),
                 "--output_stdout",
                 "--v1_metrics",
+                "--qpc_time",
                 "--no_track_display",
                 "--no_track_input",
                 "--no_track_gpu",
@@ -463,15 +521,26 @@ fn late_primary_burst_does_not_displace_live_backup() {
     assert!(r.ready(at(1900), true, Some(t)));
     assert!(r.ready(at(2000), true, None));
 }
+#[derive(Default)]
+pub struct Reference {
+    pub dxgi: Vec<(u64, u64)>,
+    pub backup: Vec<(u64, f64)>,
+}
+
 pub struct Capture {
     recovery: Recovery,
     pub fresh: Vec<f64>,
-    pub latest_etw: Option<i64>,
+    // Only --verify-switch keeps a side channel for offline DXGI comparison.
+    // These events never feed the graph during the forced outage.
+    pub reference: Option<Reference>,
+    published_qpc: u64,
+    rejected_overlap: u64,
     pub latest_qpc: Option<(u64, f64)>,
     pub discontinuity: bool,
     pid: u32,
     etw: Option<Etw>,
     pub pause_primary: bool,
+    pub test_sdk: bool,
     tried_etw: bool,
     etw_error: Option<u32>,
     service: Option<crate::service::Service>,
@@ -500,11 +569,14 @@ impl Capture {
             recovery: Recovery::default(),
             pid: 0,
             fresh: Vec::new(),
-            latest_etw: None,
+            reference: None,
+            published_qpc: 0,
+            rejected_overlap: 0,
             latest_qpc: None,
             discontinuity: false,
             etw: None,
             pause_primary: false,
+            test_sdk: false,
             tried_etw: false,
             etw_error: None,
             service: None,
@@ -528,29 +600,30 @@ impl Capture {
         }
     }
 
-    // The console owns a separate ETW buffer. Flush it twice per normal
-    // display tick, with a shorter burst while waiting for the first batch.
+    // PresentMon 2.6.1 drains at ~100 ms. Flush its trace more frequently
+    // so Windows and the CSV reader do not each add another full UI tick.
     pub fn wait_ms(&self) -> u32 {
         if let Some(t) = self.console_start
             && self.external.is_some()
         {
-            return startup_wait(t.elapsed(), self.last_backup.is_some_and(|last| last >= t))
-                .min(50);
+            return startup_wait(t.elapsed(), self.last_backup.is_some_and(|last| last >= t));
         }
         if self.etw.is_some()
-            && !self.primary.is_empty()
             && self.feed.is_none()
             && self.fresh.is_empty()
+            && Instant::now() >= self.next_retry
         {
-            let age = self.last_primary.elapsed();
-            if age < WARMUP {
-                return (WARMUP - age).as_millis().clamp(10, 100) as u32;
-            }
+            return until_fallback(self.last_primary.elapsed());
         }
         100
     }
     fn prefer_sdk(&self, custom_console: bool) -> bool {
-        (self.etw.is_none() || self.console_failed) && !self.service_attempted && !custom_console
+        // In the explicit SDK test a failed service must never be masked by
+        // launching the console. Normal monitoring keeps automatic failover.
+        self.test_sdk
+            || ((self.etw.is_none() || self.console_failed)
+                && !self.service_attempted
+                && !custom_console)
     }
     pub fn sdk_connected(&self) -> bool {
         self.service_ready
@@ -558,6 +631,11 @@ impl Capture {
     pub fn etw_error(&self) -> Option<u32> {
         self.etw_error
     }
+    pub fn latest_age_ms(&self) -> Option<f64> {
+        let (stamp, freq) = self.latest_qpc?;
+        Some(qpc_now().checked_sub(stamp)? as f64 * 1000. / freq)
+    }
+
     pub fn diagnostics(&self) -> String {
         let mut events = vec![];
         let mut losses = None;
@@ -589,19 +667,29 @@ impl Capture {
             .etw
             .as_ref()
             .map(|e| e.counts.each_ref().map(|c| c.load(Ordering::Relaxed)));
+        let sdk = self
+            .service
+            .as_ref()
+            .map(|s| s.diagnostics())
+            .unwrap_or_default();
         format!(
-            "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={}",
-            self.etw_error, self.service_ready
+            "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={} rejected_overlap={} {sdk}",
+            self.etw_error, self.service_ready, self.rejected_overlap
         )
     }
     pub fn poll(&mut self, pid: u32) -> (String, Vec<f64>) {
         let now = Instant::now();
         self.fresh.clear();
-        self.latest_etw = None;
+        if let Some(reference) = &mut self.reference {
+            reference.dxgi.clear();
+            reference.backup.clear();
+        }
         self.latest_qpc = None;
         self.discontinuity = self.pid != pid;
         if self.pid != pid {
             self.pid = pid;
+            self.published_qpc = qpc_now();
+            self.rejected_overlap = 0;
             self.recovery = Recovery::default();
             self.external = None;
             self.console_start = None;
@@ -637,8 +725,14 @@ impl Capture {
             if self.pause_primary {
                 self.last.clear();
             }
-            etw.pid
-                .store(if self.pause_primary { 0 } else { pid }, Ordering::Relaxed);
+            etw.pid.store(
+                if self.pause_primary && self.reference.is_none() {
+                    0
+                } else {
+                    pid
+                },
+                Ordering::Relaxed,
+            );
             if now >= etw.next_check && now.duration_since(self.last_primary) >= WARMUP {
                 let mut props = Properties::new(&[0]);
                 if unsafe {
@@ -672,8 +766,16 @@ impl Capture {
             for event in etw
                 .rx
                 .try_iter()
-                .filter(|e| !self.pause_primary && e.pid == pid)
+                .filter(|e| e.pid == pid && e.timestamp > 0)
             {
+                if !event.kernel
+                    && let Some(reference) = &mut self.reference
+                {
+                    reference.dxgi.push((event.chain, event.timestamp as u64));
+                }
+                if self.pause_primary {
+                    continue;
+                }
                 if event.kernel {
                     if self
                         .last_dxgi
@@ -701,11 +803,19 @@ impl Capture {
                         .or_insert((event.timestamp, 0, now));
                 let gap = now.duration_since(*seen);
                 *seen = now;
-                let delta = event.timestamp.saturating_sub(*stamp) as f64 / 10_000.0;
+                if event.timestamp < *stamp {
+                    continue;
+                }
+                let previous = *stamp as u64;
+                let delta = (event.timestamp - *stamp) as f64 * 1000. / etw.frequency;
                 *stamp = event.timestamp;
                 *count = count.saturating_add(1);
                 // Prefer the chain with the most recent submissions in this capture.
                 let dominant = *count >= self.last.values().map(|(_, n, _)| *n).max().unwrap_or(0);
+                if previous < self.published_qpc && delta > 0. {
+                    self.rejected_overlap += 1;
+                    continue;
+                }
                 if self.last_backup.is_some() && gap >= WARMUP {
                     // The backup already accounted for this gap. Rebase the first
                     // primary timestamp without adding a second long interval.
@@ -722,7 +832,7 @@ impl Capture {
                         self.primary_chain = Some(event.chain);
                     }
                     push(&mut self.primary, delta);
-                    self.latest_etw = Some(event.timestamp);
+                    self.latest_qpc = Some((event.timestamp as u64, etw.frequency));
                     self.fresh.push(delta);
                     self.last_primary = now;
                 }
@@ -741,7 +851,7 @@ impl Capture {
             // These timestamps are already covered by the active backup.
             // Do not send them to graphs, statistics or CSV twice.
             self.fresh.clear();
-            self.latest_etw = None;
+            self.latest_qpc = None;
             self.discontinuity = false;
         }
         if recovered && !self.primary.is_empty() && age < WARMUP {
@@ -755,6 +865,9 @@ impl Capture {
             self.feed = None;
             self.next_retry = now;
             self.last_backup = None;
+            if let Some((stamp, _)) = self.latest_qpc {
+                self.published_qpc = stamp;
+            }
             return (primary_label.into(), self.primary.iter().copied().collect());
         }
         if let Some(pm) = &self.external {
@@ -828,6 +941,16 @@ impl Capture {
                         break;
                     }
                 };
+                if let Some((ticks, frequency)) = stamp {
+                    if !after_boundary(ticks, value, frequency, self.published_qpc) {
+                        self.rejected_overlap += 1;
+                        continue;
+                    }
+                    if let Some(reference) = &mut self.reference {
+                        reference.backup.push((ticks, value));
+                    }
+                    self.published_qpc = ticks;
+                }
                 let label = if self.service.is_some() {
                     "PresentMon SDK"
                 } else {
@@ -934,12 +1057,14 @@ mod tests {
         assert!(!c.prefer_sdk(true));
         c.service_attempted = true;
         assert!(!c.prefer_sdk(false));
+        c.test_sdk = true;
+        assert!(c.prefer_sdk(false));
     }
     #[test]
     fn fast_polling_is_bounded_and_stops_at_the_first_packet() {
         assert_eq!(startup_wait(Duration::ZERO, false), 20);
-        assert_eq!(startup_wait(Duration::from_millis(50), true), 100);
-        assert_eq!(startup_wait(STARTUP_BURST, false), 100);
+        assert_eq!(startup_wait(Duration::from_millis(50), true), 30);
+        assert_eq!(startup_wait(STARTUP_BURST, false), 30);
     }
     #[test]
     fn switches_without_mixing_sources_or_processes() {
@@ -1061,6 +1186,53 @@ mod tests {
         assert_eq!(history.len(), HISTORY);
         assert_eq!(history.front(), Some(&50.0));
         assert_eq!(history.back(), Some(&199.0));
+    }
+
+    #[test]
+    fn missing_poll_cannot_oversleep_the_fallback_deadline() {
+        assert_eq!(until_fallback(Duration::ZERO), 100);
+        assert_eq!(until_fallback(Duration::from_micros(100_300)), 70);
+        assert_eq!(until_fallback(Duration::from_micros(169_900)), 1);
+        assert_eq!(until_fallback(WARMUP + Duration::from_millis(2)), 1);
+    }
+
+    #[test]
+    fn overlapping_sources_never_replay_a_frame() {
+        let mut c = Capture::new();
+        c.pid = 7;
+        c.tried_etw = true;
+        c.published_qpc = 100;
+        let (tx, rx) = mpsc::sync_channel(10);
+        c.feed = Some(rx);
+        for (stamp, value) in [
+            (99, 5.),
+            (100, 5.),
+            (102, 5.),
+            (105, 5.),
+            (105, 5.),
+            (111, 6.),
+        ] {
+            tx.send((value, Some((stamp, 1000.)))).unwrap();
+        }
+        c.poll(7);
+        assert_eq!(c.fresh, [5., 6.]);
+        assert_eq!(c.rejected_overlap, 4);
+        assert_eq!(c.published_qpc, 111);
+    }
+
+    #[test]
+    fn console_qpc_uses_integer_ticks_and_rejects_corrupt_rows() {
+        let csv = "Application,msBetweenPresents,QPCTime
+app,6.25,9999999999
+app,7,NA
+app,7,0
+";
+        let (tx, rx) = mpsc::sync_channel(6);
+        read_csv(csv.as_bytes(), tx);
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            vec![(6.25, Some((9999999999, qpc_frequency().unwrap())))]
+        );
     }
 
     #[test]

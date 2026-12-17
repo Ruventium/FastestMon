@@ -139,7 +139,9 @@ pub struct Canvas {
     dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
-    fonts: [HFONT; 3],
+    fonts: [[HFONT; 3]; 2],
+    system_font: std::cell::Cell<bool>,
+    registration: crate::font::Registration,
     extent: (i32, i32),
     mapping: ((i32, i32), (i32, i32)),
 }
@@ -151,23 +153,10 @@ impl Canvas {
             let bitmap = CreateCompatibleBitmap(screen, 1024, 1400);
             ReleaseDC(window, screen);
             let old = SelectObject(dc, bitmap);
-            let fonts = [(14, 400), (15, 600), (23, 700)].map(|(h, w)| {
-                CreateFontW(
-                    -h,
-                    0,
-                    0,
-                    0,
-                    w,
-                    0,
-                    0,
-                    0,
-                    1,
-                    0,
-                    0,
-                    4,
-                    0,
-                    wide("Segoe UI").as_ptr(),
-                )
+            let registration = crate::font::Registration::load();
+            let fonts = [!registration.available(), true].map(|system| {
+                let sizes = if system { [14, 15, 23] } else { [15, 16, 25] };
+                std::array::from_fn(|style| crate::font::create(sizes[style], style, system))
             });
             SetBkMode(dc, TRANSPARENT as i32);
             let c = Self {
@@ -175,10 +164,12 @@ impl Canvas {
                 bitmap,
                 old,
                 fonts,
+                registration,
+                system_font: std::cell::Cell::new(false),
                 extent: (1024, 1400),
                 mapping: ((1, 1), (1, 1)),
             };
-            (!old.is_null() && !fonts.contains(&null_mut())).then_some(c)
+            (!old.is_null() && fonts.iter().flatten().all(|f| !f.is_null())).then_some(c)
         }
     }
     // Keep layout and hit testing in logical units. GDI rasterizes glyphs
@@ -244,7 +235,10 @@ impl Canvas {
     }
     fn text(&self, x: i32, y: i32, width: i32, s: &str, c: u32, style: usize) {
         unsafe {
-            let old = SelectObject(self.dc, self.fonts[style % 3]);
+            let old = SelectObject(
+                self.dc,
+                self.fonts[self.system_font.get() as usize][style % 3],
+            );
             SetTextColor(self.dc, rgb(c));
             let mut r = RECT {
                 left: x,
@@ -285,6 +279,7 @@ impl Canvas {
         keys: &str,
         error: &str,
     ) -> (i32, i32) {
+        self.system_font.set(c.system_font);
         self.rect(0, 0, MENU.0, MENU.1, BG);
         self.text(20, 12, 144, "Настройки", INK, 2);
         self.pill(164, 12, 144, 32, 9, if c.general { ACCENT } else { BOX });
@@ -315,7 +310,17 @@ impl Canvas {
             self.text(x + 12, 17, 126, label, ACCENT, 1);
         }
         if c.general {
-            self.text(20, 65, 590, "Для всех профилей", INK, 1);
+            self.text(20, 65, 262, "Для всех профилей", INK, 1);
+            self.pill(302, 59, 318, 34, 9, BOX);
+            self.text(316, 65, 82, "Шрифт", DIM, 0);
+            let face = if !self.registration.available() {
+                "Segoe UI"
+            } else if c.system_font {
+                "Segoe UI   ›"
+            } else {
+                "IBM Plex Sans   ›"
+            };
+            self.text(404, 65, 200, face, ACCENT, 4);
             let toggle = |on| {
                 if on {
                     "Включено"
@@ -678,7 +683,7 @@ impl Canvas {
             608,
             300,
             &format!(
-                "{}    ·    {}%    ·    Непрозрачность {}%",
+                "{}  ·  {}%  ·  Непрозрачность {}%",
                 MODES[c.current], layout.scale, layout.opacity
             ),
             DIM,
@@ -758,6 +763,7 @@ impl Canvas {
         view: &FrameView,
         summary: &str,
     ) -> (i32, i32) {
+        self.system_font.set(c.system_font);
         let p = &c.layouts[c.current];
         let e = p.enabled;
         let full = c.current == 2;
@@ -924,7 +930,7 @@ impl Canvas {
                     "PresentMon" => "PM",
                     _ => "",
                 };
-                self.text(130, y - 27, w - 244, short, DIM, 0);
+                self.text(134, y - 27, w - 236, short, DIM, 0);
             }
         }
         y = extras(y);
@@ -1340,7 +1346,7 @@ impl Drop for Canvas {
         unsafe {
             SelectObject(self.dc, self.old);
             DeleteObject(self.bitmap);
-            for f in self.fonts {
+            for f in self.fonts.into_iter().flatten() {
                 DeleteObject(f);
             }
             DeleteDC(self.dc);
@@ -1522,6 +1528,9 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
         };
     }
     if c.general && y < 590 {
+        if (302..620).contains(&x) && (59..93).contains(&y) {
+            c.system_font = !c.system_font;
+        }
         if (20..620).contains(&x) && (100..492).contains(&y) && (y - 100) % 98 < 88 {
             match (y - 100) / 98 {
                 0 => c.everywhere = !c.everywhere,
@@ -1538,17 +1547,6 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
         layout.extra.cpu_sensors = Some(enable);
         if enable {
             layout.enabled[6] = true;
-        }
-        return Action::None;
-    }
-    if c.general && y < 590 {
-        if (20..620).contains(&x) && (100..492).contains(&y) && (y - 100) % 98 < 88 {
-            match (y - 100) / 98 {
-                0 => c.everywhere = !c.everywhere,
-                1 => c.hide_key = (c.hide_key + 1) % 3,
-                2 => c.startup = !c.startup,
-                _ => c.elevate = !c.elevate,
-            }
         }
         return Action::None;
     }
@@ -1723,7 +1721,9 @@ fn global_controls_preserve_layout_and_do_not_serialize_ui_state() {
     let mut c = Config::default();
     let original = c.layouts.clone();
     click(&mut c, 180, 20);
-    assert!(c.general);
+    assert!(c.general && !c.system_font);
+    click(&mut c, 520, 73);
+    assert!(c.system_font);
     click(&mut c, 320, 120);
     assert!(c.everywhere);
     for k in [1, 2, 0] {
@@ -1735,7 +1735,13 @@ fn global_controls_preserve_layout_and_do_not_serialize_ui_state() {
     assert!(c.startup && c.elevate);
     assert_eq!(c.layouts, original);
     let loaded: Config = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
-    assert!(loaded.elevate && loaded.everywhere && !loaded.general && !loaded.startup);
+    assert!(
+        loaded.system_font
+            && loaded.elevate
+            && loaded.everywhere
+            && !loaded.general
+            && !loaded.startup
+    );
     assert!(matches!(click(&mut c, 540, 610), Action::Apply));
 }
 // Only the settings preview and rendering tests use illustrative data.
@@ -1915,4 +1921,34 @@ fn package_sensor_control_is_profile_specific() {
     menu_click(&mut c, 80, 566, true);
     assert_eq!(c.layouts[1].extra.cpu_sensors, Some(true));
     assert_eq!(c.layouts[2].extra.cpu_sensors, None);
+}
+
+#[test]
+fn embedded_digits_are_tabular_at_common_scales() {
+    let mut canvas = Canvas::new(null_mut()).unwrap();
+    assert!(canvas.registration.available());
+    for scale in [100, 125, 150, 200] {
+        canvas.prepare((100, 100), (scale, scale)).unwrap();
+        for &font in &canvas.fonts[0] {
+            unsafe {
+                let old = SelectObject(canvas.dc, font);
+                let mut name = [0u16; 64];
+                let n = GetTextFaceW(canvas.dc, 64, name.as_mut_ptr());
+                assert!(
+                    n > 0
+                        && String::from_utf16_lossy(&name[..n as usize])
+                            .starts_with("IBM Plex Sans")
+                );
+                let mut first = None;
+                for digit in '0'..='9' {
+                    let mut size = SIZE::default();
+                    let ch = digit as u16;
+                    assert_ne!(GetTextExtentPoint32W(canvas.dc, &ch, 1, &mut size), 0);
+                    let width = *first.get_or_insert(size.cx);
+                    assert_eq!(width, size.cx, "digit {digit} at {scale}%");
+                }
+                SelectObject(canvas.dc, old);
+            }
+        }
+    }
 }

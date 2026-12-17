@@ -11,7 +11,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::FILETIME,
-    System::{Performance::QueryPerformanceCounter, ProcessStatus::*, Registry::*, Threading::*},
+    System::{ProcessStatus::*, Registry::*, Threading::*},
     UI::WindowsAndMessaging::*,
 };
 
@@ -299,37 +299,13 @@ pub fn run() -> Value {
             }
             last = now;
             test.receive(now, &source, capture.fresh.len());
-            // ProcessTrace converts QPC to FILETIME unless RAW_TIMESTAMP is requested.
-            if let Some(t) = capture.latest_etw
-                && t > 0
-                && source.ends_with("ETW")
-            {
-                let mut ft = FILETIME::default();
-                unsafe {
-                    windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime(
-                        &mut ft,
-                    )
-                };
-                let ticks = ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
-                if let Some(age) = ticks.checked_sub(t as u64)
-                    && age < 100_000_000
-                {
-                    ages.push(age as f64 / 10000.);
-                }
-            }
             if sources.last() != Some(&source) {
                 sources.push(source);
             }
             count += capture.fresh.len();
             sum += capture.fresh.iter().sum::<f64>();
-            if let Some((stamp, freq)) = capture.latest_qpc {
-                let mut qpc = 0;
-                if unsafe { QueryPerformanceCounter(&mut qpc) } != 0
-                    && qpc as u64 >= stamp
-                    && freq > 0.
-                {
-                    ages.push((qpc as u64 - stamp) as f64 * 1000. / freq);
-                }
+            if let Some(age) = capture.latest_age_ms() {
+                ages.push(age);
             }
         }
         if let Ok(Some(_)) = child.try_wait() {

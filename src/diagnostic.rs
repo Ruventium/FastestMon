@@ -2,6 +2,7 @@
 mod checks;
 mod console;
 mod diagnostic_ui;
+mod font;
 mod frames;
 mod intel;
 mod memory;

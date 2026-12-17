@@ -5,13 +5,17 @@ use std::{
     os::windows::ffi::OsStrExt,
     path::PathBuf,
     ptr::null_mut,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering::Relaxed},
+        mpsc::{self, Receiver, Sender},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{FreeLibrary, HMODULE},
-    System::{LibraryLoader::*, Performance::QueryPerformanceFrequency},
+    System::LibraryLoader::*,
 };
 
 type Handle = *mut c_void;
@@ -55,6 +59,7 @@ struct Session {
     chain: usize,
     stamp: usize,
     frequency: f64,
+    flush_status: u32,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -112,10 +117,7 @@ impl Session {
             let stop = symbol!(c"pmStopTrackingProcess", Command);
             let consume = symbol!(c"pmConsumeFrames", Consume);
             let period = symbol!(c"pmSetEtwFlushPeriod", Command);
-            let mut freq = 0;
-            if QueryPerformanceFrequency(&mut freq) == 0 || freq <= 0 {
-                return None;
-            }
+            let frequency = crate::frames::qpc_frequency()?;
             let mut session = null_mut();
             if open(&mut session) != 0 || session.is_null() {
                 return None;
@@ -132,7 +134,8 @@ impl Session {
                 stride: 0,
                 chain: 0,
                 stamp: 0,
-                frequency: freq as f64,
+                frequency,
+                flush_status: 0,
             };
             // Ask for swap chain address and Present start QPC. These are event
             // timestamps, not an average FPS converted into synthetic frame times.
@@ -159,11 +162,13 @@ impl Session {
             out.stride = stride as usize;
             out.chain = elements[0].offset as usize;
             out.stamp = elements[1].offset as usize;
+            // Request a short flush before activating the stream. The service
+            // chooses its initial wake-up interval when tracking starts.
+            out.flush_status = period(session, 16);
             if start(session, pid) != 0 {
                 return None;
             }
             out.pid = pid;
-            period(session, 16);
 
             Some(out)
         }
@@ -173,10 +178,11 @@ impl Session {
 struct Stream {
     chain: Option<u64>,
     previous: u64,
+    start: u64,
 }
 impl Stream {
     fn interval(&mut self, chain: u64, stamp: u64, frequency: f64) -> Option<f64> {
-        if stamp == 0 || chain == 0 {
+        if stamp == 0 || chain == 0 || stamp < self.start {
             return None;
         }
         if let Some(active) = self.chain
@@ -198,12 +204,35 @@ impl Stream {
         (ms < 1800.).then_some(ms)
     }
 }
+// Measure the SDK before the window queue, so a delayed producer and a
+// slow repaint can be distinguished using an ordinary diagnostic report.
+#[derive(Default)]
+struct Counters {
+    skipped_history: AtomicU32,
+    flush_status: AtomicU32,
+    longest_call_us: AtomicU32,
+    longest_gap_ms: AtomicU32,
+    dropped: AtomicU32,
+}
+
 pub struct Service {
+    counters: Arc<Counters>,
     stop: Sender<()>,
     worker: Option<JoinHandle<()>>,
     pub ready: Receiver<bool>,
 }
 impl Service {
+    pub fn diagnostics(&self) -> String {
+        let c = &self.counters;
+        format!(
+            "sdk_prestart={} sdk_flush_rc={} sdk_max_call_us={} sdk_max_gap_ms={} sdk_queue_drops={}",
+            c.skipped_history.load(Relaxed),
+            c.flush_status.load(Relaxed),
+            c.longest_call_us.load(Relaxed),
+            c.longest_gap_ms.load(Relaxed),
+            c.dropped.load(Relaxed)
+        )
+    }
     #[cfg(test)]
     pub fn silent_for_test() -> Self {
         let (stop, _) = mpsc::channel();
@@ -211,6 +240,7 @@ impl Service {
         signal.send(true).unwrap();
         Self {
             stop,
+            counters: Arc::default(),
             worker: None,
             ready,
         }
@@ -219,20 +249,35 @@ impl Service {
         let (sender, receiver) = mpsc::sync_channel(4096);
         let (stop, end) = mpsc::channel();
         let (signal, ready) = mpsc::channel();
+        let counters = Arc::<Counters>::default();
+        let stats = counters.clone();
+        // A second client can already own a shared ring containing several
+        // seconds of this PID's frames. Start at this request, never at ring 0.
+        let start = crate::frames::qpc_now();
         let worker = thread::spawn(move || {
             let Some(s) = Session::open(pid) else {
                 let _ = signal.send(false);
                 return;
             };
+            stats.flush_status.store(s.flush_status, Relaxed);
             let _ = signal.send(true);
             const LIMIT: usize = 256;
             let mut buf = vec![0u64; (LIMIT * s.stride).div_ceil(8)];
-            let mut stream = Stream::default();
+            let mut stream = Stream {
+                start,
+                ..Default::default()
+            };
+            let mut received = false;
             let mut last_packet = Instant::now();
             loop {
                 let mut count = LIMIT as u32;
                 // pmConsumeFrames fills at most count records of the registered stride.
+                let call = Instant::now();
                 let rc = unsafe { (s.consume)(s.query, pid, buf.as_mut_ptr().cast(), &mut count) };
+                stats.longest_call_us.fetch_max(
+                    call.elapsed().as_micros().min(u32::MAX as u128) as u32,
+                    Relaxed,
+                );
                 if rc != 0 || count as usize > LIMIT {
                     break;
                 }
@@ -244,18 +289,32 @@ impl Service {
                             .cast::<u64>()
                             .read_unaligned()
                     };
-                    if let Some(ms) = stream.interval(read(s.chain), read(s.stamp), s.frequency)
-                        && let Err(mpsc::TrySendError::Disconnected(_)) =
-                            sender.try_send((ms, Some((stream.previous, s.frequency))))
-                    {
-                        return;
+                    let stamp = read(s.stamp);
+                    if stamp < start {
+                        stats.skipped_history.fetch_add(1, Relaxed);
+                    }
+                    if let Some(ms) = stream.interval(read(s.chain), stamp, s.frequency) {
+                        match sender.try_send((ms, Some((stamp, s.frequency)))) {
+                            Ok(_) => (),
+                            Err(mpsc::TrySendError::Disconnected(_)) => return,
+                            Err(mpsc::TrySendError::Full(_)) => {
+                                stats.dropped.fetch_add(1, Relaxed);
+                            }
+                        }
                     }
                 }
                 // The window drains this queue on its normal refresh timer.
                 // Waking it for every SDK packet makes the graph cadence depend
                 // on the selected capture backend.
                 if count > 0 {
+                    if received {
+                        stats.longest_gap_ms.fetch_max(
+                            last_packet.elapsed().as_millis().min(u32::MAX as u128) as u32,
+                            Relaxed,
+                        );
+                    }
                     last_packet = Instant::now();
+                    received = true;
                 }
                 // A full buffer may have more events waiting. Drain immediately,
                 // but still check the stop signal. Back off on a static desktop.
@@ -277,6 +336,7 @@ impl Service {
         (
             Self {
                 stop,
+                counters,
                 worker: Some(worker),
                 ready,
             },
@@ -304,4 +364,18 @@ fn qpc_intervals_do_not_mix_swap_chains() {
     assert_eq!(s.interval(2, 900, 1000.), None);
     assert_eq!(s.interval(2, 920, 1000.), Some(20.));
     assert_eq!(s.interval(2, 2920, 1000.), None);
+}
+
+#[test]
+fn sdk_ring_history_never_enters_new_session() {
+    let mut stream = Stream {
+        start: 105,
+        ..Default::default()
+    };
+    assert_eq!(stream.interval(1, 85, 1000.), None);
+    assert_eq!(stream.interval(1, 100, 1000.), None);
+    assert_eq!(stream.interval(2, 110, 1000.), None);
+    assert_eq!(stream.interval(2, 115, 1000.), Some(5.));
+    assert_eq!(stream.interval(2, 99, 1000.), None);
+    assert_eq!(stream.interval(2, 120, 1000.), Some(5.));
 }

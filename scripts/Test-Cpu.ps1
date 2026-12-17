@@ -1,4 +1,3 @@
-#requires -Version 7.0
 # Run the actual release sampler with the existing driver. No driver installation.
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
