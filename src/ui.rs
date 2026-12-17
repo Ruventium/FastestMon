@@ -797,11 +797,11 @@ impl Canvas {
                 _ => source,
             };
             if view.waiting_ms > 0 {
-                self.text(12, y, w - 154, status, DIM, 0);
+                self.text(12, y, w - 170, status, DIM, 0);
                 self.text(
-                    w - 154,
+                    w - 170,
                     y,
-                    142,
+                    158,
                     &format!("Нет пакета {} мс", view.waiting_ms),
                     WAIT_COLOR,
                     3,
@@ -1053,7 +1053,7 @@ impl Canvas {
             y += 22;
         }
         for (i, rows, label, extra, col) in [
-            (5, &s.gpu_rows, "VRAM", "Общая", BLUE),
+            (5, &s.gpu_rows, "VRAM", "Из ОЗУ", BLUE),
             (13, &s.ram_rows, "RAM", "Коммит", LILAC),
         ] {
             if !e[i] {
@@ -1154,9 +1154,16 @@ impl Canvas {
             }
             if i == 5 {
                 for r in rows.iter().filter(|r| r.compositor()) {
-                    self.text(12, y, w - 120, "DWM · вкл. общие", DIM, 0);
-                    self.text(w - 108, y, 96, &size(r.bytes), DIM, 3);
+                    self.text(12, y, right - 106, "DWM · вкл. общие", DIM, 0);
+                    self.text(right - 94, y, 94, &size(r.bytes), DIM, 3);
+                    if column {
+                        self.text(right, y, 96, &r.extra.map_or("—".into(), size), DIM, 3);
+                    }
                     y += 22;
+                    if full {
+                        self.text(12, y, 140, &format!("PID {}", r.pid), DIM, 0);
+                        y += 20;
+                    }
                 }
             }
             if warning {
