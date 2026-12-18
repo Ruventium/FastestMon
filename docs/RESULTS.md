@@ -1,6 +1,6 @@
 # Журнал измерений
 
-## 1.2.0 candidate · 2026-12-18 · Windows 11 build 26300 / Arc B580
+## 1.2.0 · 2026-12-18 · Windows 11 build 26300 / Arc B580
 
 Tested release binaries: `FastestMon.exe` (`SHA-256: 12C555935BF8F0D3BA346B9786EBB497786025418C992075636230F6370472F9`) and `FastestMon-Diagnostics.exe` (`SHA-256: DD1DAF99B52E281513CA848D12A0D4DB2951C5F1C698134BA3ED954A92321601`).
 

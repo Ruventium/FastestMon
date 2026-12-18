@@ -1,8 +1,8 @@
 # FastestMon · 1.x
 
-[1.1.1](https://github.com/Ruventium/FastestMon/releases/tag/v1.1.1) · Windows x64
+[1.2.0](https://github.com/Ruventium/FastestMon/releases/tag/v1.2.0) · Windows x64
 
-## 1.2.0 · Кандидат
+## 1.2.0 · Выпуск (18 декабря 2026)
 
 - [x] Поисковые идентификаторы замеров, дата и местное время, наведение на графики.
 - [x] Настройки датчиков, ширины и цветов отдельно для каждого профиля.

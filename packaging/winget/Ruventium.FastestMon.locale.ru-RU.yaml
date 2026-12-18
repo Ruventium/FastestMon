@@ -1,15 +1,15 @@
-PackageIdentifier: Ruventium.FastestMon
-PackageVersion: 1.1.1
+﻿PackageIdentifier: Ruventium.FastestMon
+PackageVersion: 1.2.0
 PackageLocale: ru-RU
-Publisher: РЈС‡Р°СЃС‚РЅРёРєРё РїСЂРѕРµРєС‚Р° FastestMon
+Publisher: Р Р€РЎвЂЎР В°РЎРѓРЎвЂљР Р…Р С‘Р С”Р С‘ Р С—РЎР‚Р С•Р ВµР С”РЎвЂљР В° FastestMon
 PublisherUrl: https://github.com/Ruventium/FastestMon
 PublisherSupportUrl: https://github.com/Ruventium/FastestMon/issues
 PackageName: FastestMon
 PackageUrl: https://github.com/Ruventium/FastestMon
 License: MIT
 LicenseUrl: https://github.com/Ruventium/FastestMon/blob/main/LICENSE
-ShortDescription: Р›С‘РіРєРёР№ РёРіСЂРѕРІРѕР№ РѕРІРµСЂР»РµР№ РїСЂРѕРёР·РІРѕРґРёС‚РµР»СЊРЅРѕСЃС‚Рё Рё Р°РЅР°Р»РёР·Р°С‚РѕСЂ РІСЂРµРјРµРЅРё РєР°РґСЂР° РґР»СЏ Windows x64 РЅР° Rust.
-Description: FastestMon РѕС‚РѕР±СЂР°Р¶Р°РµС‚ FPS, 1%/0,1% Low, РІСЂРµРјСЏ РєР°РґСЂР°, РґР°С‚С‡РёРєРё CPU/GPU, РІР°С‚С‚РЅРѕСЃС‚СЊ Рё РѕСЃС‚Р°С‚РѕРє Р·Р°СЂСЏРґР° Р±Р°С‚Р°СЂРµРё, Р° С‚Р°РєР¶Рµ РїРѕС‚СЂРµР±Р»РµРЅРёРµ RAM Рё VRAM РїРѕ РїСЂРѕС†РµСЃСЃР°Рј Р±РµР· РІРЅРµРґСЂРµРЅРёСЏ РІ РёРіСЂС‹.
-ReleaseNotesUrl: https://github.com/Ruventium/FastestMon/releases/tag/v1.1.1
+ShortDescription: Р вЂєРЎвЂР С–Р С”Р С‘Р в„– Р С‘Р С–РЎР‚Р С•Р Р†Р С•Р в„– Р С•Р Р†Р ВµРЎР‚Р В»Р ВµР в„– Р С—РЎР‚Р С•Р С‘Р В·Р Р†Р С•Р Т‘Р С‘РЎвЂљР ВµР В»РЎРЉР Р…Р С•РЎРѓРЎвЂљР С‘ Р С‘ Р В°Р Р…Р В°Р В»Р С‘Р В·Р В°РЎвЂљР С•РЎР‚ Р Р†РЎР‚Р ВµР СР ВµР Р…Р С‘ Р С”Р В°Р Т‘РЎР‚Р В° Р Т‘Р В»РЎРЏ Windows x64 Р Р…Р В° Rust.
+Description: FastestMon Р С•РЎвЂљР С•Р В±РЎР‚Р В°Р В¶Р В°Р ВµРЎвЂљ FPS, 1%/0,1% Low, Р Р†РЎР‚Р ВµР СРЎРЏ Р С”Р В°Р Т‘РЎР‚Р В°, Р Т‘Р В°РЎвЂљРЎвЂЎР С‘Р С”Р С‘ CPU/GPU, Р Р†Р В°РЎвЂљРЎвЂљР Р…Р С•РЎРѓРЎвЂљРЎРЉ Р С‘ Р С•РЎРѓРЎвЂљР В°РЎвЂљР С•Р С” Р В·Р В°РЎР‚РЎРЏР Т‘Р В° Р В±Р В°РЎвЂљР В°РЎР‚Р ВµР С‘, Р В° РЎвЂљР В°Р С”Р В¶Р Вµ Р С—Р С•РЎвЂљРЎР‚Р ВµР В±Р В»Р ВµР Р…Р С‘Р Вµ RAM Р С‘ VRAM Р С—Р С• Р С—РЎР‚Р С•РЎвЂ Р ВµРЎРѓРЎРѓР В°Р С Р В±Р ВµР В· Р Р†Р Р…Р ВµР Т‘РЎР‚Р ВµР Р…Р С‘РЎРЏ Р Р† Р С‘Р С–РЎР‚РЎвЂ№.
+ReleaseNotesUrl: https://github.com/Ruventium/FastestMon/releases/tag/v1.2.0
 ManifestType: locale
 ManifestVersion: 1.6.0

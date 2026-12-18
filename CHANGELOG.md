@@ -1,4 +1,4 @@
-# 1.2.0 · Unreleased
+# FastestMon 1.2.0 · 2026-12-18
 
 - New per-profile Sensors page with GPU and CPU metric switches, width and section colors. Separate Radeon edge and hotspot readings; expose AMD ADL as an explicit source.
 - System tray hardware alerts (`src/alerts.rs`, General → Alerts) for GPU/CPU overheating, thermal throttling (skipping routine power limits), VRAM/RAM usage and budget pressure, and battery low/critical/AC discharge after 3 sustained samples with configurable repeat cooldown and memory warning highlight in the overlay.
