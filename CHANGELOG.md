@@ -1,6 +1,8 @@
 # 1.2.0 · Unreleased
 
 - New per-profile Sensors page with GPU and CPU metric switches, width and section colors. Separate Radeon edge and hotspot readings; expose AMD ADL as an explicit source.
+- System tray hardware alerts (`src/alerts.rs`, General → Alerts) for GPU/CPU overheating, thermal throttling (skipping routine power limits), VRAM/RAM usage and budget pressure, and battery low/critical/AC discharge after 3 sustained samples with configurable repeat cooldown and memory warning highlight in the overlay.
+- All six GPU/CPU/RAM section orders and installed Windows font selection (`IBM Plex Sans`, `Segoe UI`, `Consolas`, `Bahnschrift`, or custom `font_family`).
 - Optional display and input latency from the local PresentMon SDK. CSV records both and Benchmarks can graph them.
 - Share one SDK query when fallback is active. Include ETW event-loss counters in diagnostics.
 

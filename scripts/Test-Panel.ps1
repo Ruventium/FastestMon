@@ -185,14 +185,20 @@ foreach($binding in 1,2){
         [void][PanelCheck]::PostMessageW($h,786,3,0)
         Start-Sleep -Milliseconds 300
     }
-    foreach($pt in @(@(212,26),@(504,74),@(470,215),@(480,608))){
+    $clicks = if($binding -eq 1) {
+        @(@(212,26),@(504,74),@(470,215),@(320,545),@(560,72),@(60,72),@(480,608))
+    } else {
+        @(@(212,26),@(504,74),@(470,215),@(480,608))
+    }
+    foreach($pt in $clicks){
         $ax=[int]($pt[0]*($r.right-$r.left)/976)
         $ay=[int]($pt[1]*($r.bottom-$r.top)/646)
         [void][PanelCheck]::PostMessageW($h,513,1,$ax+65536*$ay)
     }
     Start-Sleep -Milliseconds 400
     $saved=Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json
-    if ($saved.system_font -ne ($binding -eq 1)) { throw "Font preference mismatch $binding" }
+    if (!$saved.system_font -or (($binding -eq 1) -and ![string]::IsNullOrEmpty($saved.font_family)) -or (($binding -eq 2) -and $saved.font_family -ne 'Consolas')) { throw "Font preference mismatch $binding" }
+    if ($binding -eq 1 -and $saved.alerts.repeat_min -ne 30) { throw "Alert settings mismatch $($saved.alerts.repeat_min)" }
     if($saved.hide_key -ne $binding -or $saved.everywhere){throw "Visibility preference mismatch $binding"}
     $slot=if($binding -eq 1){7}else{2}
     foreach($expected in $false,$true){

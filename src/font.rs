@@ -41,25 +41,14 @@ impl Drop for Registration {
     }
 }
 
-// GDI uses the legacy family names in the TTF name table. Plex's default
-// digits have equal advances, including the narrow-looking digit 1.
-pub fn create(height: i32, style: usize, system: bool) -> HFONT {
-    let (name, weight) = if system {
-        ("Segoe UI", [400, 600, 700][style])
-    } else {
-        [
-            ("IBM Plex Sans Medm", 500),
-            ("IBM Plex Sans SmBld", 600),
-            ("IBM Plex Sans", 700),
-        ][style]
-    };
+fn create_raw(height: i32, style: usize, family: &str, weights: [i32; 3]) -> HFONT {
     unsafe {
         CreateFontW(
             -height,
             0,
             0,
             0,
-            weight,
+            weights[style % 3],
             0,
             0,
             0,
@@ -68,7 +57,28 @@ pub fn create(height: i32, style: usize, system: bool) -> HFONT {
             0,
             ANTIALIASED_QUALITY as u32,
             0,
-            crate::metrics::wide(name).as_ptr(),
+            crate::metrics::wide(family).as_ptr(),
         )
     }
+}
+
+// GDI uses the legacy family names in the TTF name table. Plex's default
+// digits have equal advances, including the narrow-looking digit 1.
+pub fn create(height: i32, style: usize, system: bool) -> HFONT {
+    if system {
+        create_raw(height, style, "Segoe UI", [400, 600, 700])
+    } else {
+        let faces = [
+            ("IBM Plex Sans Medm", 500),
+            ("IBM Plex Sans SmBld", 600),
+            ("IBM Plex Sans", 700),
+        ];
+        let (name, w) = faces[style % 3];
+        create_raw(height, style, name, [w, w, w])
+    }
+}
+
+#[allow(dead_code)] // Used by the main overlay and settings canvas, not standalone diagnostics.
+pub fn create_named(height: i32, style: usize, family: &str) -> HFONT {
+    create_raw(height, style, family, [400, 600, 700])
 }

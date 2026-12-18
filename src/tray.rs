@@ -343,7 +343,7 @@ impl Tray {
             Shell_NotifyIconW(NIM_MODIFY, &self.data);
         }
     }
-    pub fn notify(&mut self, title: &str, body: &str) {
+    fn show_balloon(&mut self, title: &str, body: &str, flags: u32) {
         let copy_wide = |dst: &mut [u16], text: &str| {
             dst.fill(0);
             let w = wide(text);
@@ -352,12 +352,22 @@ impl Tray {
         };
         copy_wide(&mut self.data.szInfoTitle, title);
         copy_wide(&mut self.data.szInfo, body);
-        self.data.dwInfoFlags = NIIF_INFO;
+        self.data.dwInfoFlags = flags;
         self.data.uFlags = NIF_TIP | NIF_ICON | NIF_MESSAGE | NIF_INFO;
         unsafe {
             Shell_NotifyIconW(NIM_MODIFY, &self.data);
         }
         self.data.uFlags = NIF_TIP | NIF_ICON | NIF_MESSAGE;
+    }
+    pub fn notify(&mut self, title: &str, body: &str) {
+        self.show_balloon(title, body, NIIF_INFO);
+    }
+    pub fn notify_alert(&mut self, title: &str, body: &str, critical: bool) {
+        self.show_balloon(
+            title,
+            body,
+            if critical { NIIF_ERROR } else { NIIF_WARNING },
+        );
     }
     pub fn open(&mut self, menu: Menu<'_>) -> io::Result<()> {
         if self.pending.is_some() {

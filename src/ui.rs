@@ -14,9 +14,12 @@ fn accent_name(id: u8) -> &'static str {
 }
 fn block_order_name(id: u8) -> &'static str {
     match id {
-        1 => "CPU·GPU",
-        2 => "RAM·CPU",
-        _ => "GPU·CPU",
+        1 => "CPU·GPU·RAM",
+        2 => "RAM·CPU·GPU",
+        3 => "GPU·RAM·CPU",
+        4 => "CPU·RAM·GPU",
+        5 => "RAM·GPU·CPU",
+        _ => "GPU·CPU·RAM",
     }
 }
 
@@ -31,6 +34,7 @@ pub struct Canvas {
     bitmap: HBITMAP,
     old: HGDIOBJ,
     fonts: [[HFONT; 3]; 2],
+    custom_font: std::cell::RefCell<(String, Option<[HFONT; 3]>)>,
     system_font: std::cell::Cell<bool>,
     registration: crate::font::Registration,
     extent: (i32, i32),
@@ -55,6 +59,7 @@ impl Canvas {
                 bitmap,
                 old,
                 fonts,
+                custom_font: std::cell::RefCell::new((String::new(), None)),
                 registration,
                 system_font: std::cell::Cell::new(false),
                 palette: std::cell::Cell::new(Theme::default().palette(0)),
@@ -62,6 +67,46 @@ impl Canvas {
                 mapping: ((1, 1), (1, 1)),
             };
             (!old.is_null() && fonts.iter().flatten().all(|f| !f.is_null())).then_some(c)
+        }
+    }
+    fn select_font(&self, c: &Config) {
+        self.system_font.set(c.system_font);
+        let family = c.font_family.trim();
+        let mut cache = self.custom_font.borrow_mut();
+        if cache.0 == family {
+            return;
+        }
+        if let Some(old) = cache.1.take() {
+            unsafe {
+                for f in old {
+                    DeleteObject(f);
+                }
+            }
+        }
+        cache.0.clear();
+        cache.0.push_str(family);
+        if !family.is_empty() {
+            let sizes = [14, 15, 23];
+            let handles =
+                std::array::from_fn(|style| crate::font::create_named(sizes[style], style, family));
+            if handles.iter().all(|f| !f.is_null()) {
+                cache.1 = Some(handles);
+            } else {
+                unsafe {
+                    for f in handles {
+                        if !f.is_null() {
+                            DeleteObject(f);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fn active_font(&self, style: usize) -> HFONT {
+        if let Some(custom) = &self.custom_font.borrow().1 {
+            custom[style % 3]
+        } else {
+            self.fonts[self.system_font.get() as usize][style % 3]
         }
     }
     // Keep layout and hit testing in logical units. GDI rasterizes glyphs
@@ -139,10 +184,7 @@ impl Canvas {
     }
     fn text(&self, x: i32, y: i32, width: i32, s: &str, c: u32, style: usize) {
         unsafe {
-            let old = SelectObject(
-                self.dc,
-                self.fonts[self.system_font.get() as usize][style % 3],
-            );
+            let old = SelectObject(self.dc, self.active_font(style));
             SetTextColor(self.dc, rgb(c));
             let mut r = RECT {
                 left: x,
@@ -217,7 +259,7 @@ impl Canvas {
     ) -> (i32, i32) {
         let colors = c.theme.palette(c.accent);
         self.palette.set(colors);
-        self.system_font.set(c.system_font);
+        self.select_font(c);
         let accent = colors.accent;
         self.rect(0, 0, MENU.0, MENU.1, colors.bg);
         self.text(
@@ -279,7 +321,9 @@ impl Canvas {
                 7,
             );
         }
-        if c.general {
+        if c.general && c.alerts_page {
+            self.alerts_settings(c, error);
+        } else if c.general {
             for (x, w, label, selected) in [
                 (
                     20,
@@ -302,14 +346,14 @@ impl Canvas {
                 colors.muted,
                 0,
             );
-            let face = if !self.registration.available() {
-                "Segoe UI"
-            } else if c.system_font {
-                "Segoe UI   ›"
+            let face = if !c.font_family.trim().is_empty() {
+                format!("{}  ›", c.font_family.trim())
+            } else if !self.registration.available() || c.system_font {
+                "Segoe UI  ›".to_owned()
             } else {
-                "IBM Plex Sans   ›"
+                "IBM Plex Sans  ›".to_owned()
             };
-            self.text(468, 65, 140, face, accent, 4);
+            self.text(468, 65, 140, &face, accent, 4);
             let hide_key = crate::hotkeys::requested(c, 1).label();
             let toggle = |on| {
                 if on {
@@ -403,22 +447,15 @@ impl Canvas {
                 self.text(x + 10, 499, 160, &title, col, 0);
                 self.text(x + 174, 499, 14, "›", accent, 1);
             }
+            let _ = package_status;
             self.text(
                 20,
                 534,
-                398,
+                196,
                 &crate::local_format!(
-                    "Rules: {} · CPU: {} · {}",
-                    "Правил: {} · CPU: {} · {}",
+                    "Rules: {} · {}",
+                    "Правил: {} · {}",
                     c.rules.len(),
-                    match package_status {
-                        "ok" => crate::locale::tr("PawnIO OK", "PawnIO OK"),
-                        "missing" => crate::locale::tr("no PawnIO", "нет PawnIO"),
-                        "access_denied" => crate::locale::tr("access", "права"),
-                        "unsupported" => crate::locale::tr("unsupported", "нет подд."),
-                        "disabled" => crate::locale::tr("off", "выкл"),
-                        _ => crate::locale::tr("n/a", "нет"),
-                    },
                     if unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } != 0 {
                         crate::locale::tr("Admin", "Админ")
                     } else {
@@ -428,6 +465,25 @@ impl Canvas {
                 colors.muted,
                 0,
             );
+            let alerts_label = if c.alerts.enabled {
+                crate::locale::tr("Alerts · On", "Уведомл.: Вкл")
+            } else {
+                crate::locale::tr("Alerts · Off", "Уведомл.: Выкл")
+            };
+            self.pill(223, 531, 194, 28, 10, colors.tile);
+            self.text(
+                233,
+                534,
+                160,
+                alerts_label,
+                if c.alerts.enabled {
+                    accent
+                } else {
+                    colors.muted
+                },
+                0,
+            );
+            self.text(397, 534, 14, "›", accent, 1);
             let limit = if c.fps_limit == 0 {
                 crate::locale::tr("FPS limit · Off", "Лимит FPS: Выкл").to_owned()
             } else {
@@ -1033,6 +1089,183 @@ impl Canvas {
         );
     }
 
+    fn alerts_settings(&self, c: &Config, error: &str) {
+        let colors = self.palette.get();
+        let accent = colors.accent;
+        let a = &c.alerts;
+
+        self.pill(20, 58, 102, 32, 10, colors.tile);
+        self.text(
+            26,
+            63,
+            90,
+            crate::locale::tr("‹ Back", "‹ Назад"),
+            accent,
+            7,
+        );
+        self.text(
+            132,
+            63,
+            240,
+            crate::locale::tr("System alerts", "Системные уведомления"),
+            colors.ink,
+            1,
+        );
+        self.pill(380, 58, 112, 32, 10, colors.tile);
+        self.text(
+            386,
+            63,
+            100,
+            if a.enabled {
+                crate::locale::tr("Enabled", "Включены")
+            } else {
+                crate::locale::tr("Disabled", "Отключены")
+            },
+            if a.enabled { accent } else { colors.muted },
+            7,
+        );
+        self.pill(500, 58, 120, 32, 10, colors.tile);
+        self.text(
+            508,
+            63,
+            88,
+            &crate::local_format!("Every {} m", "Раз в {} м", a.repeat_min),
+            colors.ink,
+            0,
+        );
+        self.text(600, 63, 14, "›", accent, 1);
+
+        let cards = [
+            (
+                crate::locale::tr("Overheating", "Перегрев"),
+                a.overheat,
+                crate::locale::tr(
+                    "Alerts after 3 samples above limit. Tray icon turns red on severe heat.",
+                    "Сигнал после 3 тактов выше порога. Красный значок при сильном перегреве.",
+                ),
+            ),
+            (
+                crate::locale::tr("Thermal throttling", "Тепловой троттлинг"),
+                a.throttling,
+                crate::locale::tr(
+                    "Notifies on CPU THROT and GPU THM/HW caps. Ignores routine power limit.",
+                    "CPU THROT и GPU THM/HW. Обычный лимит мощности пропускается.",
+                ),
+            ),
+            (
+                crate::locale::tr("VRAM & RAM pressure", "Нехватка VRAM и ОЗУ"),
+                a.memory,
+                crate::locale::tr(
+                    "Warns on high memory use or VRAM budget overrun; highlights values.",
+                    "При высокой загрузке памяти или превышении бюджета VRAM.",
+                ),
+            ),
+            (
+                crate::locale::tr("Battery & power drain", "Батарея и разряд от сети"),
+                a.battery,
+                crate::locale::tr(
+                    "Alerts on low charge, critical ≤ 7%, and discharge above 1 W on AC.",
+                    "Низкий заряд, критический ≤ 7% и разряд свыше 1 Вт от сети.",
+                ),
+            ),
+        ];
+
+        for (i, (title, on, note)) in cards.iter().enumerate() {
+            let y = 104 + i as i32 * 102;
+            self.pill(20, y, 600, 90, 12, colors.tile);
+            self.text(
+                36,
+                y + 14,
+                if i == 0 { 248 } else { 336 },
+                title,
+                if a.enabled && *on {
+                    colors.ink
+                } else {
+                    colors.muted
+                },
+                1,
+            );
+            self.switch(564, y + 15, *on, accent);
+            if i == 0 {
+                self.pill(294, y + 10, 124, 30, 9, colors.bg);
+                self.text(
+                    304,
+                    y + 14,
+                    92,
+                    &format!("GPU ≥ {}°", a.gpu_temp_c),
+                    accent,
+                    0,
+                );
+                self.text(400, y + 14, 14, "›", accent, 1);
+
+                self.pill(426, y + 10, 124, 30, 9, colors.bg);
+                self.text(
+                    436,
+                    y + 14,
+                    92,
+                    &format!("CPU ≥ {}°", a.cpu_temp_c),
+                    accent,
+                    0,
+                );
+                self.text(532, y + 14, 14, "›", accent, 1);
+            } else if i == 2 {
+                self.pill(382, y + 10, 168, 30, 9, colors.bg);
+                self.text(
+                    394,
+                    y + 14,
+                    134,
+                    &crate::local_format!("Limit ≥ {}%", "Порог ≥ {}%", a.memory_pct),
+                    accent,
+                    0,
+                );
+                self.text(532, y + 14, 14, "›", accent, 1);
+            } else if i == 3 {
+                self.pill(382, y + 10, 168, 30, 9, colors.bg);
+                self.text(
+                    394,
+                    y + 14,
+                    134,
+                    &crate::local_format!("Low ≤ {}%", "Заряд ≤ {}%", a.battery_pct),
+                    accent,
+                    0,
+                );
+                self.text(532, y + 14, 14, "›", accent, 1);
+            }
+            self.text(36, y + 51, 568, note, colors.muted, 0);
+        }
+
+        self.text(
+            20,
+            516,
+            600,
+            crate::locale::tr(
+                "Tray alerts wait 3 samples to avoid spikes and repeat only after the cooldown.",
+                "Сигналы ждут 3 такта от скачков и повторяются не чаще выбранного интервала.",
+            ),
+            colors.muted,
+            0,
+        );
+        self.text(
+            20,
+            560,
+            600,
+            if error.is_empty() {
+                crate::locale::tr(
+                    "Click a threshold to cycle it or a card to toggle. Click Apply to save.",
+                    "Нажмите порог или карточку для изменения. Нажмите «Применить».",
+                )
+            } else {
+                error
+            },
+            if error.is_empty() {
+                colors.muted
+            } else {
+                colors.warning
+            },
+            0,
+        );
+    }
+
     fn preview(&self, c: &Config) {
         let colors = self.palette.get();
         self.rect(640, 0, 336, 646, colors.panel);
@@ -1275,7 +1508,7 @@ impl Canvas {
     pub fn benchmarks(&self, c: &Config, state: &crate::analysis::AnalyzerState) -> (i32, i32) {
         let colors = c.theme.palette(c.accent);
         self.palette.set(colors);
-        self.system_font.set(c.system_font);
+        self.select_font(c);
         let accent = colors.accent;
         self.rect(0, 0, MENU.0, MENU.1, colors.bg);
 
@@ -2252,7 +2485,7 @@ impl Canvas {
         colors.gpu = section_color(c, p.extra.section_colors[1], colors.gpu);
         colors.memory = section_color(c, p.extra.section_colors[3], colors.memory);
         self.palette.set(colors);
-        self.system_font.set(c.system_font);
+        self.select_font(c);
         let e = p.enabled;
         let full = c.current == 2;
         let wide = full
@@ -2570,7 +2803,7 @@ impl Canvas {
             let wide = wide(text);
             let mut measured = SIZE::default();
             unsafe {
-                let old = SelectObject(self.dc, self.fonts[self.system_font.get() as usize][0]);
+                let old = SelectObject(self.dc, self.active_font(0));
                 GetTextExtentPoint32W(
                     self.dc,
                     wide.as_ptr(),
@@ -2825,6 +3058,24 @@ impl Canvas {
         );
         let warn = (c.temp_warn_c > 0).then_some(f64::from(c.temp_warn_c));
         let is_hot = |v: Option<f64>| warn.zip(v).is_some_and(|(limit, val)| val >= limit);
+        let memory_color = |used: Option<u64>, total: Option<u64>, over: bool| {
+            let pct = used
+                .zip(total)
+                .filter(|&(_, cap)| cap > 0)
+                .map(|(u, cap)| u as f64 * 100. / cap as f64);
+            if c.alerts.enabled
+                && c.alerts.memory
+                && (over || pct.is_some_and(|v| v >= f64::from(c.alerts.memory_pct)))
+            {
+                if over || pct.is_some_and(|v| v >= 98.) {
+                    colors.danger
+                } else {
+                    colors.warning
+                }
+            } else {
+                colors.ink
+            }
+        };
         if e[2] {
             let height = if p.extra.graph_height == 0 {
                 if full { 44 } else { 34 }
@@ -2842,6 +3093,9 @@ impl Canvas {
         let order = match c.block_order {
             1 => [1usize, 0, 2],
             2 => [2, 1, 0],
+            3 => [0, 2, 1],
+            4 => [1, 2, 0],
+            5 => [2, 0, 1],
             _ => [0, 1, 2],
         };
         let mut drew_section = false;
@@ -2897,8 +3151,20 @@ impl Canvas {
                     }
                     if !strip && e[4] {
                         y += 4;
+                        let vram_over = s
+                            .game_memory
+                            .local_bytes
+                            .zip(s.game_memory.budget_bytes)
+                            .is_some_and(|(used, limit)| limit > 0 && used > limit);
                         self.text(12, y, 90, "VRAM", colors.gpu, 1);
-                        self.text(104, y, w - 116, &memory(s.video, s.capacity), colors.ink, 4);
+                        self.text(
+                            104,
+                            y,
+                            w - 116,
+                            &memory(s.video, s.capacity),
+                            memory_color(s.video, s.capacity, vram_over),
+                            4,
+                        );
                         y += 23;
                         meter(s.video, s.capacity, y, colors.gpu);
                         y += 2;
@@ -3093,7 +3359,7 @@ impl Canvas {
                             y,
                             w - 116,
                             &memory(Some(s.used), Some(s.total)),
-                            colors.ink,
+                            memory_color(Some(s.used), Some(s.total), false),
                             4,
                         );
                         y += 23;
@@ -3163,6 +3429,11 @@ impl Drop for Canvas {
             DeleteObject(self.bitmap);
             for f in self.fonts.into_iter().flatten() {
                 DeleteObject(f);
+            }
+            if let Some(custom) = self.custom_font.borrow_mut().1.take() {
+                for f in custom {
+                    DeleteObject(f);
+                }
             }
             DeleteDC(self.dc);
         }
@@ -3819,16 +4090,19 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
         return match x {
             164..270 => {
                 c.general = !c.general;
+                c.alerts_page = false;
                 c.sensor_page = false;
                 Action::None
             }
             280..356 => {
                 c.general = false;
+                c.alerts_page = false;
                 c.sensor_page = !c.sensor_page;
                 Action::SensorPage
             }
             366..464 => {
                 c.general = false;
+                c.alerts_page = false;
                 c.sensor_page = false;
                 Action::Page
             }
@@ -3836,12 +4110,64 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
             _ => Action::None,
         };
     }
+    if c.general && c.alerts_page && y < 590 {
+        if (58..90).contains(&y) {
+            match x {
+                20..122 => c.alerts_page = false,
+                380..492 => c.alerts.enabled = !c.alerts.enabled,
+                500..620 => c.alerts.repeat_min = next_value(&REPEAT_MINUTES, c.alerts.repeat_min),
+                _ => {}
+            }
+        }
+        if (20..620).contains(&x) && (104..500).contains(&y) && (y - 104) % 102 < 90 {
+            let card = (y - 104) / 102;
+            let local_y = (y - 104) % 102;
+            match card {
+                0 => {
+                    if (10..40).contains(&local_y) && (294..418).contains(&x) {
+                        c.alerts.gpu_temp_c = next_value(&GPU_TEMP_ALERTS, c.alerts.gpu_temp_c);
+                    } else if (10..40).contains(&local_y) && (426..550).contains(&x) {
+                        c.alerts.cpu_temp_c = next_value(&CPU_TEMP_ALERTS, c.alerts.cpu_temp_c);
+                    } else {
+                        c.alerts.overheat = !c.alerts.overheat;
+                    }
+                }
+                1 => c.alerts.throttling = !c.alerts.throttling,
+                2 => {
+                    if (10..40).contains(&local_y) && (382..550).contains(&x) {
+                        c.alerts.memory_pct = next_value(&MEMORY_ALERTS, c.alerts.memory_pct);
+                    } else {
+                        c.alerts.memory = !c.alerts.memory;
+                    }
+                }
+                _ => {
+                    if (10..40).contains(&local_y) && (382..550).contains(&x) {
+                        c.alerts.battery_pct = next_value(&BATTERY_ALERTS, c.alerts.battery_pct);
+                    } else {
+                        c.alerts.battery = !c.alerts.battery;
+                    }
+                }
+            }
+        }
+        return Action::None;
+    }
     if c.general && y < 590 {
         if (59..93).contains(&y) {
             match x {
                 20..206 => c.language = c.language.next(),
                 214..394 => c.theme = c.theme.next(),
-                402..620 => c.system_font = !c.system_font,
+                402..620 => match (c.font_family.as_str(), c.system_font) {
+                    ("", false) => c.system_font = true,
+                    ("", true) => c.font_family = "Consolas".to_owned(),
+                    ("Consolas", _) => {
+                        c.font_family = "Bahnschrift".to_owned();
+                        c.system_font = true;
+                    }
+                    _ => {
+                        c.font_family.clear();
+                        c.system_font = false;
+                    }
+                },
                 _ => {}
             }
         }
@@ -3860,12 +4186,16 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
             match x {
                 20..214 => c.accent = (c.accent + 1) % 5,
                 223..417 => c.temp_warn_c = next_value(&TEMP_WARNS, c.temp_warn_c),
-                426..620 => c.block_order = (c.block_order + 1) % 3,
+                426..620 => c.block_order = (c.block_order + 1) % 6,
                 _ => {}
             }
         }
-        if (531..559).contains(&y) && (426..620).contains(&x) {
-            c.fps_limit = next_value(&FPS_LIMITS, c.fps_limit);
+        if (531..559).contains(&y) {
+            match x {
+                223..417 => c.alerts_page = true,
+                426..620 => c.fps_limit = next_value(&FPS_LIMITS, c.fps_limit),
+                _ => {}
+            }
         }
         return Action::None;
     }
@@ -4852,4 +5182,85 @@ fn gpu_breakdown_rounds_after_addition_and_has_a_separate_switch() {
         gpu_memory_labels(&Snapshot::default()),
         ("Shared —".into(), "Total —".into())
     );
+}
+
+#[test]
+fn alerts_page_controls_and_font_order_persist() {
+    let mut c = Config::default();
+    let canvas = Canvas::new(null_mut()).unwrap();
+
+    // Font cycling on General tab preserves first step to Segoe UI, then installed fonts.
+    menu_click(&mut c, 200, 24, false);
+    assert!(c.general && !c.alerts_page);
+    menu_click(&mut c, 500, 72, false);
+    assert!(c.system_font && c.font_family.is_empty());
+    menu_click(&mut c, 500, 72, false);
+    assert_eq!(c.font_family, "Consolas");
+    menu_click(&mut c, 500, 72, false);
+    assert_eq!(c.font_family, "Bahnschrift");
+    menu_click(&mut c, 500, 72, false);
+    assert!(!c.system_font && c.font_family.is_empty());
+
+    // All 6 block orders render cleanly.
+    let data = example_data();
+    for expected in 1..=5 {
+        menu_click(&mut c, 520, 510, false);
+        assert_eq!(c.block_order, expected);
+        let (_, h) = canvas.overlay(&c, &data, 1, "DXGI ETW", &FrameView::new(), "");
+        assert!(h > 200);
+    }
+    menu_click(&mut c, 520, 510, false);
+    assert_eq!(c.block_order, 0);
+
+    // Open Alerts sub-page and toggle settings & thresholds.
+    menu_click(&mut c, 320, 545, false);
+    assert!(c.alerts_page);
+    menu_click(&mut c, 440, 72, false);
+    assert!(!c.alerts.enabled);
+    menu_click(&mut c, 440, 72, false);
+    assert!(c.alerts.enabled);
+    menu_click(&mut c, 560, 72, false);
+    assert_eq!(c.alerts.repeat_min, 30);
+    menu_click(&mut c, 350, 128, false);
+    assert_eq!(c.alerts.gpu_temp_c, 90);
+    menu_click(&mut c, 480, 128, false);
+    assert_eq!(c.alerts.cpu_temp_c, 100);
+    menu_click(&mut c, 120, 240, false);
+    assert!(!c.alerts.throttling);
+    menu_click(&mut c, 450, 330, false);
+    assert_eq!(c.alerts.memory_pct, 80);
+    menu_click(&mut c, 450, 432, false);
+    assert_eq!(c.alerts.battery_pct, 25);
+
+    for (idx, (lang, theme)) in [
+        (crate::locale::Language::Russian, Theme::Midnight),
+        (crate::locale::Language::English, Theme::Paper),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        lang.activate();
+        c.theme = theme;
+        assert_eq!(canvas.settings(&c, false, "ok", &[], ""), MENU);
+        save_preview(&canvas, 103 + idx, MENU.0, MENU.1);
+    }
+
+    // Exercise custom font rendering cleanly in preview/overlay.
+    c.font_family = "Consolas".to_owned();
+    assert_eq!(canvas.settings(&c, false, "ok", &[], ""), MENU);
+
+    // Navigate back cleanly.
+    menu_click(&mut c, 60, 72, false);
+    assert!(!c.alerts_page && c.general);
+
+    let saved = serde_json::to_string(&c).unwrap();
+    let loaded: Config = serde_json::from_str(&saved).unwrap();
+    assert_eq!(loaded.alerts, c.alerts);
+    assert_eq!(loaded.font_family, "Consolas");
+    assert!(!loaded.alerts_page);
+
+    let legacy: Config = serde_json::from_str("{}").unwrap();
+    assert_eq!(legacy.alerts, AlertConfig::default());
+    assert!(legacy.font_family.is_empty());
+    crate::locale::Language::Auto.activate();
 }

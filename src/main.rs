@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod alerts;
 mod amd;
 mod analysis;
 mod benchmark;
@@ -189,6 +190,7 @@ fn run() -> Result<(), String> {
     let mut advanced = false;
     let mut diagnostic: Option<std::process::Child> = None;
     let mut data = Snapshot::default();
+    let mut alert_monitor = alerts::Monitor::default();
     let allowed = !args.iter().any(|v| v == "--no-sensors");
     let mut package_status = if allowed { "" } else { "disabled" };
     let (tx, rx) = mpsc::sync_channel(1);
@@ -799,6 +801,9 @@ fn run() -> Result<(), String> {
                                 && !cfg.elevate
                                 && candidate.elevate
                                 && recording.is_none();
+                            if cfg.alerts != candidate.alerts {
+                                alert_monitor.reset();
+                            }
                             cfg = candidate;
                             settings = false;
                             visible = true;
@@ -849,6 +854,13 @@ fn run() -> Result<(), String> {
                         }
                         data = s;
                         samples += 1;
+                        if !smoke {
+                            for alert in alert_monitor.observe(&cfg.alerts, &data, Instant::now()) {
+                                if let Some(t) = tray.as_mut() {
+                                    t.notify_alert(&alert.title, &alert.body, alert.critical);
+                                }
+                            }
+                        }
                         if smoke {
                             use std::fmt::Write;
                             let _ = writeln!(
