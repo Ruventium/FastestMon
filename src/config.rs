@@ -65,10 +65,73 @@ pub struct Layout {
     #[serde(default)]
     pub extra: Extra,
 }
+/// The sensor selection is local to one overlay profile. Missing fields in
+/// older settings preserve the default display of that metric.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct SensorFields {
+    pub gpu_temp: bool,
+    pub gpu_hotspot: bool,
+    pub gpu_clock: bool,
+    pub gpu_power: bool,
+    pub memory_temp: bool,
+    pub memory_clock: bool,
+    pub fan_rpm: bool,
+    pub fan_percent: bool,
+    pub voltage: bool,
+    pub gpu_throttle: bool,
+    pub cpu_temp: bool,
+    pub cpu_power: bool,
+    pub cpu_throttle: bool,
+}
+impl Default for SensorFields {
+    fn default() -> Self {
+        Self {
+            gpu_temp: true,
+            gpu_hotspot: false,
+            gpu_clock: true,
+            gpu_power: true,
+            memory_temp: true,
+            memory_clock: true,
+            fan_rpm: true,
+            fan_percent: true,
+            voltage: false,
+            gpu_throttle: true,
+            cpu_temp: true,
+            cpu_power: true,
+            cpu_throttle: true,
+        }
+    }
+}
+impl SensorFields {
+    pub fn gpu_requested(&self) -> bool {
+        self.gpu_temp
+            || self.gpu_hotspot
+            || self.gpu_clock
+            || self.gpu_power
+            || self.memory_temp
+            || self.memory_clock
+            || self.fan_rpm
+            || self.fan_percent
+            || self.voltage
+            || self.gpu_throttle
+    }
+    pub fn cpu_requested(&self) -> bool {
+        self.cpu_temp || self.cpu_power || self.cpu_throttle
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct Extra {
     pub gpu: String,
+    pub sensor_fields: SensorFields,
+    pub display_latency: bool,
+    pub input_latency: bool,
+    // 0 preserves automatic sizing. Other widths set a minimum logical width.
+    pub overlay_width: u16,
+    // FPS / GPU / CPU / RAM. 0 inherits the theme, 1..=5 choose a preset.
+    pub section_colors: [u8; 4],
     pub ram_speed: bool,
     pub cpu_sensors: Option<bool>,
     pub driver: u8,
@@ -98,10 +161,59 @@ pub const THRESHOLDS: [u16; 6] = [0, 25, 33, 50, 75, 100];
 pub const LIMITS: [u16; 6] = [0, 8, 16, 33, 50, 100];
 pub const HEIGHTS: [u16; 4] = [0, 24, 64, 88];
 pub const TEMP_WARNS: [u8; 6] = [0, 75, 80, 85, 90, 95];
+pub const GPU_TEMP_ALERTS: [u8; 5] = [75, 80, 85, 90, 95];
+pub const CPU_TEMP_ALERTS: [u8; 5] = [80, 85, 90, 95, 100];
+pub const MEMORY_ALERTS: [u8; 4] = [80, 85, 90, 95];
+pub const BATTERY_ALERTS: [u8; 5] = [10, 15, 20, 25, 30];
+pub const REPEAT_MINUTES: [u8; 5] = [5, 10, 15, 30, 60];
 pub const FPS_LIMITS: [u16; 10] = [0, 30, 45, 60, 75, 90, 120, 144, 165, 240];
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct AlertConfig {
+    pub enabled: bool,
+    pub overheat: bool,
+    pub gpu_temp_c: u8,
+    pub cpu_temp_c: u8,
+    pub throttling: bool,
+    pub memory: bool,
+    pub memory_pct: u8,
+    pub battery: bool,
+    pub battery_pct: u8,
+    pub repeat_min: u8,
+}
+
+impl Default for AlertConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            overheat: true,
+            gpu_temp_c: 85,
+            cpu_temp_c: 95,
+            throttling: true,
+            memory: true,
+            memory_pct: 95,
+            battery: true,
+            battery_pct: 20,
+            repeat_min: 15,
+        }
+    }
+}
+
+impl AlertConfig {
+    fn valid(&self) -> bool {
+        GPU_TEMP_ALERTS.contains(&self.gpu_temp_c)
+            && CPU_TEMP_ALERTS.contains(&self.cpu_temp_c)
+            && MEMORY_ALERTS.contains(&self.memory_pct)
+            && BATTERY_ALERTS.contains(&self.battery_pct)
+            && REPEAT_MINUTES.contains(&self.repeat_min)
+    }
+}
 impl Extra {
     fn valid(&self) -> bool {
-        self.driver <= 3
+        self.driver <= 4
+            && [0, 340, 400, 480].contains(&self.overlay_width)
+            && self.section_colors.iter().all(|&v| v <= 5)
             && self.monitor <= 8
             && self.gpu.len() <= 512
             && self.ram_rows <= 10
@@ -118,8 +230,10 @@ pub struct Config {
     pub theme: crate::theme::Theme,
     pub everywhere: bool,
     pub system_font: bool,
+    pub font_family: String,
     pub accent: u8,
     pub temp_warn_c: u8,
+    pub alerts: AlertConfig,
     pub block_order: u8,
     pub fps_limit: u16,
     pub rules: std::collections::BTreeMap<String, bool>,
@@ -135,6 +249,10 @@ pub struct Config {
     pub startup: bool,
     #[serde(skip)]
     pub general: bool,
+    #[serde(skip)]
+    pub alerts_page: bool,
+    #[serde(skip)]
+    pub sensor_page: bool,
     pub current: usize,
     pub layouts: [Layout; 3],
 }
@@ -169,8 +287,10 @@ impl Default for Config {
             current: 0,
             everywhere: false,
             system_font: false,
+            font_family: String::new(),
             accent: 0,
             temp_warn_c: 0,
+            alerts: AlertConfig::default(),
             block_order: 0,
             fps_limit: 0,
             rules: Default::default(),
@@ -182,6 +302,8 @@ impl Default for Config {
             elevate: false,
             startup: false,
             general: false,
+            alerts_page: false,
+            sensor_page: false,
             layouts: [game, strip, full],
         }
     }
@@ -213,19 +335,31 @@ pub(crate) fn write_atomic_json<T: Serialize>(path: &Path, value: &T) -> io::Res
         }
     }
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-    if unsafe {
-        MoveFileExW(
-            wide(&temp).as_ptr(),
-            wide(path).as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
+    let src = wide(&temp);
+    let dst = wide(path);
+    // Retry transient sharing locks from readers or scanners without FILE_SHARE_DELETE.
+    let mut last = None;
+    for attempt in 0..8u64 {
+        if unsafe {
+            MoveFileExW(
+                src.as_ptr(),
+                dst.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        } != 0
+        {
+            return Ok(());
+        }
         let e = io::Error::last_os_error();
-        let _ = fs::remove_file(&temp);
-        return Err(e);
+        let transient = matches!(e.raw_os_error(), Some(5 | 32));
+        last = Some(e);
+        if !transient || attempt == 7 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15 * (attempt + 1)));
     }
-    Ok(())
+    let _ = fs::remove_file(&temp);
+    Err(last.unwrap())
 }
 impl Config {
     pub fn load(path: &Path) -> io::Result<Self> {
@@ -240,8 +374,10 @@ impl Config {
         if !crate::hotkeys::valid(&c)
             || c.hide_key > 2
             || c.accent > 4
+            || c.font_family.len() > 64
             || !TEMP_WARNS.contains(&c.temp_warn_c)
-            || c.block_order > 2
+            || !c.alerts.valid()
+            || c.block_order > 5
             || (c.fps_limit != 0 && !(20..=1000).contains(&c.fps_limit))
             || c.current >= c.layouts.len()
             || c.app_profiles.values().any(|&v| v >= c.layouts.len())
@@ -323,6 +459,8 @@ impl Config {
         }
         result.listening = None;
         result.general = false;
+        result.alerts_page = false;
+        result.sensor_page = false;
         result
     }
     pub fn cycle(&mut self) {
@@ -444,4 +582,37 @@ fn editing_a_bound_app_keeps_default_and_other_bindings() {
     other.current = 2;
     assert_eq!(other.applied(&saved).current, 2);
     assert_eq!(cfg.profile_for("a"), 2);
+}
+
+#[test]
+fn write_atomic_json_retries_transient_read_lock() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = std::env::temp_dir().join(format!("FastestMon-atomic-retry-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let file = dir.join("profiles.json");
+    let initial = Config::default();
+    write_atomic_json(&file, &initial).unwrap();
+
+    // FILE_SHARE_READ (1) without FILE_SHARE_DELETE mimics readers blocking MoveFileExW.
+    let guard = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&file)
+        .unwrap();
+    let locker = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(guard);
+    });
+
+    let updated = Config {
+        current: 2,
+        ..Config::default()
+    };
+    write_atomic_json(&file, &updated).unwrap();
+    locker.join().unwrap();
+
+    assert_eq!(Config::load(&file).unwrap().current, 2);
+    fs::remove_file(&file).unwrap();
+    fs::remove_dir(&dir).unwrap();
 }

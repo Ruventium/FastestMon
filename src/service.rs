@@ -52,6 +52,7 @@ pub mod generation;
 
 struct Session {
     display_offsets: Option<(usize, usize)>,
+    latency_offsets: [Option<usize>; 2],
     _dll: Library,
     session: Handle,
     query: Handle,
@@ -86,8 +87,20 @@ pub fn loader_path() -> Option<PathBuf> {
         .map(|dir| base.join(dir).join("PresentMonAPI2Loader.dll"))
         .find(|p| p.is_absolute() && p.is_file())
 }
+fn valid_elements(elements: &[Element], stride: u32) -> bool {
+    (16..=4096).contains(&stride)
+        && elements.iter().enumerate().all(|(index, e)| {
+            let expected_size = if index == 2 { 4 } else { 8 };
+            e.size == expected_size
+                && e.offset <= u64::from(stride) - e.size
+                && elements[..index]
+                    .iter()
+                    .all(|p| e.offset + e.size <= p.offset || p.offset + p.size <= e.offset)
+        })
+}
+
 impl Session {
-    fn open(pid: u32, display: bool) -> Option<Self> {
+    fn open(pid: u32, display: bool, latency: bool) -> Option<Self> {
         let path = loader_path()?;
         let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         // Each symbol uses the x64 ABI from the installed PresentMonAPI.h.
@@ -129,6 +142,7 @@ impl Session {
             }
             let mut out = Self {
                 display_offsets: None,
+                latency_offsets: [None; 2],
                 _dll: library,
                 session,
                 query: null_mut(),
@@ -143,53 +157,55 @@ impl Session {
                 frequency,
                 flush_status: 0,
             };
-            // Ask for swap chain address and Present start QPC. These are event
-            // timestamps, not an average FPS converted into synthetic frame times.
-            // Optional display stream also requests FrameType and DisplayedTime.
-            // Keep the base query independent of these SDK capabilities.
-            let mut elements = [1, 77, 63, 17].map(|metric| Element {
-                metric,
-                ..Default::default()
-            });
-            let mut stride = 0;
-            let mut query = null_mut();
-            if register(
-                session,
-                &mut query,
-                elements.as_mut_ptr(),
-                if display { 4 } else { 2 },
-                &mut stride,
-            ) != 0
-                || query.is_null()
-            {
-                return None;
-            }
-            out.query = query;
-            if !(16..=4096).contains(&stride)
-                || elements[..2]
-                    .iter()
-                    .any(|e| e.size != 8 || e.offset > u64::from(stride - 8))
-                || elements[0].offset.abs_diff(elements[1].offset) < 8
-            {
-                return None;
-            }
-            if display {
-                for (i, e) in elements.iter().enumerate().skip(2) {
-                    if e.size != if i == 2 { 4 } else { 8 }
-                        || e.offset > u64::from(stride) - e.size
-                        || elements[..i]
-                            .iter()
-                            .any(|p| p.offset < e.offset + e.size && e.offset < p.offset + p.size)
-                    {
-                        return None;
+            // SDK 3.4 metric IDs: swap-chain and Present QPC, frame type and
+            // displayed duration, display latency and all-input-to-photon.
+            // A failed optional registration must not disable frame collection.
+            let counts: &[usize] = if !display {
+                &[2]
+            } else if latency {
+                &[6, 5, 4, 2]
+            } else {
+                &[4, 2]
+            };
+            for &count in counts {
+                let mut elements = [1, 77, 63, 17, 24, 65].map(|metric| Element {
+                    metric,
+                    ..Default::default()
+                });
+                let mut stride = 0;
+                let mut query = null_mut();
+                let rc = register(
+                    session,
+                    &mut query,
+                    elements.as_mut_ptr(),
+                    count as u64,
+                    &mut stride,
+                );
+                if rc != 0 || query.is_null() || !valid_elements(&elements[..count], stride) {
+                    if !query.is_null() {
+                        free(query);
                     }
+                    continue;
                 }
-                out.display_offsets =
-                    Some((elements[2].offset as usize, elements[3].offset as usize));
+                out.query = query;
+                out.stride = stride as usize;
+                out.chain = elements[0].offset as usize;
+                out.stamp = elements[1].offset as usize;
+                if count >= 4 {
+                    out.display_offsets =
+                        Some((elements[2].offset as usize, elements[3].offset as usize));
+                }
+                if count >= 5 {
+                    out.latency_offsets[0] = Some(elements[4].offset as usize);
+                }
+                if count >= 6 {
+                    out.latency_offsets[1] = Some(elements[5].offset as usize);
+                }
+                break;
             }
-            out.stride = stride as usize;
-            out.chain = elements[0].offset as usize;
-            out.stamp = elements[1].offset as usize;
+            if out.query.is_null() {
+                return None;
+            }
             // Request a short flush before activating the stream. The service
             // chooses its initial wake-up interval when tracking starts.
             out.flush_status = period(session, 16);
@@ -236,6 +252,7 @@ pub struct Service {
     stop: Sender<()>,
     worker: Option<JoinHandle<()>>,
     pub ready: Receiver<bool>,
+    pub display_events: Receiver<Vec<generation::DisplayEvent>>,
 }
 impl Service {
     pub fn diagnostics(&self) -> String {
@@ -259,10 +276,16 @@ impl Service {
             counters: Arc::default(),
             worker: None,
             ready,
+            display_events: mpsc::sync_channel(1).1,
         }
     }
-    pub fn start(pid: u32) -> (Self, Receiver<crate::frames::Interval>) {
+    pub fn start(
+        pid: u32,
+        display: bool,
+        latency: bool,
+    ) -> (Self, Receiver<crate::frames::Interval>) {
         let (sender, receiver) = mpsc::sync_channel(4096);
+        let (display_sender, display_events) = mpsc::sync_channel(16);
         let (stop, end) = mpsc::channel();
         let (signal, ready) = mpsc::channel();
         let counters = Arc::<Counters>::default();
@@ -271,7 +294,7 @@ impl Service {
         // seconds of this PID's frames. Start at this request, never at ring 0.
         let start = crate::frames::qpc_now();
         let worker = thread::spawn(move || {
-            let Some(s) = Session::open(pid, false) else {
+            let Some(s) = Session::open(pid, display, latency) else {
                 let _ = signal.send(false);
                 return;
             };
@@ -283,6 +306,8 @@ impl Service {
                 start,
                 ..Default::default()
             };
+            let mut decoder = generation::Decoder::new(start);
+            let mut display_discontinuity = false;
             let mut received = false;
             let mut last_packet = Instant::now();
             loop {
@@ -296,6 +321,15 @@ impl Service {
                 );
                 if rc != 0 || count as usize > LIMIT {
                     break;
+                }
+                if display && count > 0 {
+                    let mut events = decoder.decode(&s, &buf, count as usize);
+                    if !events.is_empty() {
+                        if display_discontinuity {
+                            events.insert(0, generation::DisplayEvent::reset());
+                        }
+                        display_discontinuity = display_sender.try_send(events).is_err();
+                    }
                 }
                 for i in 0..count as usize {
                     let read = |offset| unsafe {
@@ -360,6 +394,7 @@ impl Service {
                 counters,
                 worker: Some(worker),
                 ready,
+                display_events,
             },
             receiver,
         )
@@ -399,4 +434,40 @@ fn sdk_ring_history_never_enters_new_session() {
     assert_eq!(stream.interval(2, 115, 1000.), Some(5.));
     assert_eq!(stream.interval(2, 99, 1000.), None);
     assert_eq!(stream.interval(2, 120, 1000.), Some(5.));
+}
+
+#[test]
+fn query_layout_cannot_overlap_or_escape_the_buffer() {
+    let e = [
+        Element {
+            size: 8,
+            offset: 0,
+            ..Default::default()
+        },
+        Element {
+            size: 8,
+            offset: 8,
+            ..Default::default()
+        },
+        Element {
+            size: 4,
+            offset: 16,
+            ..Default::default()
+        },
+        Element {
+            size: 8,
+            offset: 24,
+            ..Default::default()
+        },
+        Element {
+            size: 8,
+            offset: 32,
+            ..Default::default()
+        },
+    ];
+    assert!(valid_elements(&e, 40));
+    assert!(!valid_elements(&e, 32));
+    let mut overlap = e;
+    overlap[3].offset = 18;
+    assert!(!valid_elements(&overlap, 40));
 }

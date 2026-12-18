@@ -148,6 +148,7 @@ fn gaps_are_between_packets_only() {
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct TelemetryRow {
     pub fg_label: &'static str,
+    pub latency: crate::service::generation::Latency,
     pub rates: Option<(f64, f64)>,
     pub cpu_load: Option<f64>,
     pub gpu_load: Option<f64>,
@@ -241,6 +242,8 @@ impl Recording {
             "displayed_fps",
             "application_fps",
             "fg_mode",
+            "display_latency_ms",
+            "input_latency_ms",
         ])?;
         writer.flush()?;
         Ok(Self {
@@ -304,6 +307,8 @@ impl Recording {
         let total = t.gpu_total_mib.map(|v| v.to_string()).unwrap_or_default();
         let display = f2(t.rates.map(|v| v.0));
         let application = f2(t.rates.map(|v| v.1));
+        let display_latency = f2(t.latency.display_ms);
+        let input_latency = f2(t.latency.input_ms);
         let g = t.game_memory;
         let [local, budget, nonlocal, evicted] = [
             g.local_bytes,
@@ -345,6 +350,8 @@ impl Recording {
                 display.as_str(),
                 application.as_str(),
                 t.fg_label,
+                display_latency.as_str(),
+                input_latency.as_str(),
             ])?;
             self.count += 1;
         }
@@ -858,6 +865,10 @@ mod tests {
         let telemetry = TelemetryRow {
             rates: Some((88., 44.)),
             fg_label: "XeFG",
+            latency: crate::service::generation::Latency {
+                display_ms: Some(20.5),
+                input_ms: None,
+            },
             cpu_load: Some(32.5),
             gpu_load: Some(88.0),
             cpu_c: Some(61.2),
@@ -895,10 +906,10 @@ mod tests {
         assert_eq!(
             text.lines().collect::<Vec<_>>(),
             [
-                "pid,source,frame,frame_ms,cpu_load,gpu_load,cpu_c,gpu_c,cpu_mhz,gpu_mhz,ram_mb,vram_mb,throttling,cpu_w,gpu_w,bat_pct,bat_w,bat_wh,bat_rem_s,gpu_shared_mib,gpu_total_mib,game_local_bytes,game_budget_bytes,game_nonlocal_bytes,game_evicted_bytes,displayed_fps,application_fps,fg_mode",
-                "42,DXGI ETW,1,5,,,,,,,,,,,,,,,,,,,,,,,,",
-                "42,DXGI ETW,2,5,,,,,,,,,,,,,,,,,,,,,,,,",
-                "42,PresentMon,3,8.25,32.5,88.0,61.2,67.4,4650,2550,12400,4200,0,28.4,64.2,74,98.6,44.40,1620,700,4900,123456,345678,800,0,88.00,44.00,XeFG"
+                "pid,source,frame,frame_ms,cpu_load,gpu_load,cpu_c,gpu_c,cpu_mhz,gpu_mhz,ram_mb,vram_mb,throttling,cpu_w,gpu_w,bat_pct,bat_w,bat_wh,bat_rem_s,gpu_shared_mib,gpu_total_mib,game_local_bytes,game_budget_bytes,game_nonlocal_bytes,game_evicted_bytes,displayed_fps,application_fps,fg_mode,display_latency_ms,input_latency_ms",
+                "42,DXGI ETW,1,5,,,,,,,,,,,,,,,,,,,,,,,,,,",
+                "42,DXGI ETW,2,5,,,,,,,,,,,,,,,,,,,,,,,,,,",
+                "42,PresentMon,3,8.25,32.5,88.0,61.2,67.4,4650,2550,12400,4200,0,28.4,64.2,74,98.6,44.40,1620,700,4900,123456,345678,800,0,88.00,44.00,XeFG,20.50,"
             ]
         );
         let sum = summarize_csv(&path).unwrap();

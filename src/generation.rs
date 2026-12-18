@@ -7,10 +7,71 @@ const XEFG: u32 = 50;
 const AFMF: u32 = 100;
 const RESET: u32 = u32::MAX;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Latency {
+    pub display_ms: Option<f64>,
+    pub input_ms: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DisplayEvent {
+    kind: u32,
+    ms: f64,
+    latency: Latency,
+}
+impl DisplayEvent {
+    pub(super) fn reset() -> Self {
+        Self {
+            kind: RESET,
+            ms: 0.,
+            latency: Latency::default(),
+        }
+    }
+}
+#[derive(Default)]
+struct LatencySamples {
+    values: VecDeque<(Instant, f64)>,
+}
+impl LatencySamples {
+    fn observe(&mut self, value: Option<f64>, now: Instant) {
+        if let Some(value) = value.filter(|x| x.is_finite() && *x > 0. && *x <= 5000.) {
+            self.values.push_back((now, value));
+        }
+        self.prune(now);
+        while self.values.len() > 256 {
+            self.values.pop_front();
+        }
+    }
+    fn prune(&mut self, now: Instant) {
+        while self
+            .values
+            .front()
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) > Duration::from_secs(2))
+        {
+            self.values.pop_front();
+        }
+    }
+    fn median(&mut self, now: Instant) -> Option<f64> {
+        self.prune(now);
+        let mut v: Vec<_> = self.values.iter().map(|(_, v)| *v).collect();
+        if v.is_empty() {
+            return None;
+        }
+        v.sort_by(f64::total_cmp);
+        Some((v[(v.len() - 1) / 2] + v[v.len() / 2]) * 0.5)
+    }
+}
+
 #[derive(Default)]
 pub struct Tracker {
     pid: u32,
-    rx: Option<mpsc::Receiver<Vec<(u32, f64)>>>,
+    rx: Option<mpsc::Receiver<Vec<DisplayEvent>>>,
+    worker: Option<thread::JoinHandle<()>>,
+    stop: Option<mpsc::Sender<()>>,
+    shared: bool,
+    latency_enabled: bool,
+    display_latency: LatencySamples,
+    input_latency: LatencySamples,
     retry: Option<Instant>,
     last: Option<Instant>,
     recent: VecDeque<(u32, f64)>,
@@ -61,56 +122,109 @@ impl Tracker {
             _ => "FG",
         }
     }
-    pub fn poll(&mut self, pid: u32) -> Option<(f64, f64)> {
-        if self.pid != pid {
+    pub fn latency(&mut self) -> Latency {
+        let now = Instant::now();
+        Latency {
+            display_ms: self.display_latency.median(now),
+            input_ms: self.input_latency.median(now),
+        }
+    }
+    pub fn stop_external(&mut self) {
+        // Closing the receiver unblocks a producer waiting on a full queue.
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        self.rx.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+
+    fn reset_if_changed(&mut self, pid: u32, latency_enabled: bool, shared: bool) {
+        if self.pid != pid || self.latency_enabled != latency_enabled || self.shared != shared {
+            self.stop_external();
             *self = Self {
                 pid,
+                latency_enabled,
+                shared,
                 ..Self::default()
             };
         }
+        self.fresh.clear();
+    }
+
+    fn ingest(&mut self, events: Vec<DisplayEvent>) {
+        let now = Instant::now();
+        for DisplayEvent { kind, ms, latency } in events {
+            if kind == RESET {
+                self.recent.clear();
+                self.fresh.clear();
+                self.display_latency.values.clear();
+                self.input_latency.values.clear();
+                continue;
+            }
+            self.last = Some(now);
+            if self.latency_enabled {
+                self.display_latency.observe(latency.display_ms, now);
+                self.input_latency.observe(latency.input_ms, now);
+            }
+            self.fresh.push(ms);
+            self.recent.push_back((kind, ms));
+            if self.recent.len() > 512 {
+                self.recent.pop_front();
+            }
+        }
+    }
+
+    fn current_rates(&mut self) -> Option<(f64, f64)> {
+        if self
+            .last
+            .is_some_and(|at| at.elapsed() > Duration::from_millis(1800))
+        {
+            self.recent.clear();
+        }
+        rates(&self.recent)
+    }
+
+    pub fn poll_shared(
+        &mut self,
+        pid: u32,
+        latency_enabled: bool,
+        events: Vec<DisplayEvent>,
+    ) -> Option<(f64, f64)> {
+        self.reset_if_changed(pid, latency_enabled, true);
+        self.ingest(events);
+        self.current_rates()
+    }
+
+    pub fn poll(&mut self, pid: u32, latency_enabled: bool) -> Option<(f64, f64)> {
+        self.reset_if_changed(pid, latency_enabled, false);
         if pid == 0 {
             return None;
         }
         if self.rx.is_none() && self.retry.is_none_or(|t| Instant::now() >= t) {
             let (tx, rx) = mpsc::sync_channel(16);
+            let (stop, end) = mpsc::channel();
+            self.stop = Some(stop);
             self.rx = Some(rx);
             self.retry = Some(Instant::now() + Duration::from_secs(30));
-            thread::spawn(move || {
-                let _ = collect(pid, tx);
-            });
+            self.worker = Some(thread::spawn(move || {
+                let _ = collect(pid, latency_enabled, tx, end);
+            }));
         }
-        self.fresh.clear();
         while let Some(rx) = &self.rx {
             match rx.try_recv() {
-                Ok(events) => {
-                    for (kind, ms) in events {
-                        if kind == RESET {
-                            self.recent.clear();
-                            self.fresh.clear();
-                            continue;
-                        }
-                        self.last = Some(Instant::now());
-                        self.fresh.push(ms);
-                        self.recent.push_back((kind, ms));
-                        if self.recent.len() > 512 {
-                            self.recent.pop_front();
-                        }
-                    }
-                }
+                Ok(events) => self.ingest(events),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.rx = None;
+                    self.stop_external();
                     self.recent.clear();
+                    self.display_latency.values.clear();
+                    self.input_latency.values.clear();
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
             }
         }
-        if self
-            .last
-            .is_some_and(|t| t.elapsed() > Duration::from_millis(1800))
-        {
-            self.recent.clear();
-        }
-        rates(&self.recent)
+        self.current_rates()
     }
 }
 
@@ -190,11 +304,76 @@ fn burst_estimate_is_distinct_from_tagged_measurements() {
     assert_eq!(rates(&v), Some((100., 50.)));
 }
 
-fn collect(pid: u32, tx: mpsc::SyncSender<Vec<(u32, f64)>>) -> Option<()> {
+pub(super) struct Decoder {
+    start: u64,
+    selector: crate::chains::Selector,
+}
+impl Decoder {
+    pub(super) fn new(start: u64) -> Self {
+        Self {
+            start,
+            selector: Default::default(),
+        }
+    }
+    pub(super) fn decode(&mut self, s: &Session, buf: &[u64], count: usize) -> Vec<DisplayEvent> {
+        let Some((kind, time)) = s.display_offsets else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        for i in 0..count {
+            // Session validated the returned stride, sizes and offsets.
+            let (chain, stamp, ty, ms, latency) = unsafe {
+                let p = buf.as_ptr().cast::<u8>().add(i * s.stride);
+                (
+                    p.add(s.chain).cast::<u64>().read_unaligned(),
+                    p.add(s.stamp).cast::<u64>().read_unaligned(),
+                    p.add(kind).cast::<u32>().read_unaligned(),
+                    p.add(time).cast::<f64>().read_unaligned(),
+                    Latency {
+                        display_ms: s.latency_offsets[0]
+                            .map(|offset| p.add(offset).cast::<f64>().read_unaligned()),
+                        input_ms: s.latency_offsets[1]
+                            .map(|offset| p.add(offset).cast::<f64>().read_unaligned()),
+                    },
+                )
+            };
+            if stamp < self.start {
+                continue;
+            }
+            let Some(previous) = self.selector.observe(chain, stamp, s.frequency) else {
+                continue;
+            };
+            if previous == 0 || (stamp - previous) as f64 > s.frequency * 1.8 {
+                events.push(DisplayEvent::reset());
+            }
+            if ms.is_finite() && ms > 0. && ms < 1800. {
+                // Generated/repeated frames don't have independent input timing.
+                let latency = if ty <= APP {
+                    latency
+                } else {
+                    Latency::default()
+                };
+                events.push(DisplayEvent {
+                    kind: ty,
+                    ms,
+                    latency,
+                });
+            }
+        }
+        events
+    }
+}
+
+fn collect(
+    pid: u32,
+    latency: bool,
+    tx: mpsc::SyncSender<Vec<DisplayEvent>>,
+    end: mpsc::Receiver<()>,
+) -> Option<()> {
     let start = crate::frames::qpc_now();
-    let s = Session::open(pid, true)?;
-    let (kind, time) = s.display_offsets?;
-    let mut selector = crate::chains::Selector::default();
+    let s = Session::open(pid, true, latency)?;
+    s.display_offsets?;
+    let mut decoder = Decoder::new(start);
     const LIMIT: usize = 256;
     let mut buf = vec![0u64; (s.stride * LIMIT).div_ceil(8)];
     let mut heartbeat = Instant::now();
@@ -205,38 +384,22 @@ fn collect(pid: u32, tx: mpsc::SyncSender<Vec<(u32, f64)>>) -> Option<()> {
         if rc != 0 || n as usize > LIMIT {
             return None;
         }
-        let mut events = Vec::new();
-        for i in 0..n as usize {
-            let (chain, stamp, ty, ms) = unsafe {
-                let p = buf.as_ptr().cast::<u8>().add(i * s.stride);
-                (
-                    p.add(s.chain).cast::<u64>().read_unaligned(),
-                    p.add(s.stamp).cast::<u64>().read_unaligned(),
-                    p.add(kind).cast::<u32>().read_unaligned(),
-                    p.add(time).cast::<f64>().read_unaligned(),
-                )
-            };
-            if stamp < start {
-                continue;
-            }
-            let Some(previous) = selector.observe(chain, stamp, s.frequency) else {
-                continue;
-            };
-            if previous == 0 || (stamp - previous) as f64 > s.frequency * 1.8 {
-                events.push((RESET, 0.));
-            }
-            // Dropped presents have no positive display duration.
-            if ms.is_finite() && ms > 0. && ms < 1800. {
-                events.push((ty, ms));
-            }
-        }
+        let events = decoder.decode(&s, &buf, n as usize);
         // A heartbeat also stops an idle worker when the foreground PID changes.
         if !events.is_empty() || heartbeat.elapsed() >= Duration::from_millis(250) {
             tx.send(events).ok()?;
             heartbeat = Instant::now();
         }
-        if (n as usize) < LIMIT {
-            thread::sleep(Duration::from_millis(25));
+        let delay = if n as usize == LIMIT {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(25)
+        };
+        if !matches!(
+            end.recv_timeout(delay),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            return Some(());
         }
     }
 }
@@ -264,4 +427,35 @@ fn simulation_estimates_require_independent_agreement() {
     assert_eq!(t.corroborate(50., 20.), None);
     t.recent.push_back((3, 10.));
     assert_eq!(t.corroborate(50., 10.), None);
+}
+
+#[test]
+fn latency_samples_expire_and_reject_missing_values() {
+    let now = Instant::now();
+    let mut samples = LatencySamples::default();
+    for value in [0., f64::NAN, -1., 10000., 12., 18., 24.] {
+        samples.observe(Some(value), now);
+    }
+    assert_eq!(samples.median(now), Some(18.));
+    assert_eq!(samples.median(now + Duration::from_secs(3)), None);
+}
+
+#[test]
+fn shared_stream_keeps_single_sdk_owner_and_resets_for_other_pid() {
+    let mut tracker = Tracker::default();
+    let events = (0..50)
+        .map(|i| DisplayEvent {
+            kind: if i % 2 == 0 { APP } else { XEFG },
+            ms: 10.,
+            latency: Latency {
+                display_ms: Some(22.),
+                input_ms: None,
+            },
+        })
+        .collect();
+    assert_eq!(tracker.poll_shared(42, true, events), Some((100., 50.)));
+    assert!(tracker.worker.is_none());
+    assert_eq!(tracker.latency().display_ms, Some(22.));
+    assert_eq!(tracker.poll_shared(43, true, Vec::new()), None);
+    assert_eq!(tracker.latency(), Latency::default());
 }

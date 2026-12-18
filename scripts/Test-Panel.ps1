@@ -59,7 +59,7 @@ foreach($line in 138,194) {
     [void][PanelCheck]::PostMessageW($h,513,1,$timingX+65536*$timingY)
 }
 # Open the second page, change only this profile and apply via Alt+F7.
-foreach($pt in @(@(400,28),@(72,120),@(72,296),@(360,120),@(390,518),@(482,562),@(110,562))){
+foreach($pt in @(@(400,28),@(72,120),@(72,296),@(360,120),@(310,518),@(482,562),@(110,562),@(316,28),@(270,190),@(550,320),@(510,400),@(270,535))){
     $ax=[int]($pt[0]*($r.right-$r.left)/976)
     $ay=[int]($pt[1]*($r.bottom-$r.top)/646)
     [void][PanelCheck]::PostMessageW($h,513,1,$ax+65536*$ay)
@@ -77,6 +77,9 @@ $layouts=(Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json).layouts
 if($layouts[2].readout_ms -ne 500 -or $layouts[2].graph_seconds -ne 6 -or $layouts[0].readout_ms -ne 300 -or $layouts[0].graph_seconds -ne 3){throw 'Timing leaked across profiles'}
 if($layouts[2].extra.driver -ne 1 -or !$layouts[2].extra.ram_speed -or $layouts[0].extra.driver -ne 0){throw "GPU and RAM settings were not isolated"}
 if(!$layouts[2].extra.clock -or $layouts[2].extra.stutter_ms -ne 25 -or $layouts[2].extra.gpu_rows -ne 1 -or $layouts[0].extra.clock -or $layouts[1].extra.gpu_rows){throw 'Advanced settings leaked across profiles'}
+if(!$layouts[2].extra.sensor_fields.gpu_hotspot -or $layouts[2].extra.overlay_width -ne 340 -or $layouts[2].extra.section_colors[1] -ne 1 -or !$layouts[2].extra.input_latency -or $layouts[0].extra.sensor_fields.gpu_hotspot -or $layouts[0].extra.overlay_width -ne 0 -or $layouts[0].extra.input_latency){throw 'Sensor and appearance settings leaked across profiles'}
+"Individual sensors, latency and profile appearance applied"
+
 if($layouts[2].extra.cpu_sensors -ne $false -or $null -ne $layouts[0].extra.cpu_sensors){throw 'CPU sensor preference leaked across profiles'}
 'Advanced controls and Alt+F7 verified'
 'Display timing applied only to the selected profile'
@@ -182,14 +185,20 @@ foreach($binding in 1,2){
         [void][PanelCheck]::PostMessageW($h,786,3,0)
         Start-Sleep -Milliseconds 300
     }
-    foreach($pt in @(@(212,26),@(504,74),@(470,215),@(480,608))){
+    $clicks = if($binding -eq 1) {
+        @(@(212,26),@(504,74),@(470,215),@(320,545),@(560,72),@(60,72),@(480,608))
+    } else {
+        @(@(212,26),@(504,74),@(470,215),@(480,608))
+    }
+    foreach($pt in $clicks){
         $ax=[int]($pt[0]*($r.right-$r.left)/976)
         $ay=[int]($pt[1]*($r.bottom-$r.top)/646)
         [void][PanelCheck]::PostMessageW($h,513,1,$ax+65536*$ay)
     }
     Start-Sleep -Milliseconds 400
     $saved=Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json
-    if ($saved.system_font -ne ($binding -eq 1)) { throw "Font preference mismatch $binding" }
+    if (!$saved.system_font -or (($binding -eq 1) -and ![string]::IsNullOrEmpty($saved.font_family)) -or (($binding -eq 2) -and $saved.font_family -ne 'Consolas')) { throw "Font preference mismatch $binding" }
+    if ($binding -eq 1 -and $saved.alerts.repeat_min -ne 30) { throw "Alert settings mismatch $($saved.alerts.repeat_min)" }
     if($saved.hide_key -ne $binding -or $saved.everywhere){throw "Visibility preference mismatch $binding"}
     $slot=if($binding -eq 1){7}else{2}
     foreach($expected in $false,$true){

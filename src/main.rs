@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod alerts;
 mod amd;
 mod analysis;
 mod benchmark;
@@ -189,6 +190,7 @@ fn run() -> Result<(), String> {
     let mut advanced = false;
     let mut diagnostic: Option<std::process::Child> = None;
     let mut data = Snapshot::default();
+    let mut alert_monitor = alerts::Monitor::default();
     let allowed = !args.iter().any(|v| v == "--no-sensors");
     let mut package_status = if allowed { "" } else { "disabled" };
     let (tx, rx) = mpsc::sync_channel(1);
@@ -679,7 +681,10 @@ fn run() -> Result<(), String> {
                         if analyzer.active {
                             action = ui::benchmarks_click(&mut analyzer, x, y);
                         } else {
-                            if draft.general && (320..464).contains(&x) && (12..44).contains(&y) {
+                            if (draft.general || draft.sensor_page)
+                                && (366..464).contains(&x)
+                                && (12..44).contains(&y)
+                            {
                                 advanced = false;
                             }
                             let editing_key = draft.listening.is_some();
@@ -701,6 +706,7 @@ fn run() -> Result<(), String> {
             match action {
                 Action::Exit => break,
                 Action::Page => advanced = !advanced,
+                Action::SensorPage => advanced = false,
                 Action::Benchmarks => {
                     analyzer.active = true;
                     analyzer.refresh(path.parent().unwrap());
@@ -795,6 +801,9 @@ fn run() -> Result<(), String> {
                                 && !cfg.elevate
                                 && candidate.elevate
                                 && recording.is_none();
+                            if cfg.alerts != candidate.alerts {
+                                alert_monitor.reset();
+                            }
                             cfg = candidate;
                             settings = false;
                             visible = true;
@@ -845,6 +854,13 @@ fn run() -> Result<(), String> {
                         }
                         data = s;
                         samples += 1;
+                        if !smoke {
+                            for alert in alert_monitor.observe(&cfg.alerts, &data, Instant::now()) {
+                                if let Some(t) = tray.as_mut() {
+                                    t.notify_alert(&alert.title, &alert.body, alert.critical);
+                                }
+                            }
+                        }
                         if smoke {
                             use std::fmt::Write;
                             let _ = writeln!(
@@ -949,13 +965,19 @@ fn run() -> Result<(), String> {
             let request = (smoke || recording.is_some() || visible && !settings && !display_off)
                 .then(|| {
                     (
-                        allowed && (smoke || profile.sensors),
+                        allowed
+                            && (smoke
+                                || recording.is_some()
+                                || (profile.sensors
+                                    && profile.extra.sensor_fields.gpu_requested())),
                         profile.extra.gpu.clone(),
                         profile.extra.driver,
                         allowed
                             && (smoke
+                                || recording.is_some()
                                 || (profile.enabled[6]
-                                    && profile.extra.cpu_sensors.unwrap_or(mode != 1))),
+                                    && profile.extra.cpu_sensors.unwrap_or(mode != 1)
+                                    && profile.extra.sensor_fields.cpu_requested())),
                         smoke || profile.enabled[5],
                         smoke || profile.enabled[13],
                         if smoke
@@ -989,6 +1011,8 @@ fn run() -> Result<(), String> {
                     && !settings
                     && (profile.lows
                         || profile.extra.stutter_ms > 0
+                        || profile.extra.display_latency
+                        || profile.extra.input_latency
                         || profile.enabled[..3].iter().any(|v| *v));
             let second = start
                 .elapsed()
@@ -1006,16 +1030,38 @@ fn run() -> Result<(), String> {
             };
             capture.pause_primary = verify_switch && phase % 3 == 1;
             capture.test_sdk = verify_switch && phase / 3 + 1 >= sdk_from_cycle;
-            let (source, frames) = capture.poll(if active { target } else { 0 });
+            let fg_mode = profile.extra.frame_generation;
+            let wants_latency = profile.extra.display_latency || profile.extra.input_latency;
+            let collect_display = active
+                && !verify_switch
+                && crate::console::development_override().is_none()
+                && (fg_mode == 0 || wants_latency);
+            let (source, frames) = if verify_switch {
+                capture.poll(if active { target } else { 0 })
+            } else {
+                capture.poll_with_tracker(if active { target } else { 0 }, &mut generation)
+            };
             if let Some(events) = &capture.reference {
                 comparisons[phase / 3].observe(events);
             }
-            let fg_mode = profile.extra.frame_generation;
-            let rates = generation.poll(if active && !verify_switch && fg_mode == 0 {
-                target
+            let shared = capture.sdk_display_events();
+            let observed_rates = if collect_display {
+                if let Some(events) = shared {
+                    generation.poll_shared(target, wants_latency, events)
+                } else {
+                    generation.poll(target, wants_latency)
+                }
             } else {
-                0
-            });
+                generation.poll(0, false)
+            };
+            let rates = if fg_mode == 0 { observed_rates } else { None };
+            let mut latency = generation.latency();
+            if !profile.extra.display_latency {
+                latency.display_ms = None;
+            }
+            if !profile.extra.input_latency {
+                latency.input_ms = None;
+            }
             let switched = view.tagged != rates.is_some();
             if switched {
                 view = ui::FrameView::new();
@@ -1051,6 +1097,11 @@ fn run() -> Result<(), String> {
             } else {
                 None
             };
+            let rounded = |value: Option<f64>| value.map(|v| (v * 10.).round() / 10.);
+            view.latency = service::generation::Latency {
+                display_ms: rounded(latency.display_ms),
+                input_ms: rounded(latency.input_ms),
+            };
             view.estimated_display = estimate.map(|pair| pair.0);
             if let Some((_, base)) = estimate {
                 view.app_fps = Some(base);
@@ -1067,6 +1118,7 @@ fn run() -> Result<(), String> {
                 let telemetry = benchmark::TelemetryRow {
                     rates: rates.or(estimate),
                     fg_label: view.fg_label,
+                    latency,
                     cpu_load: data.cpu,
                     gpu_load: data.gpu_busy,
                     cpu_c: data.package.celsius,
@@ -1116,6 +1168,14 @@ fn run() -> Result<(), String> {
                 summary.push_str(&stats.slow_label());
             }
             if smoke {
+                if wants_latency && (latency.display_ms.is_some() || latency.input_ms.is_some()) {
+                    use std::fmt::Write;
+                    let _ = writeln!(
+                        log,
+                        "latency display={:?} input={:?}",
+                        latency.display_ms, latency.input_ms
+                    );
+                }
                 if let Some((display, app)) = rates
                     && !generation.fresh.is_empty()
                 {
@@ -1230,6 +1290,7 @@ fn run() -> Result<(), String> {
                     view.fg_label,
                     view.bars,
                     view.waiting_ms,
+                    view.latency,
                 ),
                 (
                     settings.then(|| draft.clone()),

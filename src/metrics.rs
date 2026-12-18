@@ -273,7 +273,7 @@ impl Snapshot {
             self.telemetry = "NVML";
             return;
         }
-        if driver == 0
+        if matches!(driver, 0 | 4)
             && self.amd
             && let Some(dev) = drivers.amd.get_or_insert_with(crate::amd::Adl::open)
             && let Some(sample) = dev.sample(adapter)

@@ -135,6 +135,11 @@ fn report() -> Result<Report, ()> {
                 "ETW access denied. Run diagnostics as administrator.",
                 "ETW отказано в доступе. Запустите диагностику от администратора."
             ),
+            "no_frames" if f["etw_lost_events"].as_u64().is_some_and(|n| n > 0) =>
+                crate::locale::tr(
+                    "Windows ETW reported lost events. Frame providers returned no usable frames.",
+                    "Windows ETW потерял события. Источники не вернули пригодные интервалы кадров."
+                ),
             "no_frames" => crate::locale::tr(
                 "no data from frame providers",
                 "нет данных от источников FPS"
@@ -208,6 +213,12 @@ fn report() -> Result<Report, ()> {
             .map(|n| crate::local_format!("{:.3} GiB", "{:.3} ГиБ", n as f64 / 1073741824.))
             .unwrap_or_else(|| crate::locale::tr("no data", "нет данных").into())
     };
+    if let Some(lost) = f["etw_lost_events"].as_u64() {
+        summary.push_str(&crate::local_format!(
+            "ETW events lost — {lost}\r\n",
+            "Потеряно событий ETW — {lost}\r\n"
+        ));
+    }
     let mode = if admin {
         crate::locale::tr("administrator", "администратор")
     } else {
@@ -449,7 +460,16 @@ fn report() -> Result<Report, ()> {
     };
     let denied = f["etw_error"] == 5;
     let retry_admin = !admin && (denied || hw["pawnio"] == "access_denied");
-    let details = if denied && data["fps_status"] == "no_frames" {
+    let details = if data["fps_status"] == "no_frames"
+        && f["etw_lost_events"].as_u64().is_some_and(|n| n > 0)
+    {
+        let fps = number("probe_fps");
+        let lost = f["etw_lost_events"].as_u64().unwrap_or(0);
+        crate::local_format!(
+            "Reference {fps} FPS · No frames captured\nETW lost {lost} events. Check Windows tracing and the PresentMon service.\nThe ZIP includes the original counters.",
+            "Контроль {fps} FPS · Кадры не получены\nETW потерял {lost} событий. Проверьте трассировку Windows и службу PresentMon.\nИсходные счётчики сохранены в ZIP."
+        )
+    } else if denied && data["fps_status"] == "no_frames" {
         let fps = number("probe_fps");
         let hint = if admin {
             tr(

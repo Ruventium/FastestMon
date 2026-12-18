@@ -12,6 +12,7 @@ pub enum ChartMode {
     #[default]
     Thermal,
     Power,
+    Latency,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +31,8 @@ pub struct Bin {
     pub power_w: Option<f64>,
     pub bat_w: Option<f64>,
     pub bat_pct: Option<f64>,
+    pub display_latency_ms: Option<f64>,
+    pub input_latency_ms: Option<f64>,
     pub stutter: bool,
     pub source_change: bool,
     pub throttling: bool,
@@ -242,6 +245,8 @@ struct FrameRow {
     power_w: Option<f64>,
     bat_w: Option<f64>,
     bat_pct: Option<u8>,
+    display_latency_ms: Option<f64>,
+    input_latency_ms: Option<f64>,
     bat_wh: Option<f64>,
     bat_rem_s: Option<u32>,
     throttling: bool,
@@ -303,6 +308,8 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
     let bat_w_col = find(&["bat_w"]);
     let bat_wh_col = find(&["bat_wh"]);
     let bat_rem_s_col = find(&["bat_rem_s"]);
+    let display_latency_col = find(&["display_latency_ms"]);
+    let input_latency_col = find(&["input_latency_ms"]);
 
     let mut rows = Vec::new();
     let mut times = Vec::new();
@@ -388,6 +395,10 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
             bat_pct,
             bat_wh,
             bat_rem_s,
+            display_latency_ms: col_opt_f64(&rec, display_latency_col)
+                .filter(|v| *v > 0. && *v <= 5000.),
+            input_latency_ms: col_opt_f64(&rec, input_latency_col)
+                .filter(|v| *v > 0. && *v <= 5000.),
             throttling,
         });
     }
@@ -494,6 +505,8 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
             power_w: avg_opt(slice.iter().filter_map(|r| r.power_w)),
             bat_w: avg_opt(slice.iter().filter_map(|r| r.bat_w)),
             bat_pct: avg_opt(slice.iter().filter_map(|r| r.bat_pct.map(f64::from))),
+            display_latency_ms: avg_opt(slice.iter().filter_map(|r| r.display_latency_ms)),
+            input_latency_ms: avg_opt(slice.iter().filter_map(|r| r.input_latency_ms)),
             stutter: max_bin_ms >= stutter_limit,
             source_change: slice.iter().any(|r| r.source_change),
             throttling: slice.iter().any(|r| r.throttling),
@@ -670,7 +683,8 @@ impl AnalyzerState {
     pub fn toggle_chart_mode(&mut self) {
         self.chart_mode = match self.chart_mode {
             ChartMode::Thermal => ChartMode::Power,
-            ChartMode::Power => ChartMode::Thermal,
+            ChartMode::Power => ChartMode::Latency,
+            ChartMode::Latency => ChartMode::Thermal,
         };
         self.revision = self.revision.wrapping_add(1);
     }
@@ -792,6 +806,8 @@ mod tests {
             vram_mb: Some(3000),
             power_w: Some(45.0),
             bat_w: None,
+            display_latency_ms: None,
+            input_latency_ms: None,
             bat_pct: None,
             stutter: false,
             source_change: false,
@@ -813,6 +829,22 @@ mod tests {
         assert!(diagnose_bin(&b).0.contains("source handoff"));
         b.throttling = true;
         assert!(diagnose_bin(&b).0.contains("throttling"));
+    }
+
+    #[test]
+    fn optional_latency_columns_keep_missing_data_missing() {
+        let dir = std::env::temp_dir().join(format!("FastestMon-latency-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("sample.csv");
+        fs::write(&p,"pid,source,frame,frame_ms,display_latency_ms,input_latency_ms\n1,DXGI ETW,1,10,12.5,\n1,DXGI ETW,2,10,NaN,-1\n1,DXGI ETW,3,10,20,30\n").unwrap();
+        let data = load_session(&p).unwrap();
+        assert_eq!(data.bins[0].display_latency_ms, Some(12.5));
+        assert_eq!(data.bins[0].input_latency_ms, None);
+        assert_eq!(data.bins[1].display_latency_ms, None);
+        assert_eq!(data.bins[1].input_latency_ms, None);
+        assert_eq!(data.bins[2].input_latency_ms, Some(30.));
+        fs::remove_file(p).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]
