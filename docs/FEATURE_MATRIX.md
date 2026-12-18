@@ -19,7 +19,7 @@
 | Бесшовное переключение swapchain без просадки FPS | Реализована | `src/chains.rs`, `src/frames.rs`, модульный тест на двух одновременных окнах |
 | Линейный график времени кадра и индикатор паузы | Реализована | `src/frame_view.rs`, `src/ui.rs`, `src/shape.rs`, `Test-Panel.ps1` |
 | Статистика AVG, 1% Low, 0,1% Low и порог статтеров | Реализована | `src/benchmark.rs`, сохранение истории при смене источника, модульные тесты |
-| Запись интервалов и телеметрии в CSV + сводка | Реализована | `src/benchmark.rs`, 13 столбцов с обратной совместимостью, `Test-Panel.ps1` |
+| Запись интервалов и телеметрии в CSV + сводка | Реализована | `src/benchmark.rs`, 28 столбцов с обратной совместимостью, `Test-Panel.ps1` |
 | Анализ и сравнение CSV-сессий в UI («Замеры») и CLI | Реализована | `src/analysis.rs`, `src/ui.rs` — графики `frame_ms` и GPU/CPU, A vs B, разбор причин, CLI `--compare` |
 | CPU Package temp & Power через PawnIO (Intel / AMD) | Реализована | `src/pawn.rs`, подтверждено на Intel и AMD (`Ryzen 7 PRO 3700` Zen 2, `Ryzen 5 7500F` Zen 4) |
 | Признак теплового троттлинга CPU (`THROT`) | Реализована (Intel MSR) | Бит 0 MSR `0x1b1` в `src/pawn.rs`, тест невалидных/неподдерживаемых CPU |

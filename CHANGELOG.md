@@ -1,3 +1,8 @@
+# Unreleased
+
+- Show game name, chronological run number and local recording start time in Benchmarks. Update the inspector when hovering over either chart.
+- Launch sign-in shortcuts and installer tasks in the tray, including on recoverable hotkey conflicts.
+
 # FastestMon 1.1.1 · 2026-12-18
 
 - Show displayed and application FPS for XeFG and AFMF when tagged SDK data is available. Mark inferred or manually scaled readings with ≈FG. Export both readings and the mode in CSV and support a visible game probe with `--smoke <path> --pid <pid> --show-graph`.

@@ -93,7 +93,7 @@ fn graphics_api(pid: u32) -> &'static str {
         api_from_mask(mask)
     }
 }
-fn path(pid: u32) -> String {
+fn process_path(pid: u32) -> String {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
@@ -106,9 +106,27 @@ fn path(pid: u32) -> String {
         if ok == 0 {
             String::new()
         } else {
-            String::from_utf16_lossy(&buffer[..n as usize]).to_lowercase()
+            String::from_utf16_lossy(&buffer[..n as usize])
         }
     }
+}
+fn path(pid: u32) -> String {
+    process_path(pid).to_lowercase()
+}
+pub fn game_name(pid: u32) -> String {
+    let executable = process_path(pid);
+    let p = std::path::Path::new(&executable);
+    let mut parts = p.components();
+    while let Some(part) = parts.next() {
+        if part.as_os_str().eq_ignore_ascii_case("common")
+            && let Some(game) = parts.next()
+        {
+            return game.as_os_str().to_string_lossy().into_owned();
+        }
+    }
+    p.file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 pub fn name(p: &str) -> &str {
     p.rsplit('\\').next().unwrap_or_default()

@@ -140,22 +140,48 @@ pub fn diagnose_bin(b: &Bin) -> (&'static str, &'static str) {
 }
 
 pub fn session_label(path: &Path) -> (String, String) {
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let parts: Vec<&str> = stem.split('-').collect();
-    if parts.len() == 3
-        && parts[0] == "frames"
-        && !parts[1].is_empty()
-        && parts[1].bytes().all(|b| b.is_ascii_digit())
-        && !parts[2].is_empty()
-        && parts[2].bytes().all(|b| b.is_ascii_digit())
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let parts: Vec<_> = stem.splitn(4, '-').collect();
+    if let ["frames", stamp, pid, rest @ ..] = parts.as_slice()
+        && pid.parse::<u32>().is_ok()
+        && let Ok(ns) = stamp.parse::<u64>()
     {
-        let tail = &parts[1][parts[1].len().saturating_sub(6)..];
-        (format!("PID {}", parts[2]), format!("#{tail}"))
+        let game = rest
+            .first()
+            .filter(|n| !n.is_empty())
+            .map(|n| n.to_string())
+            .or_else(|| {
+                fs::read_to_string(path.with_extension("game.txt"))
+                    .ok()
+                    .map(|name| name.trim().to_owned())
+            })
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| crate::locale::tr("Unknown game", "Неизвестная игра").to_owned());
+        let ticks = ns / 100 + 116444736000000000;
+        use windows_sys::Win32::{
+            Foundation::{FILETIME, SYSTEMTIME},
+            System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
+        };
+        let ft = FILETIME {
+            dwLowDateTime: ticks as u32,
+            dwHighDateTime: (ticks >> 32) as u32,
+        };
+        let mut utc = SYSTEMTIME::default();
+        let mut local = SYSTEMTIME::default();
+        let time = if unsafe {
+            FileTimeToSystemTime(&ft, &mut utc) != 0
+                && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0
+        } {
+            format!(
+                "{:02}.{:02}.{} {:02}:{:02}",
+                local.wDay, local.wMonth, local.wYear, local.wHour, local.wMinute
+            )
+        } else {
+            "—".to_owned()
+        };
+        (game, time)
     } else {
-        (stem, "CSV".to_owned())
+        (stem.into_owned(), "CSV".to_owned())
     }
 }
 
@@ -184,11 +210,19 @@ pub fn list_sessions(folder: &Path) -> Vec<PathBuf> {
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            Some((modified, name, p))
+            let started = name
+                .split('-')
+                .nth(1)
+                .and_then(|v| v.parse::<u64>().ok())
+                .and_then(|ns| {
+                    SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_nanos(ns))
+                })
+                .unwrap_or(modified);
+            Some((started, name, p))
         })
         .collect();
     entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    entries.truncate(16);
+
     entries.into_iter().map(|(_, _, p)| p).collect()
 }
 
@@ -553,6 +587,7 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
 pub struct AnalyzerState {
     pub active: bool,
     pub files: Vec<PathBuf>,
+    pub labels: Vec<(String, String, usize)>,
     pub selected: usize,
     pub compare: Option<usize>,
     pub session: Option<SessionData>,
@@ -567,6 +602,19 @@ impl AnalyzerState {
         let prev_a = self.files.get(self.selected).cloned();
         let prev_b = self.compare.and_then(|i| self.files.get(i).cloned());
         self.files = list_sessions(folder);
+        let mut counts = std::collections::HashMap::new();
+        self.labels = self
+            .files
+            .iter()
+            .rev()
+            .map(|p| {
+                let (game, time) = session_label(p);
+                let count = counts.entry(game.to_lowercase()).or_insert(0);
+                *count += 1;
+                (game, time, *count)
+            })
+            .collect();
+        self.labels.reverse();
         self.selected = prev_a
             .and_then(|p| self.files.iter().position(|x| x == &p))
             .unwrap_or(0);
@@ -602,8 +650,11 @@ impl AnalyzerState {
         if let Some(s) = &self.session
             && !s.bins.is_empty()
         {
-            self.cursor = idx.min(s.bins.len() - 1);
-            self.revision = self.revision.wrapping_add(1);
+            let next = idx.min(s.bins.len() - 1);
+            if self.cursor != next {
+                self.cursor = next;
+                self.revision = self.revision.wrapping_add(1);
+            }
         }
     }
 
