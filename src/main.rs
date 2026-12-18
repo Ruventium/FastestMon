@@ -136,7 +136,8 @@ fn run() -> Result<(), String> {
     let fixed = number("--pid");
     let path = config::file().map_err(|e| e.to_string())?;
     let admin = unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 };
-    let handoff = admin && args.len() == 2 && args[1] == "--consented";
+    let startup_launch = args.iter().any(|v| v == "--startup");
+    let handoff = admin && args.iter().any(|v| v == "--consented");
     let owner = if smoke {
         None
     } else {
@@ -160,8 +161,8 @@ fn run() -> Result<(), String> {
     let mut active_language = cfg.language;
     let mut limiter = limiter::Limiter::new(path.parent().unwrap());
     if !smoke {
-        if cfg.elevate && args.len() == 1 && !admin {
-            match startup::request_admin() {
+        if cfg.elevate && (args.len() == 1 || startup_launch) && !admin {
+            match startup::request_admin(startup_launch) {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(e) if error.is_empty() => error = startup::consent_message(Err(e)),
@@ -372,7 +373,8 @@ fn run() -> Result<(), String> {
         } else {
             hotkeys::Shortcuts::start(window, &cfg)
         };
-        let mut settings = !error.is_empty() || args.iter().any(|v| v == "--settings");
+        let mut settings =
+            (!startup_launch && !error.is_empty()) || args.iter().any(|v| v == "--settings");
         if conflict {
             if error.is_empty() {
                 error = locale::tr(
@@ -381,7 +383,7 @@ fn run() -> Result<(), String> {
                 )
                 .to_owned();
             }
-            settings = true;
+            settings = !startup_launch;
         }
         let mut last_mode = None;
         let mut previous = None;
@@ -546,7 +548,7 @@ fn run() -> Result<(), String> {
                                 }
                             }
                             tray::ADMIN if !admin && !settings && recording.is_none() => {
-                                match startup::request_admin() {
+                                match startup::request_admin(false) {
                                     Ok(true) => break 'main,
                                     result => {
                                         draft = cfg.edit_for(&focus.recent);
@@ -654,6 +656,11 @@ fn run() -> Result<(), String> {
                         } else {
                             analyzer.set_cursor(analyzer.cursor.saturating_add(1));
                         }
+                    }
+                    WM_MOUSEMOVE if settings && analyzer.active => {
+                        let x = msg.lParam as i16 as i32 * ui::MENU.0 / size.0;
+                        let y = (msg.lParam >> 16) as i16 as i32 * ui::MENU.1 / size.1;
+                        ui::benchmarks_hover(&mut analyzer, x, y);
                     }
                     WM_LBUTTONDOWN if settings => {
                         let x = msg.lParam as i16 as i32 * ui::MENU.0 / size.0;
@@ -793,7 +800,7 @@ fn run() -> Result<(), String> {
                             visible = true;
                             error.clear();
                             if prompt {
-                                match startup::request_admin() {
+                                match startup::request_admin(false) {
                                     Ok(true) => break 'main,
                                     result => {
                                         draft = cfg.edit_for(&focus.recent);
@@ -904,7 +911,12 @@ fn run() -> Result<(), String> {
                 let result = if let Some(r) = recording.take() {
                     r.finish()
                 } else {
-                    benchmark::Recording::start(path.parent().unwrap(), target).map(|r| {
+                    benchmark::Recording::start_named(
+                        path.parent().unwrap(),
+                        target,
+                        &visibility::game_name(target),
+                    )
+                    .map(|r| {
                         stats.update(&[], true);
                         visible = true;
                         recording = Some(r)

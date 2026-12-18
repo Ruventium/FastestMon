@@ -86,7 +86,7 @@ Source: "{#SourceRoot}THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignorev
 [Icons]
 Name: "{autoprograms}\FastestMon"; Filename: "{app}\FastestMon.exe"
 Name: "{autodesktop}\FastestMon"; Filename: "{app}\FastestMon.exe"; Tasks: desktopicon
-Name: "{userstartup}\FastestMon"; Filename: "{app}\FastestMon.exe"; Tasks: startup
+Name: "{userstartup}\FastestMon"; Filename: "{app}\FastestMon.exe"; Parameters: "--startup"; Tasks: startup
 
 [Run]
 Filename: "{app}\FastestMon.exe"; Description: "{cm:LaunchProgram,FastestMon}"; Flags: postinstall nowait skipifsilent
@@ -133,7 +133,7 @@ begin
   Lines[17] := '  </Settings>';
   Lines[18] := '  <Actions Context="Author"><Exec>';
   Lines[19] := '    <Command>"' + ExePath + '"</Command>';
-  Lines[20] := '  </Exec></Actions></Task>';
+  Lines[20] := '    <Arguments>--startup</Arguments></Exec></Actions></Task>';
   if SaveStringsToUTF8File(XmlPath, Lines, False) then
   begin
     Exec(ExpandConstant('{sys}\schtasks.exe'),

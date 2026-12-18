@@ -21,7 +21,7 @@
 | Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v1.1.1/FastestMon-Diagnostics.exe) |
 | Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.1.1/SHA256SUMS.txt) |
 
-> Политика подписи кода через [SignPath Foundation](https://signpath.org/) описана в [SECURITY.md](SECURITY.md) (сверяйте загрузки с `SHA256SUMS.txt`). Рекомендуется оконный или безрамочный режим. Эксклюзивный полный экран может скрывать оверлей.
+> Текущие сборки без цифровой подписи. Статус описан в [SECURITY.md](SECURITY.md) (сверяйте загрузки с `SHA256SUMS.txt`). Рекомендуется оконный или безрамочный режим. Эксклюзивный полный экран может скрывать оверлей.
 
 ## Быстрый старт
 

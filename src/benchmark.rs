@@ -178,7 +178,11 @@ pub struct Recording {
     path: PathBuf,
 }
 impl Recording {
+    #[cfg(test)]
     pub fn start(folder: &Path, pid: u32) -> io::Result<Self> {
+        Self::start_named(folder, pid, "")
+    }
+    pub fn start_named(folder: &Path, pid: u32, game: &str) -> io::Result<Self> {
         if pid == 0 {
             return Err(io::Error::other(crate::locale::tr(
                 "Select a game window to record",
@@ -195,7 +199,17 @@ impl Recording {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = dir.join(format!("frames-{stamp}-{pid}.csv"));
+        let game: String = game
+            .chars()
+            .filter(|c| !c.is_control() && !r#"<>:"/\|?*"#.contains(*c))
+            .take(100)
+            .collect();
+        let suffix = if game.is_empty() {
+            String::new()
+        } else {
+            format!("-{}", game.trim_end_matches([' ', '.']))
+        };
+        let path = dir.join(format!("frames-{stamp}-{pid}{suffix}.csv"));
         let file = File::create_new(&path)?;
         let mut writer = csv::Writer::from_writer(file);
         writer.write_record([

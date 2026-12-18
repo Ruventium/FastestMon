@@ -61,6 +61,10 @@ fn link(path: &Path, exe: &Path, request: Option<bool>) -> io::Result<bool> {
                     Ok(false)
                 };
             }
+            if request == Some(true) {
+                shell.SetArguments(&HSTRING::from("--startup"))?;
+                file.Save(&name, true)?;
+            }
             if request == Some(false) {
                 drop(file);
                 drop(shell);
@@ -69,6 +73,7 @@ fn link(path: &Path, exe: &Path, request: Option<bool>) -> io::Result<bool> {
             }
         } else {
             shell.SetPath(&HSTRING::from(exe.as_os_str()))?;
+            shell.SetArguments(&HSTRING::from("--startup"))?;
             file.Save(&name, true)?;
         }
     }
@@ -78,7 +83,7 @@ fn link(path: &Path, exe: &Path, request: Option<bool>) -> io::Result<bool> {
 // Keep the current instance alive during consent so cancellation never
 // drops a tray icon or a shortcut. The replacement waits for the old owner
 // to finish. Only a fixed argument is accepted across the privilege boundary.
-pub fn request_admin() -> io::Result<bool> {
+pub fn request_admin(startup: bool) -> io::Result<bool> {
     use crate::metrics::wide;
     use std::os::windows::ffi::OsStrExt;
     if unsafe { IsUserAnAdmin() != 0 } {
@@ -95,7 +100,12 @@ pub fn request_admin() -> io::Result<bool> {
             std::ptr::null_mut(),
             wide("runas").as_ptr(),
             exe.as_ptr(),
-            wide("--consented").as_ptr(),
+            wide(if startup {
+                "--consented --startup"
+            } else {
+                "--consented"
+            })
+            .as_ptr(),
             std::ptr::null(),
             1,
         )

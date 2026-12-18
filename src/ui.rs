@@ -510,7 +510,7 @@ impl Canvas {
                     ),
                 ] {
                     self.text(x, y, 144, title, col, 1);
-                    self.rect(x + 140, y + 11, 149, 1, colors.tile);
+                    self.rect(x + 170, y + 11, 119, 1, colors.tile);
                 }
                 for (id, (x, y)) in CONTROLS.iter().copied().enumerate() {
                     let (name, active) = match id {
@@ -835,6 +835,7 @@ impl Canvas {
     fn preview(&self, c: &Config) {
         let colors = self.palette.get();
         self.rect(640, 0, 336, 646, colors.panel);
+        self.rect(640, 0, 1, 646, colors.tile);
         self.text(
             660,
             10,
@@ -1092,12 +1093,12 @@ impl Canvas {
         self.pill(160, 12, 286, 30, 10, colors.panel);
         self.text(162, 16, 34, "‹", nav_col, 7);
         let picker_label = if let Some(p) = state.files.get(state.selected) {
-            let (title, sub) = crate::analysis::session_label(p);
-            format!(
-                "{title} {sub} · {}/{}",
-                state.selected + 1,
-                state.files.len()
-            )
+            let title = state
+                .labels
+                .get(state.selected)
+                .map(|v| format!("{} · #{}", v.0, v.2))
+                .unwrap_or_else(|| crate::analysis::session_label(p).0);
+            format!("{title} · {}/{}", state.selected + 1, state.files.len())
         } else {
             crate::locale::tr("No CSV sessions", "Нет CSV-сессий").to_owned()
         };
@@ -1153,7 +1154,7 @@ impl Canvas {
                 state.files.len()
             )
         } else {
-            crate::local_format!("{} CSV", "{} замер", state.files.len())
+            crate::local_format!("{} runs", "{} записей", state.files.len())
         };
         self.pill(868, 12, 88, 30, 10, colors.panel);
         self.text(874, 16, 76, &right_chip, colors.muted, 6);
@@ -1197,15 +1198,18 @@ impl Canvas {
         let session_title = state
             .files
             .get(state.selected)
-            .map(|p| crate::analysis::session_label(p).0)
+            .map(|p| {
+                state
+                    .labels
+                    .get(state.selected)
+                    .map(|v| format!("{} · #{}", v.0, v.2))
+                    .unwrap_or_else(|| crate::analysis::session_label(p).0)
+            })
             .unwrap_or_else(|| s.name.clone());
-        let headline = crate::local_format!(
-            "{session_title} — {:.1} FPS · {:.1}s",
-            "{session_title} — {:.1} FPS за {:.1} с",
-            s.avg_fps,
-            s.duration_s
-        );
-        self.text(20, 48, 720, &headline, colors.ink, 2);
+        self.text(20, 48, 710, &session_title, colors.ink, 2);
+        if let Some((_, time, _)) = state.labels.get(state.selected) {
+            self.text(744, 52, 212, time, colors.muted, 3);
+        }
 
         let floor_fps = s.avg_fps * 0.9;
         let insight = crate::local_format!(
@@ -1217,7 +1221,7 @@ impl Canvas {
             s.source_changes,
             s.throttle_frames
         );
-        self.text(20, 79, 700, &insight, colors.muted, 0);
+        self.text(24, 79, 686, &insight, colors.muted, 0);
         if let Some(o) = &state.other {
             self.text(
                 726,
@@ -1240,7 +1244,7 @@ impl Canvas {
             34,
             115,
             300,
-            crate::locale::tr("FRAME RATE TIMELINE (FPS)", "ГРАФИК КАДРОВОЙ ЧАСТОТЫ (FPS)"),
+            crate::locale::tr("FRAME RATE", "ЧАСТОТА КАДРОВ"),
             colors.muted,
             1,
         );
@@ -1365,85 +1369,16 @@ impl Canvas {
             }
         });
 
-        // Floating Callout Badges over Chart 1
-        let mut drawn_callouts: Vec<(i32, i32)> = Vec::new();
-        let draw_callout = |drawn: &mut Vec<(i32, i32)>,
-                            bin_idx: usize,
-                            y_prefer_low: bool,
-                            col: u32,
-                            label: &str| {
-            let dot_x = plot_x(bin_idx, n, 68, 566);
-            let val_fps = a_fps.get(bin_idx).and_then(|v| *v).unwrap_or(s.avg_fps);
-            let dot_y = plot_y(val_fps, fps_max, 140, 240);
-            let bw = 208;
-            let bh = 24;
-            let bx = (dot_x - bw / 2).clamp(76, 634 - bw - 8);
-            let mut by = if y_prefer_low {
-                (dot_y - 34).max(148)
-            } else {
-                (dot_y + 12).min(380 - bh - 6)
-            };
-            if drawn
-                .iter()
-                .any(|&(ox, oy)| (ox - bx).abs() < bw + 10 && (oy - by).abs() < bh + 8)
-            {
-                by = if by > 250 { 150 } else { 346 };
-                if drawn
-                    .iter()
-                    .any(|&(ox, oy)| (ox - bx).abs() < bw + 10 && (oy - by).abs() < bh + 8)
-                {
-                    return;
-                }
-            }
-            drawn.push((bx, by));
-            self.round_box((bx, by, bw, bh), 7, colors.panel, colors.bg);
-            self.rect(bx, by + 4, 3, bh - 8, col);
-            self.text(bx + 8, by + 1, bw - 14, label, colors.ink, 0);
-            self.rect(dot_x - 3, dot_y - 3, 7, 7, col);
-        };
-        if let Some(ev) = s.events.first() {
-            let col = if ev.kind == crate::analysis::EventKind::SourceSwitch {
+        // Mark spikes without covering the curve. The inspector shows the details.
+        for event in s.events.iter().take(8) {
+            let dot_x = plot_x(event.bin_index, n, 68, 566);
+            let dot_y = plot_y(a_fps[event.bin_index].unwrap_or(0.), fps_max, 140, 240);
+            let color = if event.kind == crate::analysis::EventKind::SourceSwitch {
                 colors.warning
             } else {
                 colors.danger
             };
-            let (tag_en, tag_ru) = ev.short_label();
-            let tag = crate::locale::tr(tag_en, tag_ru);
-            let msg = crate::local_format!(
-                "{:.1}s · {:.0}ms · {tag}",
-                "{:.1}с · {:.0}мс · {tag}",
-                ev.t_s,
-                ev.frame_ms
-            );
-            draw_callout(&mut drawn_callouts, ev.bin_index, true, col, &msg);
-        }
-        if let Some(ev2) = s.events.get(1) {
-            let col = if ev2.kind == crate::analysis::EventKind::SourceSwitch {
-                colors.warning
-            } else {
-                colors.danger
-            };
-            let (tag_en, tag_ru) = ev2.short_label();
-            let msg = crate::local_format!(
-                "{:.1}s · {}",
-                "{:.1}с · {}",
-                ev2.t_s,
-                crate::locale::tr(tag_en, tag_ru)
-            );
-            draw_callout(&mut drawn_callouts, ev2.bin_index, false, col, &msg);
-        } else if s.throttle_frames == 0 && s.count > 0 {
-            let best_idx = s
-                .bins
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.avg_ms.total_cmp(&b.1.avg_ms).reverse())
-                .map_or(0, |(i, _)| i);
-            let msg = crate::local_format!(
-                "No throttle · {:.0}% steady",
-                "Без троттлинга · {:.0}% темп",
-                s.stability_pct
-            );
-            draw_callout(&mut drawn_callouts, best_idx, false, colors.gpu, &msg);
+            self.rect(dot_x - 2, dot_y - 2, 5, 5, color);
         }
 
         // Chart 2: Temperature/Load OR Power/Battery
@@ -1971,8 +1906,8 @@ impl Canvas {
             595,
             252,
             crate::locale::tr(
-                "Click charts or ← / → to scrub",
-                "Клик по графикам или ← / →",
+                "Hover over charts or use ← / →",
+                "Наведи курсор или нажми ← / →",
             ),
             colors.muted,
             6,
@@ -3167,6 +3102,28 @@ pub fn is_header_drag(analyzer_active: bool, x: i32, y: i32) -> bool {
                 || (816..960).contains(&x)))
     }
 }
+pub fn benchmarks_hover(state: &mut crate::analysis::AnalyzerState, x: i32, y: i32) -> bool {
+    if (68..634).contains(&x) && ((140..380).contains(&y) || (438..592).contains(&y)) {
+        if let Some(n) = state
+            .session
+            .as_ref()
+            .map(|s| s.bins.len())
+            .filter(|&n| n > 0)
+        {
+            let idx = if n == 1 {
+                0
+            } else {
+                (((x - 68) as f64 / 565.0) * (n - 1) as f64)
+                    .round()
+                    .clamp(0.0, (n - 1) as f64) as usize
+            };
+            state.set_cursor(idx);
+        }
+        return true;
+    }
+    false
+}
+
 pub fn benchmarks_click(state: &mut crate::analysis::AnalyzerState, x: i32, y: i32) -> Action {
     if (12..42).contains(&y) {
         return match x {
@@ -3196,22 +3153,7 @@ pub fn benchmarks_click(state: &mut crate::analysis::AnalyzerState, x: i32, y: i
         state.toggle_chart_mode();
         return Action::None;
     }
-    if (68..634).contains(&x) && ((140..380).contains(&y) || (438..592).contains(&y)) {
-        if let Some(n) = state
-            .session
-            .as_ref()
-            .map(|s| s.bins.len())
-            .filter(|&n| n > 0)
-        {
-            let idx = if n == 1 {
-                0
-            } else {
-                (((x - 68) as f64 / 565.0) * (n - 1) as f64)
-                    .round()
-                    .clamp(0.0, (n - 1) as f64) as usize
-            };
-            state.set_cursor(idx);
-        }
+    if benchmarks_hover(state, x, y) {
         return Action::None;
     }
     if (680..932).contains(&x) && (528..590).contains(&y) && (y - 528) % 32 < 28 {
@@ -4234,8 +4176,11 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
         benchmarks_click(&mut state, 780, 26),
         Action::OpenBenchmarks
     ));
-    benchmarks_click(&mut state, 320, 210);
+    assert!(benchmarks_hover(&mut state, 320, 210));
     assert!(state.cursor > 0 && state.cursor != 10);
+    let rev = state.revision;
+    assert!(benchmarks_hover(&mut state, 320, 460));
+    assert_eq!(state.revision, rev);
     benchmarks_click(&mut state, 740, 540);
     assert_eq!(state.cursor, 10);
 

@@ -5,8 +5,8 @@
 | Версия | Статус | Примечание |
 |---|---|---|
 | `1.x` (`main`) | Актуальная ветка | Активная поддержка, тесты и CI |
-| `1.1.0` | Стабильный релиз | Актуальная опубликованная сборка (`Latest`) |
-| `1.0.0` | Предыдущий релиз | Рекомендуется обновление до `1.1.0` |
+| `1.1.1` | Стабильный релиз | Актуальная опубликованная сборка (`Latest`) |
+| `1.0.0` | Предыдущий релиз | Рекомендуется обновление до `1.1.1` |
 | `< 1.0.0` | Не поддерживается | Предварительные тестовые сборки |
 
 ## Принципы безопасности приложения
@@ -21,7 +21,7 @@
 ## Code Signing Policy
 
 - Free and open-source software (MIT license) built transparently from public commits via GitHub Actions (`Windows CI`).
-- **SignPath Foundation:** Official Windows Authenticode code signing builds, when enabled on release pipelines, follow the [SignPath Foundation](https://signpath.org/) open-source model: artifacts are built reproducibly on hosted GitHub Actions runners from reviewed commits in `Ruventium/FastestMon` and signed without exposing private keys in the repository.
+- **Code signing:** The SignPath Foundation application was declined because the project has insufficient public adoption and visibility. Current builds are unsigned. We plan to reapply after the project has established a broader user community. Verify downloads with the release SHA-256 manifest.
 - **Verification:** Unsigned builds (including `v1.0.0`) and signed builds always publish `SHA256SUMS.txt` alongside GitHub Release assets; verify installers and executables against `SHA256SUMS.txt` before execution.
 - Binary artifacts never contain telemetry reporting, tracking SDKs, or game-process DLL injection.
 
