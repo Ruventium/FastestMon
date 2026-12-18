@@ -1,5 +1,14 @@
 # Журнал измерений
 
+## 1.2.0 candidate · 2026-12-18 · Windows 11 build 26300 / Arc B580
+
+- 180 Rust tests passed (one explicitly hardware-dependent test skipped). Clippy passed with warnings denied.
+- UI fixture: profile-specific sensor and latency switches, width and color changes, Alt+F7 application, profile recovery, native tray menu and 1001 recorded intervals passed.
+- The SDK query now shares raw Present, frame type and optional latency data when it is the active fallback. Synthetic tests exercise query offsets, ownership transitions, stale latency and older CSV files.
+- Native frame validation is blocked on this test system. Both the published 1.1.1 diagnostic and the candidate produced zero captured intervals on the same DX11 reference test, including when the installed monitor was closed. The reference workload still reported approximately 112–117 FPS. ETW reported thousands of lost events; the SDK started without a usable stream. A Windows event logged a full real-time buffer for DCA_PMON. Restarting the PresentMon Shared Service did not resolve the failure. Experimental scope filtering was reverted because it did not improve the result. CPU/GPU and display diagnostics passed.
+- Hardware latency and source handoff remain pending. Do not count this test as a passed frame measurement.
+
+
 ## 1.1.1 · 2026-12-18 · Arc B580
 
 - Final Windows x64 binary, DX11 probe without elevation. 115.83 FPS against 115.86 reference, maximum gap 126 ms. Earlier SDK delivery stalls remain a known risk.

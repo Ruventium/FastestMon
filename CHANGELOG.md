@@ -1,4 +1,8 @@
-# Unreleased
+# 1.2.0 · Unreleased
+
+- New per-profile Sensors page with GPU and CPU metric switches, width and section colors. Separate Radeon edge and hotspot readings; expose AMD ADL as an explicit source.
+- Optional display and input latency from the local PresentMon SDK. CSV records both and Benchmarks can graph them.
+- Share one SDK query when fallback is active. Include ETW event-loss counters in diagnostics.
 
 - Show game name, chronological run number and local recording start time in Benchmarks. Update the inspector when hovering over either chart.
 - Launch sign-in shortcuts and installer tasks in the tray, including on recoverable hotkey conflicts.

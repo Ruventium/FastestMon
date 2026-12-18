@@ -726,6 +726,22 @@ impl Capture {
     pub fn sdk_connected(&self) -> bool {
         self.service_ready
     }
+    /// Query the native counter once when constructing a diagnostic report.
+    /// Missing or failed queries remain unknown.
+    #[allow(dead_code)]
+    pub fn etw_lost_events(&self) -> Option<u32> {
+        let e = self.etw.as_ref()?;
+        let mut props = Properties::new(&[0]);
+        (unsafe {
+            ControlTraceW(
+                e.session,
+                std::ptr::null(),
+                &mut props.properties,
+                EVENT_TRACE_CONTROL_QUERY,
+            )
+        } == 0)
+            .then_some(props.properties.EventsLost)
+    }
     pub fn etw_error(&self) -> Option<u32> {
         self.etw_error
     }
@@ -907,6 +923,33 @@ impl Capture {
     }
 
     pub fn poll(&mut self, pid: u32) -> (String, Vec<f64>) {
+        self.poll_inner(pid, None)
+    }
+
+    #[allow(dead_code)] // Used by the overlay, not the standalone diagnostic.
+    pub fn poll_with_tracker(
+        &mut self,
+        pid: u32,
+        tracker: &mut crate::service::generation::Tracker,
+    ) -> (String, Vec<f64>) {
+        self.poll_inner(pid, Some(tracker))
+    }
+
+    #[allow(dead_code)]
+    pub fn sdk_display_events(&self) -> Option<Vec<crate::service::generation::DisplayEvent>> {
+        let sdk = self.service.as_ref()?;
+        let mut events = Vec::new();
+        while let Ok(batch) = sdk.display_events.try_recv() {
+            events.extend(batch);
+        }
+        Some(events)
+    }
+
+    fn poll_inner(
+        &mut self,
+        pid: u32,
+        tracker: Option<&mut crate::service::generation::Tracker>,
+    ) -> (String, Vec<f64>) {
         let now = Instant::now();
         self.fresh.clear();
         if let Some(reference) = &mut self.reference {
@@ -1078,7 +1121,15 @@ impl Capture {
         }
         if self.feed.is_none() && now >= self.next_retry && (self.etw.is_none() || age >= WARMUP) {
             if self.prefer_sdk(crate::console::development_override().is_some()) {
-                let (service, rx) = crate::service::Service::start(pid);
+                // The auxiliary SDK client must release the PID before the
+                // primary SDK collector begins. Both timelines then share one query.
+                let extended = tracker.is_some();
+                if let Some(tracker) = tracker {
+                    tracker.stop_external();
+                }
+                // Read all optional time metrics when an overlay is attached.
+                // Cycling profiles can enable latency without restarting FPS.
+                let (service, rx) = crate::service::Service::start(pid, extended, extended);
                 self.service_since = now;
                 self.service = Some(service);
                 self.feed = Some(rx);

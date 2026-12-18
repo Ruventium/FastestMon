@@ -133,11 +133,7 @@ impl Nvml {
                 }
             }
         }
-        let fan_percent = if fans.is_empty() {
-            read(self.fan_percent, 100)
-        } else {
-            None
-        };
+        let fan_percent = read(self.fan_percent, 100);
         let mut reasons = 0u64;
         let throttle = self
             .throttle_reasons

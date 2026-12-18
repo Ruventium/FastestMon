@@ -65,10 +65,73 @@ pub struct Layout {
     #[serde(default)]
     pub extra: Extra,
 }
+/// The sensor selection is local to one overlay profile. Missing fields in
+/// older settings preserve the default display of that metric.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct SensorFields {
+    pub gpu_temp: bool,
+    pub gpu_hotspot: bool,
+    pub gpu_clock: bool,
+    pub gpu_power: bool,
+    pub memory_temp: bool,
+    pub memory_clock: bool,
+    pub fan_rpm: bool,
+    pub fan_percent: bool,
+    pub voltage: bool,
+    pub gpu_throttle: bool,
+    pub cpu_temp: bool,
+    pub cpu_power: bool,
+    pub cpu_throttle: bool,
+}
+impl Default for SensorFields {
+    fn default() -> Self {
+        Self {
+            gpu_temp: true,
+            gpu_hotspot: false,
+            gpu_clock: true,
+            gpu_power: true,
+            memory_temp: true,
+            memory_clock: true,
+            fan_rpm: true,
+            fan_percent: true,
+            voltage: false,
+            gpu_throttle: true,
+            cpu_temp: true,
+            cpu_power: true,
+            cpu_throttle: true,
+        }
+    }
+}
+impl SensorFields {
+    pub fn gpu_requested(&self) -> bool {
+        self.gpu_temp
+            || self.gpu_hotspot
+            || self.gpu_clock
+            || self.gpu_power
+            || self.memory_temp
+            || self.memory_clock
+            || self.fan_rpm
+            || self.fan_percent
+            || self.voltage
+            || self.gpu_throttle
+    }
+    pub fn cpu_requested(&self) -> bool {
+        self.cpu_temp || self.cpu_power || self.cpu_throttle
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct Extra {
     pub gpu: String,
+    pub sensor_fields: SensorFields,
+    pub display_latency: bool,
+    pub input_latency: bool,
+    // 0 preserves automatic sizing. Other widths set a minimum logical width.
+    pub overlay_width: u16,
+    // FPS / GPU / CPU / RAM. 0 inherits the theme, 1..=5 choose a preset.
+    pub section_colors: [u8; 4],
     pub ram_speed: bool,
     pub cpu_sensors: Option<bool>,
     pub driver: u8,
@@ -101,7 +164,9 @@ pub const TEMP_WARNS: [u8; 6] = [0, 75, 80, 85, 90, 95];
 pub const FPS_LIMITS: [u16; 10] = [0, 30, 45, 60, 75, 90, 120, 144, 165, 240];
 impl Extra {
     fn valid(&self) -> bool {
-        self.driver <= 3
+        self.driver <= 4
+            && [0, 340, 400, 480].contains(&self.overlay_width)
+            && self.section_colors.iter().all(|&v| v <= 5)
             && self.monitor <= 8
             && self.gpu.len() <= 512
             && self.ram_rows <= 10
@@ -135,6 +200,8 @@ pub struct Config {
     pub startup: bool,
     #[serde(skip)]
     pub general: bool,
+    #[serde(skip)]
+    pub sensor_page: bool,
     pub current: usize,
     pub layouts: [Layout; 3],
 }
@@ -182,6 +249,7 @@ impl Default for Config {
             elevate: false,
             startup: false,
             general: false,
+            sensor_page: false,
             layouts: [game, strip, full],
         }
     }
@@ -323,6 +391,7 @@ impl Config {
         }
         result.listening = None;
         result.general = false;
+        result.sensor_page = false;
         result
     }
     pub fn cycle(&mut self) {

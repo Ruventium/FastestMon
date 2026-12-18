@@ -193,6 +193,7 @@ fn hardware(sampler: Option<&mut Sampler>, drivers: &mut Drivers, target: &mut T
  "source":s.telemetry,"backends":{"igcl":igcl,"nvml":nvml},"power_percent":d.power_percent,"node0_mv":d.voltage_mv,"gpu_c":d.core_c,"vram_c":d.memory_c,"gpu_mhz":d.core_mhz,"vram_mhz":d.memory_mhz,"gpu_w":d.gpu_watts,"fans_rpm":d.fans,"fan_percent":d.fan_percent,
  "ram_configured_mt_s":s.ram_rates,"ram_bytes":s.total,"ram_used_bytes":s.used,"commit_limit_bytes":(s.commit_total>0).then_some(s.commit_total),"commit_used_bytes":(s.commit_total>0).then_some(s.commit_used),"cpu_load":s.cpu,"cpu_c":s.package.celsius,"cpu_w":s.package.watts,"cpu_throttling":s.package.throttling,"pawnio":s.package.status,"pawnio_error":s.package.error,"amd_tctl":s.package.amd,"cpu_mhz":s.clocks,"effective_mhz":s.effective,
  "core_mhz":s.core_mhz,"battery":s.battery,"thread_count_sampled":s.loads.len(),"ram_top_named":crate::metrics::top(&s.ram_rows,0,10).iter().filter(|r|!r.name.is_empty()).count(),"commit_rows":s.ram_rows.iter().filter(|r|r.extra.is_some()).count(),"shared_rows":s.gpu_rows.iter().filter(|r|r.extra.is_some()).count(),"ram_rows":s.ram_rows.len(),"vram_rows":s.gpu_rows.len()});
+    report["gpu_hotspot_c"] = json!(d.hotspot_c);
     report["gpu_shared_bytes"] = json!(s.gpu_shared);
     report["gpu_total_used_bytes"] = json!(s.gpu_memory_total());
     report["probe_gpu_memory"] = json!(s.game_memory);
@@ -406,6 +407,7 @@ pub fn evaluate(report: &Value) -> Value {
         .or_else(|| hw["gpu_load"].as_f64());
     let gpu_sensors = if !in_range(&hw["gpu_c"], 0.0, 125.0)
         || !in_range(&hw["vram_c"], 0.0, 125.0)
+        || !in_range(&hw["gpu_hotspot_c"], 0.0, 130.0)
         || !in_range(&hw["gpu_w"], 0.0, 1000.0)
         || !in_range(&hw["gpu_mhz"], 1.0, 5000.0)
         || !load.is_none_or(|x| (0.0..=100.0).contains(&x))
@@ -811,6 +813,7 @@ pub fn run() -> Value {
  "normal_gap_ms":test.normal_gap,"transition_gap_ms":test.transition_gap,
  "presentmon":{"bundled":crate::console::BUNDLED,"console_found":console,"loader_found":loader,"console_started":launched,"console_launches":capture.console_launches,"console_last_exit":capture.console_exit,"sdk_connected":connected},
  "first_batch_ms":first,"span_s":span,"max_batch_gap_ms":gap,"latest_event_age_p50_ms":pct(50),"latest_event_age_p95_ms":pct(95),"etw_error":capture.etw_error(),"capture":capture.diagnostics()});
+    report["frames"]["etw_lost_events"] = json!(capture.etw_lost_events());
     let result = verdict(reference, fps, span, test.normal_gap);
     report["fps_status"] = json!(if result == "ok" && span < 9. {
         "partial_capture"

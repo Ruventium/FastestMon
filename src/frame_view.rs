@@ -8,6 +8,7 @@ pub const WAIT_WARN_MS: u128 = 1000;
 #[derive(Clone, PartialEq)]
 pub struct FrameView {
     pub bars: [f64; COLUMNS],
+    pub latency: crate::service::generation::Latency,
     pub fg_label: &'static str,
     pub tagged: bool,
     pub estimated_display: Option<f64>,
@@ -26,6 +27,7 @@ impl FrameView {
     pub fn new() -> Self {
         Self {
             bars: [0.; COLUMNS],
+            latency: Default::default(),
             fg_label: "",
             tagged: false,
             estimated_display: None,

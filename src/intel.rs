@@ -10,6 +10,7 @@ use windows_sys::Win32::{
 #[derive(Debug, Default, Clone)]
 pub struct Sensors {
     pub core_c: Option<f64>,
+    pub hotspot_c: Option<f64>,
     pub memory_c: Option<f64>,
     pub core_mhz: Option<f64>,
     pub memory_mhz: Option<f64>,
@@ -232,6 +233,7 @@ impl Intel {
             return Sensors::default();
         }
         Sensors {
+            hotspot_c: None,
             core_c: t.core_temp.number(5).filter(|v| *v < 180.),
             memory_c: t.memory_temp.number(5).filter(|v| *v < 180.),
             core_mhz: t.core_clock.number(0),

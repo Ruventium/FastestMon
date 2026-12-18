@@ -155,8 +155,9 @@ pub fn adl_throttle_label(bits: u32) -> &'static str {
 
 pub fn decode_pmlog(out: &AdlPmLogDataOutput) -> Option<Sensors> {
     let core_c = sensor_in_range(out, ADL_PMLOG_TEMPERATURE_EDGE, 1, 130)
-        .or_else(|| sensor_in_range(out, ADL_PMLOG_TEMPERATURE_GFX, 1, 130))
-        .or_else(|| sensor_in_range(out, ADL_PMLOG_TEMPERATURE_HOTSPOT, 1, 130));
+        .or_else(|| sensor_in_range(out, ADL_PMLOG_TEMPERATURE_GFX, 1, 130));
+    // Junction and edge temperature are distinct sensors.
+    let hotspot_c = sensor_in_range(out, ADL_PMLOG_TEMPERATURE_HOTSPOT, 1, 130);
     let memory_c = sensor_in_range(out, ADL_PMLOG_TEMPERATURE_MEM, 1, 130);
     let core_mhz = sensor_in_range(out, ADL_PMLOG_CLK_GFXCLK, 50, 6000);
     let memory_mhz = sensor_in_range(out, ADL_PMLOG_CLK_MEMCLK, 50, 8000);
@@ -178,6 +179,7 @@ pub fn decode_pmlog(out: &AdlPmLogDataOutput) -> Option<Sensors> {
 
     let d = Sensors {
         core_c,
+        hotspot_c,
         memory_c,
         core_mhz,
         memory_mhz,
@@ -189,6 +191,7 @@ pub fn decode_pmlog(out: &AdlPmLogDataOutput) -> Option<Sensors> {
         throttle,
     };
     (d.core_c.is_some()
+        || d.hotspot_c.is_some()
         || d.memory_c.is_some()
         || d.core_mhz.is_some()
         || d.memory_mhz.is_some()
@@ -297,6 +300,16 @@ impl Adl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hotspot_does_not_masquerade_as_edge_temperature() {
+        let mut data = AdlPmLogDataOutput::default();
+        data.sensors[ADL_PMLOG_TEMPERATURE_HOTSPOT].supported = 1;
+        data.sensors[ADL_PMLOG_TEMPERATURE_HOTSPOT].value = 80;
+        let decoded = decode_pmlog(&data).unwrap();
+        assert_eq!(decoded.core_c, None);
+        assert_eq!(decoded.hotspot_c, Some(80.));
+    }
 
     #[test]
     fn adl_abi_sizes_and_decoding_reject_sentinel_and_unsupported_values() {

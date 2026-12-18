@@ -22,7 +22,7 @@ fn block_order_name(id: u8) -> &'static str {
 
 enum Graph {
     Time(u32),
-    Utilization,
+    Utilization(u32),
 }
 
 pub struct Canvas {
@@ -228,39 +228,56 @@ impl Canvas {
             colors.ink,
             2,
         );
-        self.pill(
-            164,
-            12,
-            144,
-            32,
-            12,
-            if c.general { accent } else { colors.tile },
-        );
-        self.text(
-            170,
-            17,
-            132,
-            if c.general {
-                crate::locale::tr("‹ Profiles", "‹ Профили")
-            } else {
-                crate::locale::tr("General", "Общие")
-            },
-            if c.general { colors.bg } else { accent },
-            7,
-        );
-        for (x, label) in [
+        for (x, width, label, selected) in [
             (
-                320,
-                if advanced && !c.general {
+                164,
+                106,
+                if c.general {
+                    crate::locale::tr("‹ Profiles", "‹ Профили")
+                } else {
+                    crate::locale::tr("General", "Общие")
+                },
+                c.general,
+            ),
+            (
+                280,
+                76,
+                crate::locale::tr("Sensors", "Датчики"),
+                c.sensor_page,
+            ),
+            (
+                366,
+                98,
+                if advanced && !c.general && !c.sensor_page {
                     crate::locale::tr("‹ Basic", "‹ Основные")
                 } else {
-                    crate::locale::tr("Details ›", "Подробнее ›")
+                    crate::locale::tr("Details", "Подробнее")
                 },
+                advanced && !c.general && !c.sensor_page,
             ),
-            (476, crate::locale::tr("Diagnostics", "Диагностика")),
+            (
+                476,
+                144,
+                crate::locale::tr("Diagnostics", "Диагностика"),
+                false,
+            ),
         ] {
-            self.pill(x, 12, 144, 32, 12, colors.tile);
-            self.text(x + 6, 17, 132, label, accent, 7);
+            self.pill(
+                x,
+                12,
+                width,
+                32,
+                10,
+                if selected { accent } else { colors.tile },
+            );
+            self.text(
+                x + 4,
+                17,
+                width - 8,
+                label,
+                if selected { colors.bg } else { accent },
+                7,
+            );
         }
         if c.general {
             for (x, w, label, selected) in [
@@ -467,7 +484,9 @@ impl Canvas {
                 );
             }
             let p = &c.layouts[c.current];
-            if advanced {
+            if c.sensor_page {
+                self.sensor_settings(c, package_status, error);
+            } else if advanced {
                 for (i, (label, value)) in options(p, c.current == 2).into_iter().enumerate() {
                     let x = 20 + (i / 8) as i32 * 310;
                     let y = 110 + (i % 8) as i32 * 44;
@@ -598,7 +617,7 @@ impl Canvas {
                     }
                 }
             }
-            if advanced {
+            if advanced && !c.sensor_page {
                 let gpu = if p.extra.gpu.is_empty() {
                     crate::locale::tr("Auto", "Авто")
                 } else {
@@ -645,33 +664,34 @@ impl Canvas {
                 for (i, title) in [
                     crate::locale::tr("Auto", "Авто"),
                     "WDDM",
-                    "Intel IGCL",
+                    "IGCL",
                     "NVML",
+                    "ADL",
                 ]
                 .iter()
                 .enumerate()
                 {
-                    let x = 184 + 110 * i as i32;
+                    let x = 184 + 88 * i as i32;
                     let selected = p.extra.driver as usize == i;
                     self.pill(
                         x,
                         505,
-                        106,
+                        84,
                         32,
-                        12,
+                        10,
                         if selected { accent } else { colors.tile },
                     );
                     self.text(
-                        x + 12,
+                        x + 4,
                         510,
-                        94,
+                        76,
                         title,
                         if selected { colors.bg } else { colors.ink },
                         0,
                     );
                 }
             }
-            if !advanced {
+            if !advanced && !c.sensor_page {
                 for (i, title) in crate::hotkeys::titles().into_iter().enumerate() {
                     let x = 20 + 310 * (i % 2) as i32;
                     let y = 474 + 24 * (i / 2) as i32;
@@ -708,7 +728,7 @@ impl Canvas {
                     );
                 }
             }
-            if advanced {
+            if advanced && !c.sensor_page {
                 self.pill(426, 548, 194, 32, 12, colors.tile);
                 self.text(
                     438,
@@ -727,7 +747,9 @@ impl Canvas {
                     0,
                 );
             }
-            if advanced && error.is_empty() {
+            if c.sensor_page {
+                // The sensor page has its own status field.
+            } else if advanced && error.is_empty() {
                 let active = p.extra.cpu_sensors.unwrap_or(c.current != 1);
                 let status = if !p.enabled[6] {
                     crate::locale::tr("CPU section off", "блок CPU выключен")
@@ -832,6 +854,185 @@ impl Canvas {
         MENU
     }
 
+    /// A dedicated page keeps hardware switches independent of layout controls.
+    fn sensor_settings(&self, c: &Config, package_status: &str, error: &str) {
+        let colors = self.palette.get();
+        let p = &c.layouts[c.current];
+        let f = &p.extra.sensor_fields;
+        for (x, w, title, on, color) in [
+            (
+                20,
+                290,
+                crate::locale::tr("GPU telemetry", "Датчики GPU"),
+                p.sensors,
+                colors.gpu,
+            ),
+            (
+                330,
+                290,
+                crate::locale::tr("CPU package", "Датчики CPU"),
+                p.enabled[6] && p.extra.cpu_sensors.unwrap_or(c.current != 1),
+                colors.accent,
+            ),
+        ] {
+            self.round_box((x, 106, w, 40), 10, colors.panel, colors.bg);
+            self.text(x + 12, 115, w - 68, title, color, 1);
+            self.switch(x + w - 48, 116, on, colors.accent);
+        }
+        for (index, (label, on)) in sensor_options(f).into_iter().enumerate() {
+            let (x, y) = sensor_position(index);
+            let enabled = if index < 10 {
+                p.sensors
+            } else {
+                p.enabled[6] && p.extra.cpu_sensors.unwrap_or(c.current != 1)
+            };
+            self.text(
+                x + 8,
+                y + 1,
+                222,
+                label,
+                if on && enabled {
+                    colors.ink
+                } else {
+                    colors.muted
+                },
+                0,
+            );
+            self.switch(x + 244, y, on, colors.accent);
+            self.rect(x + 8, y + 25, 270, 1, colors.tile);
+        }
+        let status = if !p.enabled[6]
+            || !p.extra.cpu_sensors.unwrap_or(c.current != 1)
+            || !f.cpu_requested()
+        {
+            crate::locale::tr("CPU package disabled", "Датчики CPU отключены")
+        } else {
+            match package_status {
+                "ok" => "PawnIO · OK",
+                "missing" => crate::locale::tr("PawnIO not installed", "PawnIO не установлен"),
+                "access_denied" => {
+                    crate::locale::tr("Administrator access needed", "Нужны права администратора")
+                }
+                "unsupported" => crate::locale::tr("CPU not supported", "CPU не поддерживается"),
+                _ => crate::locale::tr("Checked while monitoring", "Проверка при мониторинге"),
+            }
+        };
+        self.text(338, 250, 272, status, colors.muted, 0);
+        self.text(
+            338,
+            280,
+            272,
+            crate::locale::tr("OVERLAY STYLE", "ОФОРМЛЕНИЕ ОВЕРЛЕЯ"),
+            colors.accent,
+            1,
+        );
+        let width = if p.extra.overlay_width == 0 {
+            crate::locale::tr("Auto", "Авто").to_owned()
+        } else {
+            format!("{} px", p.extra.overlay_width)
+        };
+        self.text(
+            338,
+            314,
+            148,
+            crate::locale::tr("Minimum width", "Мин. ширина"),
+            colors.ink,
+            0,
+        );
+        self.pill(496, 310, 112, 30, 8, colors.tile);
+        self.text(500, 314, 104, &width, colors.accent, 7);
+        for (index, title) in ["FPS", "GPU", "CPU", crate::locale::tr("RAM", "ОЗУ")]
+            .iter()
+            .enumerate()
+        {
+            let y = 350 + index as i32 * 42;
+            let shade = p.extra.section_colors[index];
+            let base = match index {
+                1 => colors.gpu,
+                3 => colors.memory,
+                _ => colors.accent,
+            };
+            let swatch = section_color(c, shade, base);
+            self.text(338, y + 5, 92, title, colors.ink, 1);
+            self.pill(430, y, 178, 32, 8, colors.tile);
+            self.pill(440, y + 7, 18, 18, 5, swatch);
+            self.text(
+                468,
+                y + 5,
+                128,
+                if shade == 0 {
+                    crate::locale::tr("Theme", "Тема")
+                } else {
+                    accent_name(shade - 1)
+                },
+                colors.ink,
+                0,
+            );
+        }
+        self.text(
+            28,
+            474,
+            264,
+            crate::locale::tr("LATENCY · SDK", "ЗАДЕРЖКА · SDK"),
+            colors.accent,
+            1,
+        );
+        for (index, (label, on)) in [
+            (
+                crate::locale::tr("Frame to display", "Кадр → экран"),
+                p.extra.display_latency,
+            ),
+            (
+                crate::locale::tr("Input to display", "Ввод → экран"),
+                p.extra.input_latency,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 500 + index as i32 * 27;
+            self.text(
+                28,
+                y,
+                218,
+                label,
+                if on { colors.ink } else { colors.muted },
+                0,
+            );
+            self.switch(264, y, on, colors.accent);
+        }
+        self.text(
+            338,
+            520,
+            270,
+            crate::locale::tr(
+                "Colors apply to this profile.",
+                "Цвета действуют в этом профиле.",
+            ),
+            colors.muted,
+            0,
+        );
+        self.text(
+            20,
+            554,
+            600,
+            if error.is_empty() {
+                crate::locale::tr(
+                    "Changes are previewed. Apply to save.",
+                    "Изменения видны справа. Нажмите «Применить».",
+                )
+            } else {
+                error
+            },
+            if error.is_empty() {
+                colors.muted
+            } else {
+                colors.warning
+            },
+            0,
+        );
+    }
+
     fn preview(&self, c: &Config) {
         let colors = self.palette.get();
         self.rect(640, 0, 336, 646, colors.panel);
@@ -876,6 +1077,10 @@ impl Canvas {
         let data = example_data();
         let mut view = FrameView::new();
         view.mean = Some(8.33);
+        view.latency = crate::service::generation::Latency {
+            display_ms: Some(22.4),
+            input_ms: Some(35.1),
+        };
         if let Some((total, app)) =
             crate::service::generation::estimate(layout.extra.frame_generation, &[], 8.33)
         {
@@ -969,7 +1174,7 @@ impl Canvas {
         let colors = self.palette.get();
         let (c, trace) = match kind {
             Graph::Time(color) => (color, true),
-            Graph::Utilization => (colors.gpu, false),
+            Graph::Utilization(color) => (color, false),
         };
         self.rect(x, y, w, h, colors.tile);
         if values.is_empty() {
@@ -1395,13 +1600,85 @@ impl Canvas {
         let has_power = power_vals.iter().any(Option::is_some);
         let has_bat_pct = bat_pcts.iter().any(Option::is_some);
         let has_gpu_c = gpu_c.iter().any(Option::is_some);
+        let thermal_max = (gpu_c
+            .iter()
+            .chain(&cpu_c)
+            .flatten()
+            .copied()
+            .fold(100., f64::max)
+            / 10.)
+            .ceil()
+            * 10.;
         let power_mode = state.chart_mode == crate::analysis::ChartMode::Power;
+        let latency_mode = state.chart_mode == crate::analysis::ChartMode::Latency;
+        let display_latencies: Vec<_> = s.bins.iter().map(|b| b.display_latency_ms).collect();
+        let input_latencies: Vec<_> = s.bins.iter().map(|b| b.input_latency_ms).collect();
+        let latency_at_cursor =
+            |value: Option<f64>| value.map_or("—".into(), |v| format!("{v:.1}"));
+        let has_latency = display_latencies
+            .iter()
+            .chain(&input_latencies)
+            .any(Option::is_some);
+        let latency_max = (display_latencies
+            .iter()
+            .chain(&input_latencies)
+            .flatten()
+            .copied()
+            .fold(0., f64::max)
+            * 1.12
+            / 10.)
+            .ceil()
+            * 10.;
+        let latency_max = latency_max.clamp(10., 6000.);
         let power_max = {
             let raw_w = power_vals.iter().flatten().copied().fold(0.0_f64, f64::max);
             ((raw_w * 1.15 / 5.0).ceil() * 5.0).clamp(10.0, 1000.0)
         };
 
-        if power_mode {
+        if latency_mode {
+            self.text(
+                34,
+                404,
+                126,
+                crate::locale::tr("LATENCY", "ЗАДЕРЖКА"),
+                colors.muted,
+                1,
+            );
+            self.text(
+                158,
+                404,
+                173,
+                &crate::local_format!(
+                    "— Frame {} ms",
+                    "— Кадр {} мс",
+                    latency_at_cursor(display_latencies[cursor])
+                ),
+                colors.gpu,
+                3,
+            );
+            self.text(
+                344,
+                404,
+                164,
+                &crate::local_format!(
+                    "— Input {} ms",
+                    "— Ввод {} мс",
+                    latency_at_cursor(input_latencies[cursor])
+                ),
+                colors.memory,
+                3,
+            );
+            for (ly, scale) in [(434, 1.), (503, 0.5), (574, 0.)] {
+                self.text(
+                    24,
+                    ly,
+                    40,
+                    &format!("{:.0}", latency_max * scale),
+                    colors.muted,
+                    3,
+                );
+            }
+        } else if power_mode {
             self.text(
                 34,
                 404,
@@ -1421,12 +1698,19 @@ impl Canvas {
                     372,
                     404,
                     140,
-                    crate::locale::tr("— Charge %", "— Заряд %"),
+                    crate::locale::tr("— Charge 0–100%", "— Заряд 0–100%"),
                     colors.memory,
                     3,
                 );
             } else if has_gpu_c {
-                self.text(372, 404, 140, "— GPU °C", colors.danger, 3);
+                self.text(
+                    372,
+                    404,
+                    140,
+                    &format!("— GPU 0–{thermal_max:.0}°C"),
+                    colors.danger,
+                    3,
+                );
             }
             let unit = crate::locale::tr("W", "Вт");
             for (ly, label) in [
@@ -1449,19 +1733,32 @@ impl Canvas {
             self.text(296, 404, 70, "— CPU °C", colors.warning, 3);
             self.text(370, 404, 68, "— GPU%", colors.gpu, 3);
             self.text(442, 404, 70, "— CPU%", accent, 3);
-            for (ly, label) in [(434, "100"), (503, "50"), (574, "0")] {
-                self.text(24, ly, 40, label, colors.muted, 3);
+            for (ly, scale) in [(434, 1.), (503, 0.5), (574, 0.)] {
+                self.text(
+                    24,
+                    ly,
+                    40,
+                    &format!("{:.0}", thermal_max * scale),
+                    colors.muted,
+                    3,
+                );
             }
         }
 
-        let mode_bg = if power_mode { accent } else { colors.tile };
-        let mode_fg = if power_mode { colors.bg } else { accent };
+        let mode_bg = colors.tile;
+        let mode_fg = accent;
         self.pill(522, 403, 112, 23, 8, mode_bg);
         self.text(
             526,
             404,
             104,
-            crate::locale::tr("Power / Bat.", "Питание · Вт"),
+            match state.chart_mode {
+                crate::analysis::ChartMode::Thermal => crate::locale::tr("Power ›", "Питание ›"),
+                crate::analysis::ChartMode::Power => crate::locale::tr("Latency ›", "Задержка ›"),
+                crate::analysis::ChartMode::Latency => {
+                    crate::locale::tr("Temp / load ›", "Нагрев ›")
+                }
+            },
             mode_fg,
             7,
         );
@@ -1482,23 +1779,26 @@ impl Canvas {
                 },
                 colors.tile,
             );
-            if power_mode {
+            if latency_mode {
+                stroke_series(dc, area, latency_max, 2, colors.gpu, &display_latencies);
+                stroke_series(dc, area, latency_max, 2, colors.memory, &input_latencies);
+            } else if power_mode {
                 if has_power {
                     fill_area(dc, area, power_max, power_fill, &power_vals);
                 }
                 if has_bat_pct {
-                    stroke_series(dc, area, 110.0, 2, colors.memory, &bat_pcts);
+                    stroke_series(dc, area, 100.0, 2, colors.memory, &bat_pcts);
                 } else if has_gpu_c {
-                    stroke_series(dc, area, 110.0, 1, colors.danger, &gpu_c);
+                    stroke_series(dc, area, thermal_max, 1, colors.danger, &gpu_c);
                 }
                 if has_power {
                     stroke_series(dc, area, power_max, 2, colors.warning, &power_vals);
                 }
             } else if has_telem {
-                stroke_series(dc, area, 110.0, 1, colors.gpu, &gpu_loads);
-                stroke_series(dc, area, 110.0, 1, accent, &cpu_loads);
-                stroke_series(dc, area, 110.0, 2, colors.warning, &cpu_c);
-                stroke_series(dc, area, 110.0, 2, colors.danger, &gpu_c);
+                stroke_series(dc, area, thermal_max, 1, colors.gpu, &gpu_loads);
+                stroke_series(dc, area, thermal_max, 1, accent, &cpu_loads);
+                stroke_series(dc, area, thermal_max, 2, colors.warning, &cpu_c);
+                stroke_series(dc, area, thermal_max, 2, colors.danger, &gpu_c);
             }
             let cx = plot_x(cursor, n, area.left, width);
             fill_rect_px(
@@ -1512,7 +1812,19 @@ impl Canvas {
                 colors.ink,
             );
         });
-        if power_mode && !has_power && !has_bat_pct {
+        if latency_mode && !has_latency {
+            self.text(
+                76,
+                504,
+                550,
+                crate::locale::tr(
+                    "No latency readings in this CSV",
+                    "В этом CSV нет измерений задержки",
+                ),
+                colors.muted,
+                6,
+            );
+        } else if power_mode && !has_power && !has_bat_pct {
             self.text(
                 76,
                 504,
@@ -1524,7 +1836,7 @@ impl Canvas {
                 colors.muted,
                 6,
             );
-        } else if !power_mode && !has_telem {
+        } else if !latency_mode && !power_mode && !has_telem {
             self.text(
                 76,
                 504,
@@ -1934,17 +2246,20 @@ impl Canvas {
         view: &FrameView,
         summary: &str,
     ) -> (i32, i32) {
-        let colors = c.theme.palette(c.accent);
+        let p = &c.layouts[c.current];
+        let mut colors = c.theme.palette(c.accent);
+        colors.accent = section_color(c, p.extra.section_colors[0], colors.accent);
+        colors.gpu = section_color(c, p.extra.section_colors[1], colors.gpu);
+        colors.memory = section_color(c, p.extra.section_colors[3], colors.memory);
         self.palette.set(colors);
         self.system_font.set(c.system_font);
-        let p = &c.layouts[c.current];
         let e = p.enabled;
         let full = c.current == 2;
         let wide = full
             || (e[5] && p.extra.shared == Some(true))
             || (e[13] && p.extra.commit == Some(true))
             || p.extra.core_clocks;
-        let w = if wide { 400 } else { 296 };
+        let w = (if wide { 400 } else { 296 }).max(i32::from(p.extra.overlay_width));
         self.rect(0, 0, if c.current == 1 { 1024 } else { w }, 1400, colors.bg);
         let mut y = 8;
         let extras = |mut y: i32| {
@@ -1968,6 +2283,36 @@ impl Canvas {
             {
                 self.text(12, y, w - 24, line, colors.memory, 0);
                 y += 22;
+            }
+            if p.extra.display_latency {
+                let latency = sensor_value(view.latency.display_ms, 1);
+                self.text(
+                    12,
+                    y,
+                    w - 24,
+                    &crate::local_format!(
+                        "Frame → display  {latency} ms",
+                        "Кадр → экран  {latency} мс"
+                    ),
+                    colors.muted,
+                    0,
+                );
+                y += 20;
+            }
+            if p.extra.input_latency {
+                let latency = sensor_value(view.latency.input_ms, 1);
+                self.text(
+                    12,
+                    y,
+                    w - 24,
+                    &crate::local_format!(
+                        "Input → display  {latency} ms",
+                        "Ввод → экран  {latency} мс"
+                    ),
+                    colors.muted,
+                    0,
+                );
+                y += 20;
             }
             for summary in summary.lines() {
                 self.text(
@@ -2065,7 +2410,15 @@ impl Canvas {
                     if id <= 1 && view.waiting_ms > 0 {
                         colors.warning
                     } else {
-                        colors.ink
+                        match id {
+                            0 if p.extra.section_colors[0] > 0 => colors.accent,
+                            3 | 4 if p.extra.section_colors[1] > 0 => colors.gpu,
+                            6 if p.extra.section_colors[2] > 0 => {
+                                section_color(c, p.extra.section_colors[2], colors.ink)
+                            }
+                            12 if p.extra.section_colors[3] > 0 => colors.memory,
+                            _ => colors.ink,
+                        }
                     },
                     1,
                 );
@@ -2095,6 +2448,8 @@ impl Canvas {
                     &fps,
                     if !full && view.waiting_ms > 0 {
                         colors.warning
+                    } else if p.extra.section_colors[0] > 0 {
+                        colors.accent
                     } else {
                         colors.ink
                     },
@@ -2208,6 +2563,34 @@ impl Canvas {
         }
         y = extras(y);
         self.details(c, s, pid, frames, &clocks, false, (w, y))
+    }
+    fn sensor_row(&self, fields: &[(String, u32)], w: i32, mut y: i32) -> i32 {
+        let mut x = 12;
+        for (text, color) in fields {
+            let wide = wide(text);
+            let mut measured = SIZE::default();
+            unsafe {
+                let old = SelectObject(self.dc, self.fonts[self.system_font.get() as usize][0]);
+                GetTextExtentPoint32W(
+                    self.dc,
+                    wide.as_ptr(),
+                    (wide.len() - 1) as i32,
+                    &mut measured,
+                );
+                SelectObject(self.dc, old);
+            }
+            let width = (measured.cx + 4).max(12).min(w - 24);
+            if x > 12 && x + width > w - 12 {
+                x = 12;
+                y += 20;
+            }
+            self.text(x, y, width, text, *color, 0);
+            x += width + 10;
+        }
+        if !fields.is_empty() {
+            y += 20;
+        }
+        y
     }
     #[allow(clippy::too_many_arguments)]
     fn details(
@@ -2435,6 +2818,11 @@ impl Canvas {
             }
         };
         let accent = colors.accent;
+        let cpu_color = section_color(
+            c,
+            p.extra.section_colors[2],
+            c.theme.palette(c.accent).accent,
+        );
         let warn = (c.temp_warn_c > 0).then_some(f64::from(c.temp_warn_c));
         let is_hot = |v: Option<f64>| warn.zip(v).is_some_and(|(limit, val)| val >= limit);
         if e[2] {
@@ -2471,10 +2859,8 @@ impl Canvas {
                         self.text(104, y, w - 116, &pct(s.gpu_busy), colors.ink, 4);
                         y += 23;
                     }
-                    if p.sensors {
-                        let t = &s.sensors;
-                        let value = |v: Option<f64>| v.map_or("—".into(), |x| format!("{x:.0}"));
-                        if full || !p.extra.gpu.is_empty() {
+                    if p.sensors && p.extra.sensor_fields.gpu_requested() {
+                        if full || !p.extra.gpu.is_empty() || (!strip && !e[3]) {
                             self.text(
                                 12,
                                 y,
@@ -2489,70 +2875,7 @@ impl Canvas {
                             );
                             y += 22;
                         }
-                        if s.telemetry == "WDDM" {
-                            let mut lines: Vec<(String, u32)> = Vec::new();
-                            if let Some(temp) = t.core_c {
-                                let hot = is_hot(Some(temp));
-                                lines.push((
-                                    format!("GPU    {temp:.1} °C{}", if hot { "  !" } else { "" }),
-                                    if hot { colors.danger } else { colors.muted },
-                                ));
-                            }
-                            if let Some(f) = t.memory_mhz {
-                                lines.push((
-                                    crate::local_format!(
-                                        "VRAM    {f:.0} MHz",
-                                        "VRAM    {f:.0} МГц"
-                                    ),
-                                    colors.muted,
-                                ));
-                            }
-                            if t.core_mhz.is_some() || t.voltage_mv.is_some() {
-                                let v = t.voltage_mv.map_or("—".into(), |v| format!("{v}"));
-                                lines.push((
-                                    crate::local_format!(
-                                        "Node 0    {} MHz    {v} mV",
-                                        "Узел 0    {} МГц    {v} мВ",
-                                        value(t.core_mhz)
-                                    ),
-                                    colors.muted,
-                                ));
-                            }
-                            if let Some(rpm) = t.fans.first() {
-                                lines.push((
-                                    crate::local_format!(
-                                        "Fan    {rpm} RPM",
-                                        "Вентилятор    {rpm} об/мин"
-                                    ),
-                                    colors.muted,
-                                ));
-                            } else if let Some(pct) = t.fan_percent {
-                                lines.push((
-                                    crate::local_format!("Fan    {pct}%", "Вентилятор    {pct}%"),
-                                    colors.muted,
-                                ));
-                            }
-                            if let Some(power) = t.power_percent {
-                                lines.push((
-                                    crate::local_format!(
-                                        "Power    {power:.1}%",
-                                        "Мощность    {power:.1}%"
-                                    ),
-                                    colors.muted,
-                                ));
-                            }
-                            if lines.is_empty() {
-                                lines.push((
-                                    crate::locale::tr("WDDM    no data", "WDDM    нет показаний")
-                                        .into(),
-                                    colors.muted,
-                                ));
-                            }
-                            for (line, col) in lines {
-                                self.text(12, y, w - 24, &line, col, 0);
-                                y += 19;
-                            }
-                        } else if s.telemetry.is_empty() {
+                        if s.telemetry.is_empty() {
                             self.text(
                                 12,
                                 y,
@@ -2566,72 +2889,9 @@ impl Canvas {
                             );
                             y += 22;
                         } else {
-                            let hot_gpu = is_hot(t.core_c);
-                            let hot_vram = is_hot(t.memory_c);
-                            let gpu_tag = match (!t.throttle.is_empty(), hot_gpu) {
-                                (true, true) => format!("  ·  {} !", t.throttle),
-                                (true, false) => format!("  ·  {}", t.throttle),
-                                (false, true) => "  !".into(),
-                                (false, false) => String::new(),
-                            };
-                            let gpu_col = if hot_gpu {
-                                colors.danger
-                            } else if !t.throttle.is_empty() {
-                                colors.warning
-                            } else {
-                                colors.muted
-                            };
-                            let lines = [
-                                (
-                                    crate::local_format!(
-                                        "{} °C    {} MHz    {} W{}",
-                                        "{} °C    {} МГц    {} Вт{}",
-                                        value(t.core_c),
-                                        value(t.core_mhz),
-                                        value(t.gpu_watts),
-                                        gpu_tag
-                                    ),
-                                    gpu_col,
-                                ),
-                                (
-                                    crate::local_format!(
-                                        "VRAM    {} °C    {} MHz{}",
-                                        "VRAM    {} °C    {} МГц{}",
-                                        value(t.memory_c),
-                                        value(t.memory_mhz),
-                                        if hot_vram { "  !" } else { "" }
-                                    ),
-                                    if hot_vram {
-                                        colors.danger
-                                    } else {
-                                        colors.muted
-                                    },
-                                ),
-                                (
-                                    if !t.fans.is_empty() {
-                                        crate::local_format!(
-                                            "{} RPM",
-                                            "{} об/мин",
-                                            t.fans
-                                                .iter()
-                                                .map(u32::to_string)
-                                                .collect::<Vec<_>>()
-                                                .join("  /  ")
-                                        )
-                                    } else if let Some(pct) = t.fan_percent {
-                                        crate::local_format!(
-                                            "Fan    {pct}%",
-                                            "Вентилятор    {pct}%"
-                                        )
-                                    } else {
-                                        crate::locale::tr("Fans    —", "Вентиляторы    —").into()
-                                    },
-                                    colors.muted,
-                                ),
-                            ];
-                            for (line, col) in lines {
-                                self.text(12, y, w - 24, &line, col, 0);
-                                y += 19;
+                            let rows = gpu_sensor_rows(s, &p.extra.sensor_fields, warn, colors);
+                            for row in &rows {
+                                y = self.sensor_row(row, w, y);
                             }
                         }
                     }
@@ -2693,45 +2953,36 @@ impl Canvas {
                     let before = y;
                     if !strip && e[6] {
                         y += 4;
-                        self.text(12, y, 90, "CPU", accent, 1);
+                        self.text(12, y, 90, "CPU", cpu_color, 1);
                         self.text(104, y, w - 116, &pct(s.cpu), colors.ink, 4);
                         y += 23;
                     }
                     if e[6]
                         && p.extra.cpu_sensors.unwrap_or(c.current != 1)
-                        && (s.package.celsius.is_some()
-                            || s.package.watts.is_some()
-                            || s.package.throttling == Some(true))
+                        && p.extra.sensor_fields.cpu_requested()
                     {
-                        let name = if s.package.amd { "Tctl   " } else { "" };
-                        let temp = s.package.celsius.map_or("—".into(), |t| format!("{t:.0}"));
-                        let watts = s.package.watts.map_or("—".into(), |w| format!("{w:.1}"));
-                        let hot_cpu = is_hot(s.package.celsius);
-                        let tag = match (s.package.throttling == Some(true), hot_cpu) {
-                            (true, true) => "  ·  THROT !",
-                            (true, false) => "  ·  THROT",
-                            (false, true) => "  !",
-                            (false, false) => "",
-                        };
-                        let col = if hot_cpu {
-                            colors.danger
-                        } else if s.package.throttling == Some(true) {
-                            colors.warning
-                        } else {
-                            colors.muted
-                        };
-                        self.text(
-                            12,
-                            y,
-                            w - 24,
-                            &crate::local_format!(
-                                "{name}{temp} °C    {watts} W{tag}",
-                                "{name}{temp} °C    {watts} Вт{tag}"
-                            ),
-                            col,
-                            0,
-                        );
-                        y += 19;
+                        let fields = &p.extra.sensor_fields;
+                        let mut row = Vec::new();
+                        if fields.cpu_temp {
+                            let hot = is_hot(s.package.celsius);
+                            let name = if s.package.amd { "Tctl " } else { "" };
+                            let temp = sensor_value(s.package.celsius, 0);
+                            row.push((
+                                format!("{name}{temp} °C{}", if hot { " !" } else { "" }),
+                                if hot { colors.danger } else { colors.muted },
+                            ));
+                        }
+                        if fields.cpu_power {
+                            let watts = sensor_value(s.package.watts, 1);
+                            row.push((
+                                crate::local_format!("{watts} W", "{watts} Вт"),
+                                colors.muted,
+                            ));
+                        }
+                        if fields.cpu_throttle && s.package.throttling == Some(true) {
+                            row.push(("THROT".into(), colors.warning));
+                        }
+                        y = self.sensor_row(&row, w, y);
                     }
                     if !clocks.is_empty() {
                         self.text(
@@ -2759,7 +3010,19 @@ impl Canvas {
                         y += 22;
                     }
                     if e[11] {
-                        self.graph(12, y + 3, w - 24, 24, &s.loads, 100., Graph::Utilization);
+                        self.graph(
+                            12,
+                            y + 3,
+                            w - 24,
+                            24,
+                            &s.loads,
+                            100.,
+                            Graph::Utilization(if p.extra.section_colors[2] > 0 {
+                                cpu_color
+                            } else {
+                                c.theme.palette(c.accent).gpu
+                            }),
+                        );
                         y += 32;
                         if p.extra.thread_labels && !s.loads.is_empty() {
                             let step = s.loads.len().div_ceil(((w - 24) / 34) as usize);
@@ -2782,7 +3045,7 @@ impl Canvas {
                             y,
                             w - 24,
                             crate::locale::tr("Cores   ·   MHz", "Ядра   ·   МГц"),
-                            accent,
+                            cpu_color,
                             0,
                         );
                         y += 22;
@@ -2905,6 +3168,152 @@ impl Drop for Canvas {
         }
     }
 }
+fn sensor_value(value: Option<f64>, precision: usize) -> String {
+    value.map_or("—".into(), |v| format!("{v:.precision$}"))
+}
+type SensorRow = Vec<(String, u32)>;
+fn gpu_sensor_rows(
+    s: &Snapshot,
+    f: &SensorFields,
+    warn: Option<f64>,
+    colors: Palette,
+) -> Vec<SensorRow> {
+    let t = &s.sensors;
+    let hot = |v: Option<f64>| warn.zip(v).is_some_and(|(limit, val)| val >= limit);
+    let mut rows = Vec::new();
+    let mut core = Vec::new();
+    let wddm = s.telemetry == "WDDM";
+    if f.gpu_temp {
+        core.push((
+            format!(
+                "{} °C{}",
+                sensor_value(t.core_c, 0),
+                if hot(t.core_c) { " !" } else { "" }
+            ),
+            if hot(t.core_c) {
+                colors.danger
+            } else {
+                colors.muted
+            },
+        ));
+    }
+    if f.gpu_clock {
+        let clock = sensor_value(t.core_mhz, 0);
+        core.push((
+            if wddm {
+                crate::local_format!("Node 0 {clock} MHz", "Узел 0 {clock} МГц")
+            } else {
+                crate::local_format!("{clock} MHz", "{clock} МГц")
+            },
+            colors.muted,
+        ));
+    }
+    if f.gpu_power {
+        let watts = sensor_value(t.gpu_watts, 0);
+        let power = if wddm {
+            crate::local_format!(
+                "Power {}%",
+                "Мощность {}%",
+                sensor_value(t.power_percent, 1)
+            )
+        } else {
+            crate::local_format!("{watts} W", "{watts} Вт")
+        };
+        core.push((power, colors.muted));
+    }
+    if f.gpu_throttle && !t.throttle.is_empty() {
+        core.push((t.throttle.into(), colors.warning));
+    }
+    if !core.is_empty() {
+        rows.push(core);
+    }
+    let mut memory = Vec::new();
+    if f.memory_temp {
+        memory.push((
+            format!(
+                "VRAM {} °C{}",
+                sensor_value(t.memory_c, 0),
+                if hot(t.memory_c) { " !" } else { "" }
+            ),
+            if hot(t.memory_c) {
+                colors.danger
+            } else {
+                colors.muted
+            },
+        ));
+    }
+    if f.memory_clock {
+        let clock = sensor_value(t.memory_mhz, 0);
+        memory.push((
+            if f.memory_temp {
+                crate::local_format!("{clock} MHz", "{clock} МГц")
+            } else {
+                crate::local_format!("VRAM {clock} MHz", "VRAM {clock} МГц")
+            },
+            colors.muted,
+        ));
+    }
+    if !memory.is_empty() {
+        rows.push(memory);
+    }
+    let mut extra = Vec::new();
+    if f.gpu_hotspot {
+        extra.push((
+            format!(
+                "Hotspot {} °C{}",
+                sensor_value(t.hotspot_c, 0),
+                if hot(t.hotspot_c) { " !" } else { "" }
+            ),
+            if hot(t.hotspot_c) {
+                colors.danger
+            } else {
+                colors.muted
+            },
+        ));
+    }
+    if f.voltage {
+        let voltage = t.voltage_mv.map_or("—".into(), |v| v.to_string());
+        extra.push((
+            if wddm {
+                crate::local_format!("Node 0 {voltage} mV", "Узел 0 {voltage} мВ")
+            } else {
+                crate::local_format!("{voltage} mV", "{voltage} мВ")
+            },
+            colors.muted,
+        ));
+    }
+    if !extra.is_empty() {
+        rows.push(extra);
+    }
+    let mut fans = Vec::new();
+    if f.fan_rpm && (!t.fans.is_empty() || !f.fan_percent || t.fan_percent.is_none()) {
+        let rpm = if t.fans.is_empty() {
+            "—".into()
+        } else {
+            t.fans
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(" / ")
+        };
+        fans.push((
+            crate::local_format!("{rpm} RPM", "{rpm} об/мин"),
+            colors.muted,
+        ));
+    }
+    if f.fan_percent && (t.fan_percent.is_some() || !f.fan_rpm) {
+        let percent = t.fan_percent.map_or("—".into(), |v| v.to_string());
+        fans.push((
+            crate::local_format!("Fan {percent}%", "Вент. {percent}%"),
+            colors.muted,
+        ));
+    }
+    if !fans.is_empty() {
+        rows.push(fans);
+    }
+    rows
+}
+
 // Compare like units. The combined value can legitimately exceed the
 // dedicated capacity; only dedicated usage belongs on the VRAM meter.
 fn gpu_memory_labels(s: &Snapshot) -> (String, String) {
@@ -3073,6 +3482,7 @@ unsafe fn stroke_series(
 }
 pub enum Action {
     Page,
+    SensorPage,
     Diagnostic,
     Benchmarks,
     OpenBenchmarks,
@@ -3097,7 +3507,7 @@ pub fn is_header_drag(analyzer_active: bool, x: i32, y: i32) -> bool {
     } else {
         !((12..44).contains(&y)
             && ((164..308).contains(&x)
-                || (320..464).contains(&x)
+                || (280..464).contains(&x)
                 || (476..620).contains(&x)
                 || (816..960).contains(&x)))
     }
@@ -3190,6 +3600,74 @@ const CONTROLS: [(i32, i32); 16] = [
     (20, 214),
     (20, 357),
 ];
+fn sensor_position(index: usize) -> (i32, i32) {
+    if index < 10 {
+        (20, 154 + index as i32 * 32)
+    } else {
+        (330, 154 + (index - 10) as i32 * 32)
+    }
+}
+fn sensor_options(f: &SensorFields) -> [(&'static str, bool); 13] {
+    [
+        (
+            crate::locale::tr("Core temperature", "Температура ядра"),
+            f.gpu_temp,
+        ),
+        ("Hotspot", f.gpu_hotspot),
+        (crate::locale::tr("Core clock", "Частота ядра"), f.gpu_clock),
+        (crate::locale::tr("Power", "Потребление"), f.gpu_power),
+        (
+            crate::locale::tr("VRAM temperature", "Температура VRAM"),
+            f.memory_temp,
+        ),
+        (
+            crate::locale::tr("VRAM clock", "Частота VRAM"),
+            f.memory_clock,
+        ),
+        (crate::locale::tr("Fan RPM", "Вентиляторы · RPM"), f.fan_rpm),
+        (
+            crate::locale::tr("Fan speed %", "Вентиляторы · %"),
+            f.fan_percent,
+        ),
+        (crate::locale::tr("Voltage", "Напряжение"), f.voltage),
+        (
+            crate::locale::tr("Throttling reason", "Причина троттлинга"),
+            f.gpu_throttle,
+        ),
+        (crate::locale::tr("Temperature", "Температура"), f.cpu_temp),
+        (crate::locale::tr("Power", "Потребление"), f.cpu_power),
+        (
+            crate::locale::tr("Thermal throttling", "Тепловой троттлинг"),
+            f.cpu_throttle,
+        ),
+    ]
+}
+fn toggle_sensor(f: &mut SensorFields, index: usize) {
+    let flag = match index {
+        0 => &mut f.gpu_temp,
+        1 => &mut f.gpu_hotspot,
+        2 => &mut f.gpu_clock,
+        3 => &mut f.gpu_power,
+        4 => &mut f.memory_temp,
+        5 => &mut f.memory_clock,
+        6 => &mut f.fan_rpm,
+        7 => &mut f.fan_percent,
+        8 => &mut f.voltage,
+        9 => &mut f.gpu_throttle,
+        10 => &mut f.cpu_temp,
+        11 => &mut f.cpu_power,
+        12 => &mut f.cpu_throttle,
+        _ => return,
+    };
+    *flag = !*flag;
+}
+fn section_color(c: &Config, choice: u8, inherit: u32) -> u32 {
+    if choice == 0 {
+        inherit
+    } else {
+        c.theme.palette(choice - 1).accent
+    }
+}
 fn next_value<T: Copy + PartialEq>(options: &[T], current: T) -> T {
     let i = options.iter().position(|v| *v == current).unwrap_or(0);
     options[(i + 1) % options.len()]
@@ -3339,12 +3817,19 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
     }
     if (12..44).contains(&y) {
         return match x {
-            164..308 => {
+            164..270 => {
                 c.general = !c.general;
+                c.sensor_page = false;
                 Action::None
             }
-            320..464 => {
+            280..356 => {
                 c.general = false;
+                c.sensor_page = !c.sensor_page;
+                Action::SensorPage
+            }
+            366..464 => {
+                c.general = false;
+                c.sensor_page = false;
                 Action::Page
             }
             476..620 => Action::Diagnostic,
@@ -3384,8 +3869,56 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
         }
         return Action::None;
     }
-    if !advanced && (474..546).contains(&y) && (20..620).contains(&x) && (x - 20) % 310 < 290 {
+    if !advanced
+        && !c.sensor_page
+        && (474..546).contains(&y)
+        && (20..620).contains(&x)
+        && (x - 20) % 310 < 290
+    {
         c.listening = Some((2 * ((y - 474) / 24) + (x - 20) / 310) as usize);
+        return Action::None;
+    }
+    if c.sensor_page && y < 590 {
+        if (58..94).contains(&y) && (20..620).contains(&x) && (x - 20) % 204 < 192 {
+            c.current = ((x - 20) / 204) as usize;
+            return Action::None;
+        }
+        let current = c.current;
+        let p = &mut c.layouts[current];
+        if (106..146).contains(&y) {
+            if (20..310).contains(&x) {
+                p.sensors = !p.sensors;
+            }
+            if (330..620).contains(&x) {
+                let enabled = p.enabled[6] && p.extra.cpu_sensors.unwrap_or(current != 1);
+                p.enabled[6] |= !enabled;
+                p.extra.cpu_sensors = Some(!enabled);
+            }
+        }
+        for index in 0..13 {
+            let (left, top) = sensor_position(index);
+            if (left..left + 290).contains(&x) && (top..top + 24).contains(&y) {
+                toggle_sensor(&mut p.extra.sensor_fields, index);
+                return Action::None;
+            }
+        }
+        if (20..310).contains(&x) {
+            if (500..524).contains(&y) {
+                p.extra.display_latency = !p.extra.display_latency;
+            }
+            if (527..551).contains(&y) {
+                p.extra.input_latency = !p.extra.input_latency;
+            }
+        }
+        if (496..608).contains(&x) && (310..340).contains(&y) {
+            p.extra.overlay_width = next_value(&[0, 340, 400, 480], p.extra.overlay_width);
+        }
+        for (index, shade) in p.extra.section_colors.iter_mut().enumerate() {
+            let top = 350 + index as i32 * 42;
+            if (430..608).contains(&x) && (top..top + 32).contains(&y) {
+                *shade = (*shade + 1) % 6;
+            }
+        }
         return Action::None;
     }
     if advanced && (548..580).contains(&y) && (20..414).contains(&x) {
@@ -3420,8 +3953,8 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
         *m = (*m + 1) % (count + 1);
         return Action::None;
     }
-    if advanced && (505..537).contains(&y) && (184..620).contains(&x) && (x - 184) % 110 < 106 {
-        c.layouts[c.current].extra.driver = ((x - 184) / 110) as u8;
+    if advanced && (505..537).contains(&y) && (184..620).contains(&x) && (x - 184) % 88 < 84 {
+        c.layouts[c.current].extra.driver = ((x - 184) / 88) as u8;
         return Action::None;
     }
     if advanced && (100..470).contains(&y) {
@@ -3641,14 +4174,15 @@ fn example_data() -> Snapshot {
         telemetry: "IGCL",
         sensors: crate::intel::Sensors {
             core_c: Some(64.),
+            hotspot_c: Some(76.),
             memory_c: Some(68.),
             core_mhz: Some(2770.),
             memory_mhz: Some(2406.),
             gpu_watts: Some(151.),
             fans: vec![1600, 1614, 1593],
-            fan_percent: None,
+            fan_percent: Some(48),
             power_percent: None,
-            voltage_mv: None,
+            voltage_mv: Some(945),
             throttle: "",
         },
     };
@@ -3841,12 +4375,62 @@ fn themes_and_languages_cover_profiles_and_general_settings() {
 }
 
 #[test]
+fn hardware_options_are_profile_specific_and_render_selected_metrics() {
+    let mut c = Config::default();
+    let original = c.clone();
+    assert!(matches!(
+        menu_click(&mut c, 316, 30, false),
+        Action::SensorPage
+    ));
+    assert!(c.sensor_page);
+    assert!(matches!(menu_click(&mut c, 40, 160, false), Action::None));
+    assert!(!c.layouts[0].extra.sensor_fields.gpu_temp);
+    assert!(matches!(menu_click(&mut c, 550, 320, false), Action::None));
+    assert_eq!(c.layouts[0].extra.overlay_width, 340);
+    menu_click(&mut c, 510, 400, false);
+    assert_eq!(c.layouts[0].extra.section_colors[1], 1);
+    menu_click(&mut c, 40, 192, false);
+    assert!(c.layouts[0].extra.sensor_fields.gpu_hotspot);
+    menu_click(&mut c, 270, 510, false);
+    menu_click(&mut c, 270, 535, false);
+    assert!(c.layouts[0].extra.display_latency && c.layouts[0].extra.input_latency);
+    assert_eq!(c.layouts[1..], original.layouts[1..]);
+    let data = example_data();
+    let palette = c.theme.palette(c.accent);
+    let rows = gpu_sensor_rows(&data, &c.layouts[0].extra.sensor_fields, Some(70.), palette);
+    let cells: Vec<_> = rows.iter().flatten().collect();
+    assert!(!cells.iter().any(|(label, _)| label == "64 °C"));
+    assert!(
+        cells
+            .iter()
+            .any(|(label, color)| label.contains("Hotspot 76 °C") && *color == palette.danger)
+    );
+    let canvas = Canvas::new(null_mut()).unwrap();
+    for (index, lang) in [
+        crate::locale::Language::Russian,
+        crate::locale::Language::English,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        lang.activate();
+        assert_eq!(canvas.settings(&c, false, "ok", &[], ""), MENU);
+        save_preview(&canvas, 100 + index, MENU.0, MENU.1);
+    }
+    let restored: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert!(!restored.sensor_page);
+    assert_eq!(restored.layouts, c.layouts);
+    let previous: Extra = serde_json::from_str("{}").unwrap();
+    assert_eq!(previous.sensor_fields, SensorFields::default());
+}
+
+#[test]
 fn advanced_controls_are_local_to_current_profile() {
     let mut c = Config::default();
     let original = c.clone();
-    menu_click(&mut c, 396, 521, true);
+    menu_click(&mut c, 310, 521, true);
     assert_eq!(c.layouts[0].extra.driver, 1);
-    menu_click(&mut c, 480, 521, true);
+    menu_click(&mut c, 400, 521, true);
     assert_eq!(c.layouts[0].extra.driver, 2);
     menu_click(&mut c, 245, 521, true);
     assert!(matches!(
@@ -4113,6 +4697,8 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
                 power_w: None,
                 bat_w: None,
                 bat_pct: None,
+                display_latency_ms: telemetry.then_some(15. + i as f64 * 0.2),
+                input_latency_ms: telemetry.then_some(30. + i as f64 * 0.3),
                 stutter: i == 10 || i == 25,
                 source_change: i == 20,
                 throttling: telemetry && i == 25,
@@ -4211,6 +4797,10 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
     assert_eq!(canvas.benchmarks(&cfg, &state), MENU);
     save_preview(&canvas, 72, MENU.0, MENU.1);
 
+    benchmarks_click(&mut state, 560, 415);
+    assert_eq!(state.chart_mode, crate::analysis::ChartMode::Latency);
+    assert_eq!(canvas.benchmarks(&cfg, &state), MENU);
+    save_preview(&canvas, 73, MENU.0, MENU.1);
     benchmarks_click(&mut state, 560, 415);
     assert_eq!(state.chart_mode, crate::analysis::ChartMode::Thermal);
     benchmarks_click(&mut state, 70, 26);
