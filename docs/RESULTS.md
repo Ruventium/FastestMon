@@ -2,11 +2,15 @@
 
 ## 1.2.0 candidate · 2026-12-18 · Windows 11 build 26300 / Arc B580
 
-- 180 Rust tests passed (one explicitly hardware-dependent test skipped). Clippy passed with warnings denied.
-- UI fixture: profile-specific sensor and latency switches, width and color changes, Alt+F7 application, profile recovery, native tray menu and 1001 recorded intervals passed.
-- The SDK query now shares raw Present, frame type and optional latency data when it is the active fallback. Synthetic tests exercise query offsets, ownership transitions, stale latency and older CSV files.
-- Native frame validation is blocked on this test system. Both the published 1.1.1 diagnostic and the candidate produced zero captured intervals on the same DX11 reference test, including when the installed monitor was closed. The reference workload still reported approximately 112–117 FPS. ETW reported thousands of lost events; the SDK started without a usable stream. A Windows event logged a full real-time buffer for DCA_PMON. Restarting the PresentMon Shared Service did not resolve the failure. Experimental scope filtering was reverted because it did not improve the result. CPU/GPU and display diagnostics passed.
-- Hardware latency and source handoff remain pending. Do not count this test as a passed frame measurement.
+Tested release binaries: `FastestMon.exe` (`SHA-256: 12C555935BF8F0D3BA346B9786EBB497786025418C992075636230F6370472F9`) and `FastestMon-Diagnostics.exe` (`SHA-256: DD1DAF99B52E281513CA848D12A0D4DB2951C5F1C698134BA3ED954A92321601`).
+
+- `186` Rust tests passed (`124` main + `62` diagnostics; `1` hardware-dependent test skipped) and `cargo clippy --all-targets -- -D warnings` passed.
+- UI fixture (`Test-Panel.ps1 -LocalBuild -WithMenu`, two consecutive runs): per-profile sensor and latency switches, width/colors, all 6 GPU/CPU/RAM section orders, 4-step font cycle, hardware alert settings, `Alt+F7`, backup recovery under Windows read-share lock, native tray menu, and `1001` recorded CSV intervals passed.
+- The SDK query shares raw Present, frame type, and optional latency data when it is the active fallback. Synthetic tests cover query offsets, ownership transitions, stale latency, sustained alert hysteresis, and older CSV files.
+- Elevated DX11 verification after OS reboot (`Test-Dxgi.ps1 -Elevated -VerifySwitch`, 15 s): measured `116.44 FPS` (`8.588 ms`, `1718` intervals) against `116.47 FPS` (`2097` presents) reference. `DXGI ETW -> PresentMon -> DXGI ETW` passed (`switch_counts=[333, 773, 588]`, `batches=[26, 71, 43]`, `empty_graph=0`, `max_gap_ms=345`, `gaps_500ms=0`, `within_50us=797/797`, `p95_frame_error_us=2.90`, `EventsLost=0`, `rejected_overlap=3`, `DXGI ETW` age `p50/p95 = 7.50 / 73.17 ms`, `PresentMon` `p50/p95 = 109.99 / 171.71 ms`, `pawnio=ok`).
+- Standard-user DX11 verification after OS reboot (`Test-Dxgi.ps1`, SDK fallback, `etw_error=5`): `117.22 FPS` vs `117.14 FPS` reference (`696` intervals, `8.531 ms`, `sdk_ready=true`, `p50/p95 = 96.42 / 172.94 ms`), with known PresentMon service buffering stalls (`max_gap_ms=1023`, `gaps_500ms=3`, `sdk_max_gap_ms=992`).
+- Standalone non-elevated diagnostics (`Test-Diagnostics.ps1 -Standalone`, 12 s): `displays`, `gpu_sensors` (`igcl=loaded`), `vram_memory`, `overhead`, and the `4.52 s` GPU/CPU `load_test` (`gpu_load_peak=24.89%`, `3000 MHz` core / `2406.25 MHz` VRAM, `42.58 W`, `33.0 °C`, fans `[1655, 1589, 1545] RPM`, `cpu_load_peak=20.52%`) passed; `cpu_sensors` and `switch` skipped (`needs_admin`); `fps` / overall reported `delivery_gap` (`116.77` vs `116.71` probe, `1358` intervals, `max_batch_gap_ms=1007`, `sdk_max_gap_ms=2396`).
+- Pre-reboot zero-frame runs (`EventsLost=16489–24545` and service trace session collision `0xC0000035`) were caused by wedged Windows kernel ETW sessions cleared by the reboot. Live in-game verification of `display_latency_ms` / `input_latency_ms` and external multi-vendor GPU runs remain open.
 
 
 ## 1.1.1 · 2026-12-18 · Arc B580
