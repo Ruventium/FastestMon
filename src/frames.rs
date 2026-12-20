@@ -1678,6 +1678,43 @@ mod tests {
     }
 
     #[test]
+    fn changing_target_drops_queued_standby_intervals_before_reading_them() {
+        for next_pid in [0, 9] {
+            let mut c = Capture::new();
+            c.pid = 8;
+            c.tried_etw = true;
+            c.primary.push_back(12.);
+            c.reference = Some(Reference::default());
+            c.service = Some(crate::service::Service::silent_for_test());
+            c.service_attempted = true;
+            let (tx, rx) = mpsc::sync_channel(2);
+            c.feed = Some(rx);
+            c.service_since = Instant::now();
+            c.last_primary = Instant::now();
+            let interval = || Interval {
+                ms: 5.,
+                clock: Some((qpc_now(), qpc_frequency().unwrap())),
+                chain: Some(1),
+            };
+            tx.send(interval()).unwrap();
+            assert_eq!(c.poll(8).0, "DXGI ETW");
+            assert!(c.feed.is_some() && c.service.is_some());
+            // Do not launch a real provider for the test's second target.
+            c.draining = true;
+            assert!(c.poll(next_pid).1.is_empty());
+            assert!(c.service.is_none() && c.feed.is_none());
+            assert!(matches!(
+                tx.try_send(interval()),
+                Err(mpsc::TrySendError::Disconnected(_))
+            ));
+            assert!(c.primary.is_empty() && c.backup.is_empty() && c.fresh.is_empty());
+            assert!(c.reference.as_ref().unwrap().backup.is_empty());
+            assert_eq!(c.rejected_overlap, 0);
+            assert!(!c.service_attempted && !c.service_ready);
+        }
+    }
+
+    #[test]
     fn sdk_standby_expires_without_renewal_and_never_survives_drain() {
         for (age, draining) in [(STARTUP_BURST, false), (Duration::ZERO, true)] {
             let mut c = Capture::new();
