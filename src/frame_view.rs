@@ -2,8 +2,9 @@
 use crate::config::{Layout, default_graph, default_readout};
 
 pub const COLUMNS: usize = 150;
-// Brief 500-900 ms PresentMon/ETW batch flushes are normal on smooth streams; keep benchmark::LATE_MS (500 ms) for CSV/diagnostic gap reporting.
-pub const WAIT_WARN_MS: u128 = 1000;
+// Mark stale readings at the same threshold as benchmark delivery gaps.
+// Time spent waiting for packets is never added to a game frame.
+pub const WAIT_WARN_MS: u128 = crate::benchmark::LATE_MS;
 
 #[derive(Clone, PartialEq)]
 pub struct FrameView {
@@ -178,8 +179,11 @@ mod tests {
         view.update(7, 0, &[5.; 40], &[5.; 40], true);
         assert_eq!(view.bars.iter().filter(|v| **v > 0.).count(), 5);
         let bars = view.bars;
-        view.update(7, 999, &[5.], &[], false);
+        view.update(7, 499, &[5.], &[], false);
         assert_eq!(view.waiting_ms, 0);
+        view.update(7, 500, &[5.], &[], false);
+        assert_eq!(view.waiting_ms, 500);
+        assert_eq!(bars, view.bars);
         view.update(7, 1297, &[5.], &[], false);
         assert_eq!(view.waiting_ms, 1250);
         assert_eq!(bars, view.bars);

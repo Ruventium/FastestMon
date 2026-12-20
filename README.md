@@ -6,6 +6,8 @@
 
 Lightweight native Windows x64 gaming performance overlay written in Rust with zero game DLL injection.
 
+**1.5 preview** · Switch between FPS, mean and peak frame time. Click to pin a point on both charts and use the arrow keys to inspect adjacent samples.
+
 **1.4 preview** · Open F10 → Sensors → Layout editor. Drag the seven blocks, use arrows for fine adjustments, then apply. The stable downloads below are still 1.3.0.
 
 ## Highlights

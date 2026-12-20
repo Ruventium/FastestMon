@@ -1,3 +1,10 @@
+# FastestMon 1.5.0 · Preview
+
+- Switch the upper chart between FPS, mean frame time and longest frame per interval. Click or press Space to pin the cursor. Home and End jump to the first and last samples.
+- Use elapsed frame time for curves, events, cursor hit testing and A/B alignment. Equal frame counts can span different durations.
+- Group controls on the main page and open the layout editor directly.
+- Flag packet gaps from 500 ms. Game checks now log the returned batch span, longest frame and source change.
+
 # FastestMon 1.4.0 · Preview
 
 - Retry once if the SDK connects without delivering frames while ETW access is denied. Release packaging now stops on failed frame measurements.

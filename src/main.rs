@@ -339,7 +339,8 @@ fn run() -> Result<(), String> {
     let mut intervals = 0usize;
     let mut duration_ms = 0.;
     let mut first_frame = None;
-    let mut last_frame = None;
+    let mut last_frame: Option<u128> = None;
+    let mut previous_source = String::new();
     let mut previous_console = None;
     let mut validation = Ok(());
     let mut visible = true;
@@ -680,12 +681,18 @@ fn run() -> Result<(), String> {
                     WM_KEYDOWN
                         if settings
                             && analyzer.active
-                            && matches!(msg.wParam as u16, VK_LEFT | VK_RIGHT) =>
+                            && matches!(
+                                msg.wParam as u16,
+                                VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_SPACE
+                            ) =>
                     {
-                        if msg.wParam as u16 == VK_LEFT {
-                            analyzer.set_cursor(analyzer.cursor.saturating_sub(1));
-                        } else {
-                            analyzer.set_cursor(analyzer.cursor.saturating_add(1));
+                        match msg.wParam as u16 {
+                            VK_HOME => analyzer.set_cursor(0),
+                            VK_END => analyzer.set_cursor(usize::MAX),
+                            VK_LEFT => analyzer.set_cursor(analyzer.cursor.saturating_sub(1)),
+                            VK_RIGHT => analyzer.set_cursor(analyzer.cursor.saturating_add(1)),
+                            VK_SPACE if msg.lParam & (1 << 30) == 0 => analyzer.toggle_pin(),
+                            _ => {}
                         }
                     }
                     WM_MOUSEMOVE if settings && draft.dragging.is_some() => {
@@ -1264,6 +1271,20 @@ fn run() -> Result<(), String> {
                         capture.fresh.iter().sum::<f64>() / capture.fresh.len() as f64,
                         frames.len()
                     );
+                    if let Some(last) = last_frame
+                        && at.saturating_sub(last) >= frame_view::WAIT_WARN_MS
+                    {
+                        let gap = at - last;
+                        let longest = capture.fresh.iter().copied().fold(0., f64::max);
+                        let batch = capture.fresh.iter().sum::<f64>();
+                        let changed = previous_source != source;
+                        let _ = writeln!(
+                            log,
+                            "delivery_gap_ms={gap} source={source} changed={changed} batch_frames={} batch_span_ms={batch:.2} longest_frame_ms={longest:.2} phase={phase}",
+                            capture.fresh.len()
+                        );
+                    }
+                    previous_source.clone_from(&source);
                     first_frame.get_or_insert(at);
                     delivery.receive(at);
                     last_frame = Some(at);

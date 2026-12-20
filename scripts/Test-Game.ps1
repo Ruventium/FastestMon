@@ -20,7 +20,7 @@ $monitor = Start-Process -FilePath $exe -ArgumentList $options -Verb RunAs -Pass
 if (!$monitor.WaitForExit(15000 * $total + 30000)) { throw 'Game capture timed out.' }
 Write-Output $report
 $lines = Get-Content -LiteralPath $report
-$lines | Where-Object { $_ -match '^(etw_total_target_present|cycle|switch_counts|clock_source|packets|samples)=' }
+$lines | Where-Object { $_ -match '^(etw_total_target_present|cycle|switch_counts|clock_source|packets|samples|delivery_gap_ms)=' }
 # A handoff includes both detecting the stall and receiving the first batch.
 # Report them separately so slow app startup isn't mistaken for a slow frame.
 $lastAt = $null
