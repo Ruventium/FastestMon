@@ -3,7 +3,10 @@
 - Resume ETW on a current batch of at least two intervals when the backup has been silent for 170 ms. Keep two-batch confirmation for a live backup.
 - Preserve SDK delivery counters across reconnects for the same target. Avoid starting new providers while the DX11 probe drains.
 - Report recent DCA_PMON buffer overflow as a boolean when Windows permits reading the event log. No event text is exported.
-- Known issue — capture can still return no frames during severe ETW event loss.
+- Poll the SDK queue more frequently during startup only, until the first batch or 350 ms. The normal update cadence and the 500 ms delivery limit are unchanged.
+- Report delivery gaps and empty graphs per verification cycle, ETW loss and empty SDK reads immediately preceding late replies. Distinguish the most recent SDK flush result from past errors.
+- Keep current ETW access-denied guidance visible when an earlier DCA_PMON overflow is also present.
+- Known issues — capture can still return no frames during severe ETW event loss. SDK delivery gaps above one second and DX11 reference mismatches remain release blockers.
 
 # FastestMon 1.5.0
 

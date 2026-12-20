@@ -3,7 +3,8 @@ param(
     [string]$ProcessName = 'Megabonk',
     [ValidateRange(1,10)][int]$Cycles = 3,
     [ValidateSet('Auto','Sdk','Both')][string]$Backup = 'Auto',
-    [switch]$ViaService
+    [switch]$ViaService,
+    [switch]$RequireDxgi
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -34,7 +35,7 @@ $monitor = Start-Process @launch
 if (!$monitor.WaitForExit(15000 * $total + 30000)) { throw 'Game capture timed out.' }
 Write-Output $report
 $lines = Get-Content -LiteralPath $report
-$lines | Where-Object { $_ -match '^(etw_total_target_present|cycle|switch_counts|clock_source|packets|samples|delivery_gap_ms)=' }
+$lines | Where-Object { $_ -match '^(etw_total_target_present|etw_lost_events|cycle_delivery|cycle|switch_counts|clock_source|packets|samples|delivery_gap_ms)=' }
 # A handoff includes both detecting the stall and receiving the first batch.
 # Report them separately so slow app startup isn't mistaken for a slow frame.
 $lastAt = $null
@@ -57,10 +58,26 @@ foreach ($line in $lines) {
         $lastAt = $at
     }
 }
+if ($game[0].HasExited) { throw 'Game closed during capture.' }
 if ($ViaService -and !($lines -match '^etw_total_target_present=.* broker=true broker_error=None ')) {
     throw 'Capture through FastestMon Capture was not confirmed.'
 }
 if ($monitor.ExitCode -or $lines[-1] -notmatch 'result=OK$') { throw 'Game capture validation failed.' }
+# A kernel-only title can normally pass without a DXGI reference. For a
+# release comparison, require evidence from every cycle, not just result=OK.
+if ($RequireDxgi) {
+    if ($lines -match '^etw_total_target_present=.* sdk_gaps_500ms=[1-9]') {
+        throw 'SDK returned late packets even though the visible graph passed.'
+    }
+    for ($cycle = 1; $cycle -le $total; $cycle++) {
+        if (@($lines -match "^cycle=$cycle dxgi_comparison=pass ").Count -ne 1) {
+            throw "Missing passing DXGI comparison in cycle $cycle"
+        }
+    }
+}
+if ($lines -match '^etw_total_target_present=.* sdk_queue_drops=[1-9]') {
+    throw 'SDK queue dropped intervals during capture.'
+}
 if ($Backup -ne 'Auto') {
     for ($i = 0; $i -lt $total; $i++) {
         $phase = 3 * $i + 1
@@ -69,4 +86,3 @@ if ($Backup -ne 'Auto') {
         if (@($lines -match $pattern).Count -lt 3) { throw "Missing $source frames in phase $phase" }
     }
 }
-if ($game[0].HasExited) { throw 'Game closed during capture.' }

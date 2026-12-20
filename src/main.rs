@@ -1100,6 +1100,7 @@ fn run() -> Result<(), String> {
             } else {
                 0
             };
+            let empty_before = empty_graph;
             capture.pause_primary = verify_switch && phase % 3 == 1;
             capture.test_sdk = verify_switch && phase / 3 + 1 >= sdk_from_cycle;
             let fg_mode = profile.extra.frame_generation;
@@ -1295,6 +1296,10 @@ fn run() -> Result<(), String> {
                         capture.fresh.iter().sum::<f64>() / capture.fresh.len() as f64,
                         frames.len()
                     );
+                    if verify_switch && let Some(last) = last_frame {
+                        // Assign a gap crossing a cycle boundary to the receiving cycle.
+                        comparisons[phase / 3].record_gap(at.saturating_sub(last));
+                    }
                     if let Some(last) = last_frame
                         && at.saturating_sub(last) >= frame_view::WAIT_WARN_MS
                     {
@@ -1502,6 +1507,9 @@ fn run() -> Result<(), String> {
                 renders += 1;
             }
             was_editing = settings;
+            if verify_switch {
+                comparisons[phase / 3].empty_graph += empty_graph - empty_before;
+            }
             if let Some(out) = report
                 && start.elapsed().as_secs() >= test_seconds
             {
@@ -1531,6 +1539,10 @@ fn run() -> Result<(), String> {
                 }
                 log.push_str(&format!("{}\n", capture.diagnostics()));
                 if verify_switch {
+                    log.push_str(&format!(
+                        "etw_lost_events={:?}\n",
+                        capture.etw_lost_events()
+                    ));
                     for (i, comparison) in comparisons.iter_mut().enumerate() {
                         if !comparison.report(i + 1, &mut log) {
                             validation = Err("PresentMon / DXGI comparison failed".into());

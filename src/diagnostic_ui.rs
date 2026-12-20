@@ -488,7 +488,9 @@ fn report() -> Result<Report, ()> {
             "Reference {fps} FPS · No frames captured\nETW lost {lost} events. Check Windows tracing and the PresentMon service.\nThe ZIP includes the original counters.",
             "Контроль {fps} FPS · Кадры не получены\nETW потерял {lost} событий. Проверьте трассировку Windows и службу PresentMon.\nИсходные счётчики сохранены в ZIP."
         )
-    } else if data["fps_status"] == "no_frames" && f["dca_overflow_last_hour"] == true {
+    } else if !denied && data["fps_status"] == "no_frames" && f["dca_overflow_last_hour"] == true {
+        // A historical overflow must not mask a current access denial.
+        // The ZIP summary above always retains the overflow evidence.
         let fps = number("probe_fps");
         crate::local_format!(
             "Reference {fps} FPS · No frames captured\nWindows logged a DCA_PMON buffer overflow in the last hour.\nCheck Windows tracing. The ZIP includes capture counters.",

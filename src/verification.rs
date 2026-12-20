@@ -8,6 +8,9 @@ use std::{collections::HashMap, fmt::Write};
 pub struct Comparison {
     chains: HashMap<u64, Vec<u64>>,
     backup: Vec<(u64, f64)>,
+    max_gap_ms: u128,
+    gaps_500ms: u64,
+    pub empty_graph: usize,
 }
 
 struct Match {
@@ -40,6 +43,11 @@ fn p95(mut values: Vec<u64>, frequency: f64) -> f64 {
 }
 
 impl Comparison {
+    pub fn record_gap(&mut self, gap_ms: u128) {
+        self.max_gap_ms = self.max_gap_ms.max(gap_ms);
+        self.gaps_500ms += u64::from(gap_ms >= crate::benchmark::LATE_MS);
+    }
+
     pub fn observe(&mut self, events: &Reference) {
         for &(chain, tick) in &events.dxgi {
             self.chains.entry(chain).or_default().push(tick);
@@ -103,6 +111,11 @@ impl Comparison {
     }
 
     pub fn report(&mut self, cycle: usize, log: &mut String) -> bool {
+        let _ = writeln!(
+            log,
+            "cycle_delivery={cycle} max_gap_ms={} gaps_500ms={} empty_graph={}",
+            self.max_gap_ms, self.gaps_500ms, self.empty_graph
+        );
         let Some(m) = qpc_frequency().and_then(|frequency| self.compare(frequency)) else {
             let _ = writeln!(log, "cycle={cycle} dxgi_comparison=unavailable");
             // DxgKrnl-only games do not expose a corresponding DXGI stream.
@@ -126,6 +139,19 @@ impl Comparison {
         );
         ok
     }
+}
+
+#[test]
+fn delivery_evidence_survives_an_unavailable_reference() {
+    let mut c = Comparison::default();
+    for gap in [499, 500, 984, 120] {
+        c.record_gap(gap);
+    }
+    c.empty_graph = 2;
+    let mut log = String::new();
+    c.report(3, &mut log);
+    assert!(log.contains("cycle_delivery=3 max_gap_ms=984 gaps_500ms=2 empty_graph=2\n"));
+    assert!(log.contains("cycle=3 dxgi_comparison=unavailable"));
 }
 
 #[test]

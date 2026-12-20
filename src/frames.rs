@@ -817,6 +817,16 @@ impl Capture {
         {
             return startup_wait(t.elapsed(), self.last_backup.is_some_and(|last| last >= t));
         }
+        // The SDK worker can deliver its first batch between two normal
+        // 100 ms ticks. Poll briefly during startup only, not on every stall.
+        if self.service.is_some()
+            && self
+                .last_backup
+                .is_none_or(|last| last < self.service_since)
+            && self.service_since.elapsed() < STARTUP_BURST
+        {
+            return 20;
+        }
         if !self.draining
             && self.etw.is_some()
             && self.feed.is_none()
@@ -1510,6 +1520,19 @@ mod tests {
         assert_eq!(startup_wait(Duration::ZERO, false), 20);
         assert_eq!(startup_wait(Duration::from_millis(50), true), 30);
         assert_eq!(startup_wait(STARTUP_BURST, false), 30);
+    }
+    #[test]
+    fn sdk_startup_polling_ends_after_one_batch_or_the_deadline() {
+        let mut c = Capture::new();
+        c.service = Some(crate::service::Service::silent_for_test());
+        c.service_since = Instant::now();
+        c.last_backup = Some(c.service_since - Duration::from_secs(1));
+        assert_eq!(c.wait_ms(), 20);
+        c.last_backup = Some(c.service_since);
+        assert_eq!(c.wait_ms(), 100);
+        c.last_backup = None;
+        c.service_since = Instant::now() - STARTUP_BURST;
+        assert_eq!(c.wait_ms(), 100);
     }
     #[test]
     fn draining_reads_existing_feed_without_starting_another_provider() {
