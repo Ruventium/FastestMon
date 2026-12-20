@@ -1,3 +1,10 @@
+# FastestMon 1.3.0 · 2026-12-20
+
+- Reorder 10 GPU and 3 CPU metrics within their sections per profile. Existing layouts keep their defaults.
+- Select WDDM independently for six overlay readings. CSV and alerts retain the profile source.
+- Inspect FPS and time for both runs at the same relative position in Benchmarks.
+- Add the Plum theme and clarify VRAM checks when compositor counters exceed adapter usage.
+
 # FastestMon 1.2.0 · 2026-12-18
 
 - New per-profile Sensors page with GPU and CPU metric switches, width and section colors. Separate Radeon edge and hotspot readings; expose AMD ADL as an explicit source.

@@ -11,6 +11,7 @@ pub enum Theme {
     Graphite,
     Ocean,
     Paper,
+    Plum,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -35,7 +36,8 @@ impl Theme {
             Self::Midnight => Self::Graphite,
             Self::Graphite => Self::Ocean,
             Self::Ocean => Self::Paper,
-            Self::Paper => Self::Midnight,
+            Self::Paper => Self::Plum,
+            Self::Plum => Self::Midnight,
         }
     }
     pub fn name(self) -> &'static str {
@@ -43,6 +45,7 @@ impl Theme {
             Self::Midnight => tr("Midnight", "Полночь"),
             Self::Graphite => tr("Graphite", "Графит"),
             Self::Ocean => tr("Ocean", "Океан"),
+            Self::Plum => tr("Plum", "Слива"),
             Self::Paper => tr("Paper", "Бумага"),
         }
     }
@@ -52,6 +55,7 @@ impl Theme {
             Self::Graphite => "graphite",
             Self::Ocean => "ocean",
             Self::Paper => "paper",
+            Self::Plum => "plum",
         }
     }
     pub fn from_code(code: &str) -> Self {
@@ -59,6 +63,7 @@ impl Theme {
             "graphite" => Self::Graphite,
             "ocean" => Self::Ocean,
             "paper" => Self::Paper,
+            "plum" => Self::Plum,
             _ => Self::Midnight,
         }
     }
@@ -72,6 +77,9 @@ impl Theme {
             ],
             Self::Ocean => [
                 0x081921, 0x102631, 0x173441, 0xedfaff, 0xb0c8d5, 0x445e6a, 0x71d3ff, 0x7ff2ce,
+            ],
+            Self::Plum => [
+                0x160f1c, 0x211728, 0x302138, 0xfff6fd, 0xcab6cf, 0x594760, 0xf5a8d1, 0x83e3d2,
             ],
             Self::Paper => [
                 0xf9fafc, 0xeceef6, 0xe3e7f2, 0x1a2234, 0x4c5871, 0xb6c0d3, 0x0058a4, 0x00694e,
@@ -126,7 +134,7 @@ fn every_theme_and_accent_has_readable_text() {
         component(16) * 0.2126 + component(8) * 0.7152 + component(0) * 0.0722
     }
     let mut theme = Theme::default();
-    for _ in 0..4 {
+    for _ in 0..5 {
         assert_eq!(Theme::from_code(theme.code()), theme);
         assert!(!theme.name().is_empty());
         for i in 0..5 {

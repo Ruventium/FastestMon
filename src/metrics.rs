@@ -41,6 +41,8 @@ pub struct Snapshot {
     pub adapter_key: Option<String>,
     pub telemetry: &'static str,
     pub sensors: crate::intel::Sensors,
+    #[allow(dead_code)] // The standalone diagnostic has no overlay.
+    pub overlay_wddm: Option<crate::intel::Sensors>,
     pub gpu_busy: Option<f64>,
     /// Adapter-wide dedicated and shared usage from one PDH collection.
     /// Process rows can share allocations and must never be summed here.

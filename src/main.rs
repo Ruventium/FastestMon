@@ -194,13 +194,14 @@ fn run() -> Result<(), String> {
     let allowed = !args.iter().any(|v| v == "--no-sensors");
     let mut package_status = if allowed { "" } else { "disabled" };
     let (tx, rx) = mpsc::sync_channel(1);
-    let (control, requests) = mpsc::channel::<Option<(bool, String, u8, bool, bool, bool, u32)>>();
+    type Request = (bool, String, (u8, bool), bool, bool, bool, u32);
+    let (control, requests) = mpsc::channel::<Option<Request>>();
     let mut last_request = None;
     let worker = thread::spawn(move || {
         let mut drivers = metrics::Drivers::default();
         let mut sampler: Option<Result<Sampler, String>> = None;
         let mut idle_since: Option<std::time::Instant> = None;
-        let mut request: Option<(bool, String, u8, bool, bool, bool, u32)> = None;
+        let mut request: Option<Request> = None;
         loop {
             while let Ok(newer) = requests.try_recv() {
                 request = newer;
@@ -246,7 +247,19 @@ fn run() -> Result<(), String> {
                     s.game_memory = wddm::process_memory(key, game_pid).unwrap_or_default();
                 }
                 if sensors && let Ok(s) = &mut result {
-                    s.read_sensors(&mut drivers, driver);
+                    s.read_sensors(&mut drivers, driver.0);
+                    // One extra adapter query at most, only for mixed-source overlays.
+                    if driver.1
+                        && s.telemetry != "WDDM"
+                        && let Some(key) = s.adapter_key.as_deref()
+                    {
+                        s.overlay_wddm = wddm::sample(key).map(|mut data| {
+                            if s.intel_key.is_some() {
+                                data.memory_mhz = None;
+                            }
+                            data
+                        });
+                    }
                 }
                 if package && let Ok(s) = &mut result {
                     s.package = drivers.package.sample();
@@ -971,7 +984,12 @@ fn run() -> Result<(), String> {
                                 || (profile.sensors
                                     && profile.extra.sensor_fields.gpu_requested())),
                         profile.extra.gpu.clone(),
-                        profile.extra.driver,
+                        (
+                            profile.extra.driver,
+                            profile.sensors
+                                && profile.extra.driver != 1
+                                && profile.extra.sensor_fields.needs_wddm(),
+                        ),
                         allowed
                             && (smoke
                                 || recording.is_some()
