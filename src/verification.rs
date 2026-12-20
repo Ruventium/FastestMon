@@ -17,6 +17,8 @@ struct Match {
     reference: usize,
     exact: usize,
     aligned: usize,
+    spanning: usize,
+    interior: usize,
     p95_skew_us: f64,
     p95_delta_us: f64,
     fps: f64,
@@ -74,6 +76,8 @@ impl Comparison {
             }
             let mut exact = 0;
             let mut aligned = 0;
+            let mut spanning = 0;
+            let mut interior = 0;
             let mut last_match = None;
             let mut skews = vec![];
             let mut errors = vec![];
@@ -84,8 +88,20 @@ impl Comparison {
                     continue;
                 }
                 let skew = stamp.abs_diff(stamps[i]);
-                let error = (stamps[i] - stamps[i - 1])
-                    .abs_diff((value * frequency / 1000.).round() as u64);
+                let ticks = (value * frequency / 1000.).round() as u64;
+                let error = (stamps[i] - stamps[i - 1]).abs_diff(ticks);
+                // Evidence only: both endpoints agree, but the backup interval
+                // spans multiple DXGI submissions. Never split it or credit it
+                // as multiple matches. The broker hashes chain IDs independently.
+                if skew <= tolerance
+                    && let Some(begin) = stamp.checked_sub(ticks)
+                {
+                    let j = nearest(stamps, begin);
+                    if j + 1 < i && stamps[j].abs_diff(begin) <= tolerance {
+                        spanning += 1;
+                        interior += i - j - 1;
+                    }
+                }
                 skews.push(skew);
                 errors.push(error);
                 if skew <= tolerance && error <= tolerance && last_match != Some(i) {
@@ -100,6 +116,8 @@ impl Comparison {
                     reference: b - a,
                     exact,
                     aligned,
+                    spanning,
+                    interior,
                     p95_skew_us: p95(skews, frequency),
                     p95_delta_us: p95(errors, frequency),
                     fps: self.backup.len() as f64 * 1000. / duration,
@@ -127,7 +145,7 @@ impl Comparison {
             && (m.fps / m.reference_fps - 1.).abs() <= 0.01;
         let _ = writeln!(
             log,
-            "cycle={cycle} dxgi_comparison={} backup_intervals={total} dxgi_intervals={} identical_intervals={} within_50us={} p95_stamp_skew_us={:.2} p95_frame_error_us={:.2} backup_fps={:.3} dxgi_fps={:.3}",
+            "cycle={cycle} dxgi_comparison={} backup_intervals={total} dxgi_intervals={} identical_intervals={} within_50us={} p95_stamp_skew_us={:.2} p95_frame_error_us={:.2} backup_fps={:.3} dxgi_fps={:.3} spanning_intervals={} interior_dxgi={}",
             if ok { "pass" } else { "fail" },
             m.reference,
             m.exact,
@@ -135,7 +153,9 @@ impl Comparison {
             m.p95_skew_us,
             m.p95_delta_us,
             m.fps,
-            m.reference_fps
+            m.reference_fps,
+            m.spanning,
+            m.interior
         );
         ok
     }
@@ -174,10 +194,24 @@ fn compares_only_matching_swap_chain_and_time_range() {
         (m.reference, m.exact, m.fps, m.reference_fps),
         (3, 3, 200., 200.)
     );
+    assert_eq!((m.spanning, m.interior), (0, 0));
     comparison.backup = vec![(15, 5.), (25, 10.)];
     let m = comparison.compare(1000.).unwrap();
     assert_eq!((m.reference, m.exact), (3, 1));
+    assert_eq!((m.spanning, m.interior, m.aligned), (1, 1, 1));
     assert!(m.fps < m.reference_fps);
+}
+
+#[test]
+fn spanning_requires_two_matching_endpoints_and_does_not_repair_coverage() {
+    let mut c = Comparison::default();
+    c.observe(&Reference {
+        dxgi: (1..=7).map(|n| (1, n * 5000)).collect(),
+        backup: vec![(10000, 5.), (25010, 15.02), (35000, 9.90)],
+    });
+    let m = c.compare(1e6).unwrap();
+    assert_eq!((m.reference, m.aligned), (6, 1));
+    assert_eq!((m.spanning, m.interior), (1, 2));
 }
 
 #[test]
