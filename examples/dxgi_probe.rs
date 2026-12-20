@@ -35,7 +35,9 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(10)
         .clamp(1, 90);
-    if let Some(gate) = std::env::args_os().nth(3) {
+    let arg = std::env::args_os().nth(3);
+    let drain = arg.as_deref() == Some(std::ffi::OsStr::new("--drain"));
+    if let Some(gate) = arg.filter(|_| !drain) {
         let deadline = Instant::now() + Duration::from_secs(310);
         while !std::path::Path::new(&gate).exists() {
             if Instant::now() > deadline {
@@ -150,6 +152,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             std::thread::sleep(Duration::from_millis(8));
         }
+        let elapsed = start.elapsed();
         let mut stats = DXGI_FRAME_STATISTICS::default();
         let result = swap.GetFrameStatistics(&mut stats).map_err(|e| e.code());
         println!(
@@ -170,9 +173,21 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             "pid={} presentations={} elapsed_ms={} fps={:.2}",
             std::process::id(),
             count,
-            start.elapsed().as_millis(),
-            count as f64 / start.elapsed().as_secs_f64()
+            elapsed.as_millis(),
+            count as f64 / elapsed.as_secs_f64()
         );
+        // Keep the tracked PID alive for a late SDK batch. This grace
+        // period must never enter the independent Present rate.
+        if drain {
+            let deadline = Instant::now() + Duration::from_millis(1200);
+            while Instant::now() < deadline && IsWindow(window) != 0 {
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         DestroyWindow(window);
         if count < 2 {
             return Err("No successful DXGI presents".into());

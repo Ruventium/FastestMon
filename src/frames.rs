@@ -113,11 +113,48 @@ struct ChainState {
 // Reflex simulation starts are independent of the number of presented frames.
 const PCL: GUID = GUID::from_u128(0x0d216f06_82a6_4d49_bc4f_8f38ae56efab);
 struct Context {
+    client_session: Option<u32>,
     markers: SyncSender<(u32, i64)>,
     pid: Arc<AtomicU32>,
     counts: Arc<[AtomicU32; 4]>,
     ids: Arc<[AtomicU32; 256]>,
     tx: SyncSender<Present>,
+}
+
+// Check ETW's session on every event, including after PID reuse.
+unsafe fn matches_session(event: &EVENT_RECORD, expected: u32) -> bool {
+    if expected == 0 || event.ExtendedData.is_null() {
+        return false;
+    }
+    let items =
+        unsafe { std::slice::from_raw_parts(event.ExtendedData, event.ExtendedDataCount as usize) };
+    items.iter().any(|item| {
+        u32::from(item.ExtType) == EVENT_HEADER_EXT_TYPE_TS_ID
+            && item.DataSize == 4
+            && item.DataPtr != 0
+            && unsafe { (item.DataPtr as *const u32).read_unaligned() } == expected
+    })
+}
+
+#[test]
+fn relay_requires_matching_session_on_every_record() {
+    let mut event = EVENT_RECORD::default();
+    assert!(!unsafe { matches_session(&event, 7) });
+    let id = 7u32;
+    let mut item = EVENT_HEADER_EXTENDED_DATA_ITEM {
+        ExtType: EVENT_HEADER_EXT_TYPE_TS_ID as u16,
+        DataSize: 4,
+        DataPtr: std::ptr::addr_of!(id) as u64,
+        ..Default::default()
+    };
+    event.ExtendedDataCount = 1;
+    event.ExtendedData = &mut item;
+    assert!(unsafe { matches_session(&event, 7) });
+    assert!(!unsafe { matches_session(&event, 8) });
+    assert!(!unsafe { matches_session(&event, 0) });
+    item.DataSize = 2;
+    event.ExtendedData = &mut item;
+    assert!(!unsafe { matches_session(&event, 7) });
 }
 
 unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
@@ -133,6 +170,9 @@ unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
     if header.ProcessId == 0
         || header.ProcessId != context.pid.load(Ordering::Relaxed)
         || event.UserData.is_null()
+        || context
+            .client_session
+            .is_some_and(|id| !unsafe { matches_session(event, id) })
     {
         return;
     }
@@ -228,7 +268,12 @@ unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
     }
 }
 
+#[path = "broker.rs"]
+#[allow(dead_code)] // The standalone diagnostic only uses the client.
+pub(crate) mod broker;
+
 struct Etw {
+    remote: Option<broker::Client>,
     frequency: f64,
     session: CONTROLTRACE_HANDLE,
     kernel_status: u32,
@@ -246,7 +291,7 @@ struct Etw {
 }
 
 impl Etw {
-    fn start() -> Result<Self, u32> {
+    fn start(target: Option<u32>, client_session: Option<u32>) -> Result<Self, u32> {
         let frequency = qpc_frequency().ok_or(50u32)?;
         let mut name: Vec<u16> = format!("FastestMon-rust-dxgi-{}", std::process::id())
             .encode_utf16()
@@ -259,13 +304,14 @@ impl Etw {
         let counts = Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
         let ids = Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
         let (markers, marker_rx) = mpsc::sync_channel(1024);
-        let mut ctx = Box::new(Context {
+        let mut ctx = Some(Box::new(Context {
+            client_session,
             markers,
             ids: ids.clone(),
             counts: counts.clone(),
             pid: pid.clone(),
             tx,
-        });
+        }));
         let mut log = EVENT_TRACE_LOGFILEW {
             LoggerName: name.as_mut_ptr(),
             Anonymous1: EVENT_TRACE_LOGFILEW_0 {
@@ -276,14 +322,22 @@ impl Etw {
             Anonymous2: EVENT_TRACE_LOGFILEW_1 {
                 EventRecordCallback: Some(on_event),
             },
-            Context: (&mut *ctx as *mut Context).cast(),
+            Context: (ctx.as_deref_mut().unwrap() as *mut Context).cast(),
             ..Default::default()
         };
         let status = unsafe { StartTraceW(&mut session, name.as_ptr(), &mut props.properties) };
-        if status != 0 {
-            return Err(status);
-        }
+        let remote = if status == 5
+            && let Some(target) = target
+        {
+            Some(broker::Client::connect(target, ctx.take().unwrap())?)
+        } else {
+            if status != 0 {
+                return Err(status);
+            }
+            None
+        };
         let mut result = Self {
+            remote,
             frequency,
             session,
             kernel_status: 0,
@@ -299,6 +353,23 @@ impl Etw {
             pid,
             rx,
         };
+        if result.remote.is_some() {
+            return Ok(result);
+        }
+        let options = ENABLE_TRACE_PARAMETERS {
+            Version: ENABLE_TRACE_PARAMETERS_VERSION_2,
+            EnableProperty: if client_session.is_some() {
+                EVENT_ENABLE_PROPERTY_TS_ID
+            } else {
+                0
+            },
+            ..Default::default()
+        };
+        let params = if client_session.is_some() {
+            &options as *const _
+        } else {
+            std::ptr::null()
+        };
         let status = unsafe {
             EnableTraceEx2(
                 session,
@@ -308,7 +379,7 @@ impl Etw {
                 0x8000_0000_0000_0002,
                 0x8000_0000_0000_0002,
                 0,
-                std::ptr::null(),
+                params,
             )
         };
         if status != 0 {
@@ -324,7 +395,7 @@ impl Etw {
                 u64::MAX,
                 0,
                 0,
-                std::ptr::null(),
+                params,
             );
         }
         // Limit high-volume kernel tracing to the Present event alone.
@@ -341,6 +412,7 @@ impl Etw {
         };
         let params = ENABLE_TRACE_PARAMETERS {
             Version: ENABLE_TRACE_PARAMETERS_VERSION_2,
+            EnableProperty: options.EnableProperty,
             EnableFilterDesc: &mut filter,
             FilterDescCount: 1,
             ..Default::default()
@@ -373,6 +445,9 @@ impl Etw {
 }
 impl Drop for Etw {
     fn drop(&mut self) {
+        if self.remote.is_some() {
+            return;
+        }
         unsafe {
             ControlTraceW(
                 self.session,
@@ -630,6 +705,8 @@ pub struct Capture {
     pub pause_primary: bool,
     pub test_sdk: bool,
     tried_etw: bool,
+    broker_retry: Option<(Instant, u8)>,
+    broker_error: Option<(u8, u32)>,
     etw_error: Option<u32>,
     service: Option<crate::service::Service>,
     service_ready: bool,
@@ -672,6 +749,8 @@ impl Capture {
             pause_primary: false,
             test_sdk: false,
             tried_etw: false,
+            broker_retry: None,
+            broker_error: None,
             etw_error: None,
             service: None,
             service_ready: false,
@@ -717,11 +796,16 @@ impl Capture {
         }
         100
     }
+    // A relay grants access to our events only. A child console still
+    // runs with the client's token and cannot open its own ETW session.
+    fn needs_relay(&self) -> bool {
+        self.etw_error == Some(5) || self.etw.as_ref().is_some_and(|e| e.remote.is_some())
+    }
     fn prefer_sdk(&self, custom_console: bool) -> bool {
         // In the explicit SDK test a failed service must never be masked by
         // launching the console. Normal monitoring keeps automatic failover.
         self.test_sdk
-            || ((self.etw.is_none() || self.console_failed)
+            || ((self.etw.as_ref().is_none_or(|e| e.remote.is_some()) || self.console_failed)
                 && !self.service_attempted
                 && !custom_console)
     }
@@ -733,6 +817,9 @@ impl Capture {
     #[allow(dead_code)]
     pub fn etw_lost_events(&self) -> Option<u32> {
         let e = self.etw.as_ref()?;
+        if let Some(remote) = &e.remote {
+            return remote.losses;
+        }
         let mut props = Properties::new(&[0]);
         (unsafe {
             ControlTraceW(
@@ -792,7 +879,9 @@ impl Capture {
     pub fn diagnostics(&self) -> String {
         let mut events = vec![];
         let mut losses = None;
-        if let Some(e) = &self.etw {
+        if let Some(e) = &self.etw
+            && e.remote.is_none()
+        {
             for (id, count) in e.ids.iter().enumerate() {
                 let n = count.load(Ordering::Relaxed);
                 if n != 0 {
@@ -815,7 +904,12 @@ impl Capture {
                 props.properties.BuffersWritten,
             ));
         }
-        let kernel_status = self.etw.as_ref().map(|e| e.kernel_status);
+        let kernel_status = self
+            .etw
+            .as_ref()
+            .filter(|e| e.remote.is_none())
+            .map(|e| e.kernel_status);
+        let broker = self.etw.as_ref().is_some_and(|e| e.remote.is_some());
         let counts = self
             .etw
             .as_ref()
@@ -826,12 +920,13 @@ impl Capture {
             .map(|s| s.diagnostics())
             .unwrap_or_else(|| self.last_sdk.clone());
         format!(
-            "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={} rejected_overlap={} console_launches={} console_exit={:?} {sdk}",
+            "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={} rejected_overlap={} console_launches={} console_exit={:?} broker={broker} broker_error={:?} {sdk}",
             self.etw_error,
             self.service_ready,
             self.rejected_overlap,
             self.console_launches,
-            self.console_exit
+            self.console_exit,
+            self.broker_error
         )
     }
     fn observe_present(&mut self, event: Present, frequency: f64, now: Instant) {
@@ -961,6 +1056,15 @@ impl Capture {
         self.latest_qpc = None;
         self.discontinuity = self.pid != pid;
         if self.pid != pid {
+            if self.etw.as_ref().is_some_and(|e| e.remote.is_some()) {
+                self.etw = None;
+                self.tried_etw = false;
+            }
+            if self.etw_error == Some(5) {
+                self.tried_etw = false;
+            }
+            self.broker_retry = None;
+            self.broker_error = None;
             self.pid = pid;
             self.published_qpc = qpc_now();
             self.rejected_overlap = 0;
@@ -992,13 +1096,30 @@ impl Capture {
             self.tried_etw = false;
             return (String::new(), Vec::new());
         }
-        if !self.tried_etw {
+        // Closing the previous target can leave the single pipe busy until
+        // ProcessTrace returns. Retry on later ticks, never block the UI.
+        if !self.tried_etw || self.broker_retry.is_some_and(|(due, _)| now >= due) {
+            let retries = self.broker_retry.take().map_or(0, |(_, n)| n);
             self.etw_error = None;
-            match Etw::start() {
+            match Etw::start(Some(pid), None) {
                 Ok(etw) => self.etw = Some(etw),
+                Err(windows_sys::Win32::Foundation::ERROR_PIPE_BUSY) => {
+                    self.etw_error = Some(5);
+                    if retries < 3 {
+                        self.broker_retry =
+                            Some((now + Duration::from_millis(100 << retries), retries + 1));
+                    }
+                }
                 Err(error) => self.etw_error = Some(error),
             }
             self.tried_etw = true;
+        }
+        if let Some(remote) = self.etw.as_mut().and_then(|e| e.remote.as_mut())
+            && !remote.poll()
+        {
+            self.broker_error = remote.error;
+            self.etw = None;
+            self.etw_error = Some(5);
         }
         if let Some(mut etw) = self.etw.take() {
             if self.pause_primary {
@@ -1031,7 +1152,10 @@ impl Capture {
                 },
                 Ordering::Relaxed,
             );
-            if now >= etw.next_check && now.duration_since(self.last_primary) >= WARMUP {
+            if etw.remote.is_none()
+                && now >= etw.next_check
+                && now.duration_since(self.last_primary) >= WARMUP
+            {
                 let mut props = Properties::new(&[0]);
                 if unsafe {
                     ControlTraceW(
@@ -1048,7 +1172,7 @@ impl Capture {
             }
             // The Windows automatic flush timer is in whole seconds. Request a
             // shorter interval only on our own session, never on other clients.
-            if now >= etw.next_flush {
+            if etw.remote.is_none() && now >= etw.next_flush {
                 let mut props = Properties::new(&[0]);
                 let status =
                     unsafe { FlushTraceW(etw.session, std::ptr::null(), &mut props.properties) };
@@ -1159,7 +1283,7 @@ impl Capture {
             {
                 now + Duration::from_millis(200)
             } else {
-                now + Duration::from_secs(if self.etw_error == Some(5) { 3 } else { 10 })
+                now + Duration::from_secs(if self.needs_relay() { 3 } else { 10 })
             };
         }
         if let Some(service) = &self.service
@@ -1179,7 +1303,7 @@ impl Capture {
                     Err(mpsc::TryRecvError::Disconnected) => {
                         self.feed = None;
                         if self.release_service() {
-                            self.next_retry = if self.etw.is_some() {
+                            self.next_retry = if self.etw.is_some() && !self.needs_relay() {
                                 now + Duration::from_secs(5)
                             } else {
                                 now
@@ -1263,7 +1387,7 @@ impl Capture {
         // denied, retry it once before falling back to the console, which
         // often needs the same permissions. Keep the longer in-game grace.
         let retry_start = self.service_ready
-            && self.etw_error == Some(5)
+            && self.needs_relay()
             && self.last_backup.is_none()
             && self.sdk_start_retries == 0;
         if self.service.is_some()
@@ -1273,7 +1397,7 @@ impl Capture {
                     .max(self.service_since),
             ) >= if !retry_start
                 && self.service_ready
-                && (self.etw_error == Some(5) || self.last_backup.is_some())
+                && (self.needs_relay() || self.last_backup.is_some())
             {
                 Duration::from_secs(8)
             } else {
@@ -1432,6 +1556,7 @@ mod tests {
     fn etw_decodes_kernel_and_dxgi_without_counting_tests_or_failed_presents() {
         let (tx, rx) = mpsc::sync_channel(8);
         let mut context = Context {
+            client_session: None,
             markers: mpsc::sync_channel(1).0,
             pid: Arc::new(AtomicU32::new(77)),
             tx,

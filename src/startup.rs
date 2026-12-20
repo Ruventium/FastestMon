@@ -10,16 +10,35 @@ use windows::{
 };
 use windows_sys::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
 
+#[path = "logon.rs"]
+pub(crate) mod logon;
 struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
         unsafe { CoUninitialize() }
     }
 }
-pub fn enabled() -> io::Result<bool> {
+pub fn enabled(elevate: &mut bool) -> io::Result<bool> {
+    if logon::state(None).ok().flatten() == Some(true) {
+        *elevate = true;
+        return Ok(true);
+    }
     shortcut(None)
 }
-pub fn set(on: bool) -> io::Result<bool> {
+pub fn set(on: bool, elevate: bool) -> io::Result<bool> {
+    if let Some(old) = logon::state(None).unwrap_or(None) {
+        let desired = on && elevate;
+        if old != desired {
+            logon::state(Some(desired))?;
+        }
+        if let Err(e) = shortcut(Some(on && !desired)) {
+            if old != desired {
+                let _ = logon::state(Some(old));
+            }
+            return Err(e);
+        }
+        return Ok(on);
+    }
     shortcut(Some(on))
 }
 fn shortcut(request: Option<bool>) -> io::Result<bool> {

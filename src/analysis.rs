@@ -596,6 +596,30 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
     })
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameMetric {
+    #[default]
+    Fps,
+    Mean,
+    Peak,
+}
+impl FrameMetric {
+    pub fn value(self, bin: &Bin) -> f64 {
+        match self {
+            Self::Fps => 1000.0 / bin.avg_ms.max(0.1),
+            Self::Mean => bin.avg_ms,
+            Self::Peak => bin.max_ms,
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            Self::Fps => Self::Mean,
+            Self::Mean => Self::Peak,
+            Self::Peak => Self::Fps,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AnalyzerState {
     pub active: bool,
@@ -606,6 +630,8 @@ pub struct AnalyzerState {
     pub session: Option<SessionData>,
     pub other: Option<SessionData>,
     pub cursor: usize,
+    pub pinned: bool,
+    pub metric: FrameMetric,
     pub chart_mode: ChartMode,
     pub revision: u64,
 }
@@ -659,6 +685,11 @@ impl AnalyzerState {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    pub fn toggle_pin(&mut self) {
+        self.pinned = !self.pinned;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     pub fn set_cursor(&mut self, idx: usize) {
         if let Some(s) = &self.session
             && !s.bins.is_empty()
@@ -690,6 +721,7 @@ impl AnalyzerState {
     }
 
     fn reload(&mut self) {
+        self.pinned = false;
         self.session = self
             .files
             .get(self.selected)

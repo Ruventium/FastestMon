@@ -231,9 +231,12 @@ impl Canvas {
         );
     }
     fn switch(&self, x: i32, y: i32, on: bool, accent: u32) {
+        self.switch_on(x, y, on, accent, self.palette.get().bg);
+    }
+    fn switch_on(&self, x: i32, y: i32, on: bool, accent: u32, surface: u32) {
         let colors = self.palette.get();
         let track = if on { accent } else { colors.off };
-        self.pill(x, y, 36, 20, 20, track);
+        self.round_box((x, y, 36, 20), 20, track, surface);
         let left = x + if on { 19 } else { 3 };
         let thumb = RECT {
             left,
@@ -387,19 +390,19 @@ impl Canvas {
                     crate::locale::tr("Start at sign-in", "Запускать при входе в Windows"),
                     toggle(c.startup),
                     crate::locale::tr(
-                        "The shortcut points to this copy of FastestMon. Keep it in this folder.",
-                        "Ярлык ведёт к этой копии FastestMon. Не перемещайте её после настройки.",
+                        "Uses the sign-in task if configured, otherwise a startup shortcut.",
+                        "Используется настроенное задание Windows или ярлык автозагрузки.",
                     ),
                 ),
                 (
                     crate::locale::tr(
-                        "Ask for administrator access",
-                        "Запрашивать права администратора",
+                        "Administrator access",
+                        "Права администратора",
                     ),
                     toggle(c.elevate),
                     crate::locale::tr(
-                        "Ask when applying and at launch. Decline to keep standard access.",
-                        "Запрос при применении и запуске. Отказ оставит обычный доступ.",
+                        "Manual launch asks for UAC. A configured sign-in task runs without a prompt.",
+                        "При ручном запуске — запрос UAC. Через настроенное задание — без запроса.",
                     ),
                 ),
             ]
@@ -563,6 +566,14 @@ impl Canvas {
                     self.text(x + 274, y + 5, 14, "›", accent, 1);
                 }
             } else {
+                for (x, y, h) in [
+                    (12, 101, 139),
+                    (322, 101, 195),
+                    (12, 244, 143),
+                    (322, 300, 87),
+                ] {
+                    self.round_box((x, y, 306, h), 12, colors.panel, colors.bg);
+                }
                 for (x, y, title, col) in [
                     (20, 104, crate::locale::tr("FRAMES", "КАДРЫ"), accent),
                     (
@@ -584,8 +595,8 @@ impl Canvas {
                         colors.memory,
                     ),
                 ] {
-                    self.text(x, y, 144, title, col, 1);
-                    self.rect(x + 170, y + 11, 119, 1, colors.tile);
+                    self.rect(x + 2, y + 5, 3, 13, col);
+                    self.text(x + 13, y, 185, title, col, 1);
                 }
                 for (id, (x, y)) in CONTROLS.iter().copied().enumerate() {
                     let (name, active) = match id {
@@ -627,11 +638,11 @@ impl Canvas {
                         } else {
                             crate::local_format!("{} s", "{} с", p.graph_seconds)
                         };
-                        self.pill(x + 150, y, 92, 22, 8, colors.tile);
+                        self.round_box((x + 150, y, 92, 22), 8, colors.tile, colors.panel);
                         self.text(x + 158, y, 64, &value, accent, 0);
                         self.text(x + 224, y, 14, "›", accent, 1);
                     }
-                    self.switch(x + 253, y + 1, active, accent);
+                    self.switch_on(x + 253, y + 1, active, accent, colors.panel);
                 }
                 self.rect(20, 394, 600, 1, colors.tile);
                 let position = match (p.right, p.bottom) {
@@ -844,16 +855,27 @@ impl Canvas {
                     0,
                 );
             } else {
+                if !advanced {
+                    self.pill(436, 550, 184, 31, 8, colors.tile);
+                    self.text(
+                        436,
+                        555,
+                        184,
+                        crate::locale::tr("Layout editor ›", "Конструктор ›"),
+                        accent,
+                        7,
+                    );
+                }
                 self.text(
                     20,
                     554,
-                    if advanced { 400 } else { 600 },
+                    410,
                     if !error.is_empty() {
                         error
                     } else if c.listening.is_some() {
                         crate::locale::tr(
-                            "Press a shortcut. Backspace restores the default. Esc cancels.",
-                            "Нажмите сочетание. Backspace вернёт исходное. Esc отменит выбор.",
+                            "Press keys · Backspace resets · Esc cancels",
+                            "Нажмите клавиши · Backspace сброс · Esc отмена",
                         )
                     } else if let Some(app) = c.editing_app.as_ref() {
                         std::path::Path::new(app)
@@ -862,13 +884,13 @@ impl Canvas {
                             .unwrap_or(app)
                     } else if !advanced && c.layouts[c.current].extra.frame_generation != 1 {
                         crate::locale::tr(
-                            "FG shows total (game). × adds generated frames, ÷ estimates base FPS.",
-                            "FG — всего (игра). × добавляет кадры, ÷ оценивает базовый FPS.",
+                            "FG shows total FPS (game FPS).",
+                            "FG показывает общий FPS и в скобках FPS игры.",
                         )
                     } else {
                         crate::locale::tr(
                             "Select a shortcut or a timing value to change it.",
-                            "Нажмите на сочетание клавиш или интервал, чтобы изменить его.",
+                            "Выберите сочетание клавиш или интервал.",
                         )
                     },
                     if error.is_empty() {
@@ -1889,39 +1911,55 @@ impl Canvas {
 
         // Left Hero Telemetry Card (Chart 1: FPS + callouts, Chart 2: Temp / Load)
         self.round_box((20, 106, 626, 524), 14, colors.panel, colors.bg);
-        self.text(
-            34,
-            115,
-            300,
-            crate::locale::tr("FRAME RATE", "ЧАСТОТА КАДРОВ"),
-            colors.muted,
-            1,
-        );
-        let a_fps: Vec<Option<f64>> = s
-            .bins
-            .iter()
-            .map(|b| Some(1000.0 / b.avg_ms.max(0.1)))
-            .collect();
-        let b_fps: Option<Vec<Option<f64>>> = state.other.as_ref().map(|o| {
-            o.bins
+        use crate::analysis::FrameMetric;
+        let metric = state.metric;
+        let (title, unit) = match metric {
+            FrameMetric::Fps => ("FPS  ›", "FPS"),
+            FrameMetric::Mean => (
+                crate::locale::tr("Mean frame  ›", "Средний кадр  ›"),
+                crate::locale::tr("ms", "мс"),
+            ),
+            FrameMetric::Peak => (
+                crate::locale::tr("Longest frame  ›", "Макс. кадр  ›"),
+                crate::locale::tr("ms", "мс"),
+            ),
+        };
+        self.round_box((32, 112, 164, 24), 7, colors.tile, colors.panel);
+        self.text(32, 113, 164, title, accent, 7);
+        let series = |session: &crate::analysis::SessionData| {
+            session
+                .bins
                 .iter()
-                .map(|b| Some(1000.0 / b.avg_ms.max(0.1)))
-                .collect()
-        });
-        let raw_fps_max = a_fps
+                .map(|b| Some(metric.value(b)))
+                .collect::<Vec<_>>()
+        };
+        let primary = series(s);
+        let secondary = state.other.as_ref().map(series);
+        let peak = primary
             .iter()
+            .chain(secondary.iter().flatten())
             .flatten()
-            .chain(b_fps.iter().flatten().flatten())
             .copied()
             .fold(0.0_f64, f64::max);
-        let fps_max = ((raw_fps_max * 1.12 / 10.0).ceil() * 10.0).max(30.0);
+        let step = if metric == FrameMetric::Fps {
+            20.
+        } else if peak > 50. {
+            10.
+        } else {
+            2.
+        };
+        let chart_max = (peak * 1.08 / step).ceil().max(1.) * step;
 
         for (ly, factor) in [(136, 1.0), (195, 0.75), (254, 0.5), (313, 0.25), (366, 0.0)] {
             self.text(
                 24,
                 ly,
                 40,
-                &format!("{:.0}", fps_max * factor),
+                &if chart_max < 20. {
+                    format!("{:.1}", chart_max * factor)
+                } else {
+                    format!("{:.0}", chart_max * factor)
+                },
                 colors.muted,
                 3,
             );
@@ -1929,20 +1967,21 @@ impl Canvas {
         self.rect(68, 140, 566, 240, colors.bg);
 
         let cursor = state.cursor.min(s.bins.len().saturating_sub(1));
-        let n = s.bins.len();
+
         // The plots share a normalized X axis. Show both times for unequal runs.
         let current = &s.bins[cursor];
-        let fps = a_fps[cursor].unwrap_or_default();
+        let fps = FrameMetric::Fps.value(current);
+        let value = metric.value(current);
         if let Some(other) = state.other.as_ref().filter(|o| !o.bins.is_empty()) {
-            let j = comparison_index(cursor, n, other.bins.len());
-            let other_fps = b_fps.as_ref().and_then(|v| v[j]).unwrap_or_default();
+            let j = nearest_bin(other, time_fraction(s, cursor));
+            let other_value = secondary.as_ref().and_then(|v| v[j]).unwrap_or_default();
             self.text(
                 200,
                 115,
                 210,
                 &crate::local_format!(
-                    "A  {:.2}s · {fps:.1} FPS",
-                    "A  {:.2}с · {fps:.1} FPS",
+                    "A  {:.2}s · {value:.1} {unit}",
+                    "A  {:.2}с · {value:.1} {unit}",
                     current.t_s
                 ),
                 colors.gpu,
@@ -1953,8 +1992,8 @@ impl Canvas {
                 115,
                 216,
                 &crate::local_format!(
-                    "B  {:.2}s · {other_fps:.1} FPS",
-                    "B  {:.2}с · {other_fps:.1} FPS",
+                    "B  {:.2}s · {other_value:.1} {unit}",
+                    "B  {:.2}с · {other_value:.1} {unit}",
                     other.bins[j].t_s
                 ),
                 accent,
@@ -1966,10 +2005,11 @@ impl Canvas {
                 115,
                 419,
                 &crate::local_format!(
-                    "{:.2}s   ·   {fps:.1} FPS   ·   {:.2} ms",
-                    "{:.2}с   ·   {fps:.1} FPS   ·   {:.2} мс",
+                    "{:.2}s   ·   {fps:.1} FPS   ·   Mean {:.2} ms   ·   Peak {:.2} ms",
+                    "{:.2}с   ·   {fps:.1} FPS   ·   Ср. {:.2} мс   ·   Макс. {:.2} мс",
                     current.t_s,
-                    current.avg_ms
+                    current.avg_ms,
+                    current.max_ms
                 ),
                 colors.gpu,
                 3,
@@ -1992,12 +2032,12 @@ impl Canvas {
                     colors.tile,
                 );
             }
-            fill_area(dc, area, fps_max, area_fill, &a_fps);
+            fill_area(dc, area, s, chart_max, area_fill, &primary);
             for (i, b) in s.bins.iter().enumerate() {
                 if !b.throttling && !b.source_change {
                     continue;
                 }
-                let px = plot_x(i, n, area.left, width);
+                let px = plot_x(i, s, area.left, width);
                 let col = if b.throttling {
                     colors.danger
                 } else {
@@ -2015,11 +2055,11 @@ impl Canvas {
                     line_col,
                 );
             }
-            if let Some(ref b_vals) = b_fps {
-                stroke_series(dc, area, fps_max, 1, accent, b_vals);
+            if let (Some(b_vals), Some(other)) = (&secondary, &state.other) {
+                stroke_series(dc, area, other, chart_max, 1, accent, b_vals);
             }
-            stroke_series(dc, area, fps_max, 2, colors.gpu, &a_fps);
-            let cx = plot_x(cursor, n, area.left, width);
+            stroke_series(dc, area, s, chart_max, 2, colors.gpu, &primary);
+            let cx = plot_x(cursor, s, area.left, width);
             fill_rect_px(
                 dc,
                 RECT {
@@ -2030,8 +2070,8 @@ impl Canvas {
                 },
                 colors.ink,
             );
-            if let Some(cur_fps) = a_fps[cursor] {
-                let cy = plot_y(cur_fps, fps_max, area.top, height);
+            if let Some(cur_value) = primary[cursor] {
+                let cy = plot_y(cur_value, chart_max, area.top, height);
                 fill_rect_px(
                     dc,
                     RECT {
@@ -2047,8 +2087,8 @@ impl Canvas {
 
         // Mark spikes without covering the curve. The inspector shows the details.
         for event in s.events.iter().take(8) {
-            let dot_x = plot_x(event.bin_index, n, 68, 566);
-            let dot_y = plot_y(a_fps[event.bin_index].unwrap_or(0.), fps_max, 140, 240);
+            let dot_x = plot_x(event.bin_index, s, 68, 566);
+            let dot_y = plot_y(primary[event.bin_index].unwrap_or(0.), chart_max, 140, 240);
             let color = if event.kind == crate::analysis::EventKind::SourceSwitch {
                 colors.warning
             } else {
@@ -2251,27 +2291,27 @@ impl Canvas {
                 colors.tile,
             );
             if latency_mode {
-                stroke_series(dc, area, latency_max, 2, colors.gpu, &display_latencies);
-                stroke_series(dc, area, latency_max, 2, colors.memory, &input_latencies);
+                stroke_series(dc, area, s, latency_max, 2, colors.gpu, &display_latencies);
+                stroke_series(dc, area, s, latency_max, 2, colors.memory, &input_latencies);
             } else if power_mode {
                 if has_power {
-                    fill_area(dc, area, power_max, power_fill, &power_vals);
+                    fill_area(dc, area, s, power_max, power_fill, &power_vals);
                 }
                 if has_bat_pct {
-                    stroke_series(dc, area, 100.0, 2, colors.memory, &bat_pcts);
+                    stroke_series(dc, area, s, 100.0, 2, colors.memory, &bat_pcts);
                 } else if has_gpu_c {
-                    stroke_series(dc, area, thermal_max, 1, colors.danger, &gpu_c);
+                    stroke_series(dc, area, s, thermal_max, 1, colors.danger, &gpu_c);
                 }
                 if has_power {
-                    stroke_series(dc, area, power_max, 2, colors.warning, &power_vals);
+                    stroke_series(dc, area, s, power_max, 2, colors.warning, &power_vals);
                 }
             } else if has_telem {
-                stroke_series(dc, area, thermal_max, 1, colors.gpu, &gpu_loads);
-                stroke_series(dc, area, thermal_max, 1, accent, &cpu_loads);
-                stroke_series(dc, area, thermal_max, 2, colors.warning, &cpu_c);
-                stroke_series(dc, area, thermal_max, 2, colors.danger, &gpu_c);
+                stroke_series(dc, area, s, thermal_max, 1, colors.gpu, &gpu_loads);
+                stroke_series(dc, area, s, thermal_max, 1, accent, &cpu_loads);
+                stroke_series(dc, area, s, thermal_max, 2, colors.warning, &cpu_c);
+                stroke_series(dc, area, s, thermal_max, 2, colors.danger, &gpu_c);
             }
-            let cx = plot_x(cursor, n, area.left, width);
+            let cx = plot_x(cursor, s, area.left, width);
             fill_rect_px(
                 dc,
                 RECT {
@@ -2688,11 +2728,12 @@ impl Canvas {
             680,
             595,
             252,
-            crate::locale::tr(
-                "Hover over charts or use ← / →",
-                "Наведи курсор или нажми ← / →",
-            ),
-            colors.muted,
+            if state.pinned {
+                crate::locale::tr("Pinned · click to release", "Закреплено · клик для снятия")
+            } else {
+                crate::locale::tr("Click to pin  ·  ← / →", "Клик фиксирует точку  ·  ← / →")
+            },
+            if state.pinned { accent } else { colors.muted },
             6,
         );
         MENU
@@ -2997,11 +3038,7 @@ impl Canvas {
                         w - 170,
                         y,
                         158,
-                        &crate::local_format!(
-                            "No data for {} ms",
-                            "Нет пакета {} мс",
-                            view.waiting_ms
-                        ),
+                        &crate::local_format!("Data age {} ms", "Данным {} мс", view.waiting_ms),
                         colors.warning,
                         3,
                     );
@@ -3016,8 +3053,8 @@ impl Canvas {
                     w - 216,
                     &if view.waiting_ms > 0 {
                         crate::local_format!(
-                            "Wait {:.1}s",
-                            "Пауза {:.1}с",
+                            "Age {:.1}s",
+                            "Данным {:.1}с",
                             view.waiting_ms as f64 / 1000.
                         )
                     } else {
@@ -3897,12 +3934,16 @@ fn memory(v: Option<u64>, cap: Option<u64>) -> String {
         _ => "—".into(),
     }
 }
-fn plot_x(idx: usize, count: usize, left: i32, width: i32) -> i32 {
-    if count <= 1 {
-        left + width / 2
-    } else {
-        left + ((idx as i64 * (width - 1) as i64) / (count - 1) as i64) as i32
+// CSV bins contain equal frame counts, not equal elapsed durations.
+// Use the same time coordinate for curves, markers, comparison and hit testing.
+fn time_fraction(s: &crate::analysis::SessionData, idx: usize) -> f64 {
+    if s.bins.len() <= 1 || s.duration_s <= 0. {
+        return 0.5;
     }
+    (s.bins[idx].t_s / s.duration_s).clamp(0., 1.)
+}
+fn plot_x(idx: usize, session: &crate::analysis::SessionData, left: i32, width: i32) -> i32 {
+    left + (time_fraction(session, idx) * f64::from(width - 1)).round() as i32
 }
 fn plot_y(value: f64, vmax: f64, top: i32, height: i32) -> i32 {
     if vmax <= 0.0 || height <= 1 {
@@ -3917,7 +3958,14 @@ unsafe fn fill_rect_px(dc: HDC, r: RECT, color: u32) {
         DeleteObject(brush);
     }
 }
-unsafe fn fill_area(dc: HDC, area: RECT, vmax: f64, color: u32, values: &[Option<f64>]) {
+unsafe fn fill_area(
+    dc: HDC,
+    area: RECT,
+    session: &crate::analysis::SessionData,
+    vmax: f64,
+    color: u32,
+    values: &[Option<f64>],
+) {
     let width = area.right - area.left;
     let height = area.bottom - area.top;
     if vmax <= 0.0 || values.is_empty() || width <= 0 || height <= 0 {
@@ -3949,8 +3997,8 @@ unsafe fn fill_area(dc: HDC, area: RECT, vmax: f64, color: u32, values: &[Option
             ) else {
                 continue;
             };
-            let x0 = plot_x(i, values.len(), area.left, width);
-            let x1 = plot_x(i + 1, values.len(), area.left, width).min(area.right);
+            let x0 = plot_x(i, session, area.left, width);
+            let x1 = plot_x(i + 1, session, area.left, width).min(area.right);
             let y0 = plot_y(v0, vmax, area.top, height);
             let y1 = plot_y(v1, vmax, area.top, height);
             let span = (x1 - x0).max(1) as f64;
@@ -3975,6 +4023,7 @@ unsafe fn fill_area(dc: HDC, area: RECT, vmax: f64, color: u32, values: &[Option
 unsafe fn stroke_series(
     dc: HDC,
     area: RECT,
+    session: &crate::analysis::SessionData,
     vmax: f64,
     stroke: i32,
     color: u32,
@@ -4009,7 +4058,7 @@ unsafe fn stroke_series(
         for (i, item) in values.iter().enumerate() {
             if let Some(v) = item.filter(|v| v.is_finite()) {
                 pts.push(POINT {
-                    x: plot_x(i, values.len(), area.left, width),
+                    x: plot_x(i, session, area.left, width),
                     y: plot_y(v, vmax, area.top, height),
                 });
             } else {
@@ -4053,38 +4102,30 @@ pub fn is_header_drag(analyzer_active: bool, x: i32, y: i32) -> bool {
                 || (816..960).contains(&x)))
     }
 }
-fn comparison_index(cursor: usize, count: usize, other: usize) -> usize {
-    if count < 2 || other < 2 {
-        return 0;
+fn nearest_bin(s: &crate::analysis::SessionData, fraction: f64) -> usize {
+    let t = s.duration_s * fraction.clamp(0., 1.);
+    let i = s.bins.partition_point(|b| b.t_s < t);
+    if i == 0 {
+        0
+    } else if i == s.bins.len() || t - s.bins[i - 1].t_s <= s.bins[i].t_s - t {
+        i - 1
+    } else {
+        i
     }
-    ((cursor.min(count - 1) as f64 / (count - 1) as f64) * (other - 1) as f64).round() as usize
-}
-
-#[test]
-fn comparison_cursor_tracks_the_same_plot_position() {
-    assert_eq!(comparison_index(0, 1, 40), 0);
-    assert_eq!(comparison_index(3, 7, 11), 5);
-    assert_eq!(comparison_index(6, 7, 2), 1);
-    assert_eq!(comparison_index(6, 7, 1), 0);
 }
 
 pub fn benchmarks_hover(state: &mut crate::analysis::AnalyzerState, x: i32, y: i32) -> bool {
+    if state.pinned {
+        return false;
+    }
+    chart_position(state, x, y)
+}
+fn chart_position(state: &mut crate::analysis::AnalyzerState, x: i32, y: i32) -> bool {
     if (68..634).contains(&x) && ((140..380).contains(&y) || (438..592).contains(&y)) {
-        if let Some(n) = state
-            .session
-            .as_ref()
-            .map(|s| s.bins.len())
-            .filter(|&n| n > 0)
-        {
-            let idx = if n == 1 {
-                0
-            } else {
-                (((x - 68) as f64 / 565.0) * (n - 1) as f64)
-                    .round()
-                    .clamp(0.0, (n - 1) as f64) as usize
-            };
-            state.set_cursor(idx);
-        }
+        let Some(session) = state.session.as_ref().filter(|s| !s.bins.is_empty()) else {
+            return false;
+        };
+        state.set_cursor(nearest_bin(session, f64::from(x - 68) / 565.));
         return true;
     }
     false
@@ -4119,7 +4160,13 @@ pub fn benchmarks_click(state: &mut crate::analysis::AnalyzerState, x: i32, y: i
         state.toggle_chart_mode();
         return Action::None;
     }
-    if benchmarks_hover(state, x, y) {
+    if (32..196).contains(&x) && (112..136).contains(&y) {
+        state.metric = state.metric.next();
+        state.revision = state.revision.wrapping_add(1);
+        return Action::None;
+    }
+    if chart_position(state, x, y) {
+        state.toggle_pin();
         return Action::None;
     }
     if (680..932).contains(&x) && (528..590).contains(&y) && (y - 528) % 32 < 28 {
@@ -4131,6 +4178,9 @@ pub fn benchmarks_click(state: &mut crate::analysis::AnalyzerState, x: i32, y: i
             .map(|e| e.bin_index)
         {
             state.set_cursor(bin_idx);
+            if !state.pinned {
+                state.toggle_pin();
+            }
         }
     }
     Action::None
@@ -4424,6 +4474,17 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
             476..620 => Action::Diagnostic,
             _ => Action::None,
         };
+    }
+    if !advanced
+        && !c.general
+        && !c.sensor_page
+        && (436..620).contains(&x)
+        && (550..581).contains(&y)
+    {
+        c.sensor_page = true;
+        c.edit_blocks = true;
+        c.edit_rows = false;
+        return Action::SensorPage;
     }
     if c.general && c.alerts_page && y < 590 {
         if (58..90).contains(&y) {
@@ -5480,6 +5541,17 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
         std::path::PathBuf::from("frames-1000-10.csv"),
         std::path::PathBuf::from("frames-2000-10.csv"),
     ];
+    let mut uneven = make_session("A", false);
+    uneven.bins.truncate(3);
+    uneven.duration_s = 10.;
+    for (bin, t) in uneven.bins.iter_mut().zip([0.25, 1., 10.]) {
+        bin.t_s = t;
+    }
+    assert_eq!(plot_x(1, &uneven, 10, 501), 60);
+    assert_eq!(nearest_bin(&uneven, 0.1), 1);
+    assert_eq!(nearest_bin(&uneven, 0.6), 2);
+    assert_eq!(nearest_bin(&uneven, 1.), 2);
+    assert_eq!(nearest_bin(&uneven, 0.), 0);
     state.session = Some(make_session("A", false));
     assert_eq!(canvas.benchmarks(&cfg, &state), MENU);
 
@@ -5520,6 +5592,29 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
     assert_eq!(state.revision, rev);
     benchmarks_click(&mut state, 740, 540);
     assert_eq!(state.cursor, 10);
+    assert!(state.pinned);
+    assert!(!benchmarks_hover(&mut state, 510, 210));
+    assert_eq!(state.cursor, 10);
+    benchmarks_click(&mut state, 510, 210);
+    assert!(!state.pinned);
+    for (i, metric) in [
+        crate::analysis::FrameMetric::Mean,
+        crate::analysis::FrameMetric::Peak,
+        crate::analysis::FrameMetric::Fps,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        benchmarks_click(&mut state, 80, 120);
+        assert_eq!(state.metric, metric);
+        let bin = &state.session.as_ref().unwrap().bins[25];
+        assert_eq!(
+            metric.value(bin),
+            [bin.avg_ms, bin.max_ms, 1000. / bin.avg_ms][i]
+        );
+        canvas.benchmarks(&cfg, &state);
+        save_preview(&canvas, 150 + i, MENU.0, MENU.1);
+    }
 
     // Battery & Power mode preview + toggle hit-test
     let mut bat_session = make_session("A", true);
@@ -5720,4 +5815,16 @@ fn layout_editor_drag_arrows_and_inheritance() {
     assert_eq!(c.layouts, old.layouts);
     click(&mut c, 60, 533);
     assert!(!c.edit_blocks);
+}
+
+#[test]
+fn editor_shortcut_keeps_the_active_profile() {
+    let mut cfg = Config {
+        current: 2,
+        ..Default::default()
+    };
+    let saved = cfg.clone();
+    assert!(matches!(click(&mut cfg, 520, 564), Action::SensorPage));
+    assert!(cfg.edit_blocks && cfg.sensor_page);
+    assert_eq!(cfg.applied(&saved), saved);
 }

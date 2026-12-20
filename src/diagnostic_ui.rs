@@ -70,7 +70,13 @@ fn report() -> Result<Report, ()> {
             .map(|n| format!("{n:.2}"))
             .unwrap_or_else(|| "—".to_string())
     };
+    let delayed_switch = f["transition_gap_ms"]
+        .as_u64()
+        .is_some_and(|gap| gap >= 500);
     let switch = match f["switch_status"].as_str().unwrap_or_default() {
+        "confirmed" if delayed_switch => {
+            crate::locale::tr("switched with delay", "переключение с задержкой")
+        }
         "confirmed" => crate::locale::tr("confirmed", "подтверждено"),
         "no_provider" => crate::locale::tr(
             "skipped, PresentMon unavailable. ETW remained active",
@@ -454,6 +460,7 @@ fn report() -> Result<Report, ()> {
         format!("{} ({})", display_list.len(), display_list.join(", "))
     };
     let switch_short = match f["switch_status"].as_str().unwrap_or_default() {
+        "confirmed" if delayed_switch => crate::locale::tr("delayed", "с задержкой"),
         "confirmed" => "OK",
         "no_provider" => crate::locale::tr("no PresentMon", "нет PresentMon"),
         "no_primary" => crate::locale::tr("no ETW", "нет ETW"),

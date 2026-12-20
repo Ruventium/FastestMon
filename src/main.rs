@@ -80,6 +80,22 @@ fn open_benchmarks_folder(window: HWND, root: &std::path::Path) -> std::io::Resu
 }
 
 fn main() {
+    if let Some(arg) = std::env::args_os().nth(1)
+        && (arg == "--install-logon" || arg == "--remove-logon")
+    {
+        if let Err(e) = startup::logon::configure(arg == "--remove-logon") {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return;
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--capture-service")
+    {
+        frames::broker::dispatch();
+        return;
+    }
     locale::Language::Auto.activate();
     if diagnostic_ui::dispatch(false) {
         return;
@@ -182,7 +198,7 @@ fn run() -> Result<(), String> {
                 error = e;
             }
         }
-        cfg.startup = startup::enabled().unwrap_or(false);
+        cfg.startup = startup::enabled(&mut cfg.elevate).unwrap_or(false);
     }
     let mut focus = visibility::Focus::default();
     let mut eligible = false;
@@ -339,7 +355,8 @@ fn run() -> Result<(), String> {
     let mut intervals = 0usize;
     let mut duration_ms = 0.;
     let mut first_frame = None;
-    let mut last_frame = None;
+    let mut last_frame: Option<u128> = None;
+    let mut previous_source = String::new();
     let mut previous_console = None;
     let mut validation = Ok(());
     let mut visible = true;
@@ -680,12 +697,18 @@ fn run() -> Result<(), String> {
                     WM_KEYDOWN
                         if settings
                             && analyzer.active
-                            && matches!(msg.wParam as u16, VK_LEFT | VK_RIGHT) =>
+                            && matches!(
+                                msg.wParam as u16,
+                                VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_SPACE
+                            ) =>
                     {
-                        if msg.wParam as u16 == VK_LEFT {
-                            analyzer.set_cursor(analyzer.cursor.saturating_sub(1));
-                        } else {
-                            analyzer.set_cursor(analyzer.cursor.saturating_add(1));
+                        match msg.wParam as u16 {
+                            VK_HOME => analyzer.set_cursor(0),
+                            VK_END => analyzer.set_cursor(usize::MAX),
+                            VK_LEFT => analyzer.set_cursor(analyzer.cursor.saturating_sub(1)),
+                            VK_RIGHT => analyzer.set_cursor(analyzer.cursor.saturating_add(1)),
+                            VK_SPACE if msg.lParam & (1 << 30) == 0 => analyzer.toggle_pin(),
+                            _ => {}
                         }
                     }
                     WM_MOUSEMOVE if settings && draft.dragging.is_some() => {
@@ -823,16 +846,17 @@ fn run() -> Result<(), String> {
                         settings = true;
                         continue;
                     }
-                    let startup_changed = cfg.startup != draft.startup;
+                    let startup_changed = cfg.startup != draft.startup
+                        || (draft.startup && cfg.elevate != draft.elevate);
                     let result = if startup_changed {
-                        startup::set(draft.startup).map(|_| ())
+                        startup::set(draft.startup, draft.elevate).map(|_| ())
                     } else {
                         Ok(())
                     };
                     match result.and_then(|()| {
                         candidate.save(&path).inspect_err(|_| {
                             if startup_changed {
-                                let _ = startup::set(cfg.startup);
+                                let _ = startup::set(cfg.startup, cfg.elevate);
                             }
                         })
                     }) {
@@ -1128,7 +1152,14 @@ fn run() -> Result<(), String> {
                 view.fg_label = generation.label();
                 &generation.fresh
             } else {
-                view.update(target, now, &frames, &capture.fresh, capture.discontinuity);
+                view.update_timed(
+                    target,
+                    now,
+                    &frames,
+                    &capture.fresh,
+                    capture.discontinuity,
+                    capture.latest_age_ms(),
+                );
                 view.app_fps = None;
                 view.fg_label = "";
                 &capture.fresh
@@ -1264,6 +1295,20 @@ fn run() -> Result<(), String> {
                         capture.fresh.iter().sum::<f64>() / capture.fresh.len() as f64,
                         frames.len()
                     );
+                    if let Some(last) = last_frame
+                        && at.saturating_sub(last) >= frame_view::WAIT_WARN_MS
+                    {
+                        let gap = at - last;
+                        let longest = capture.fresh.iter().copied().fold(0., f64::max);
+                        let batch = capture.fresh.iter().sum::<f64>();
+                        let changed = previous_source != source;
+                        let _ = writeln!(
+                            log,
+                            "delivery_gap_ms={gap} source={source} changed={changed} batch_frames={} batch_span_ms={batch:.2} longest_frame_ms={longest:.2} phase={phase}",
+                            capture.fresh.len()
+                        );
+                    }
+                    previous_source.clone_from(&source);
                     first_frame.get_or_insert(at);
                     delivery.receive(at);
                     last_frame = Some(at);
