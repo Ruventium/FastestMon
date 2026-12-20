@@ -19,6 +19,7 @@ pub struct FrameView {
     offset: f64,
     last_text: u128,
     last_data: u128,
+    event_age_ms: u16,
     readout_ms: u16,
     graph_seconds: u8,
     pub waiting_ms: u16,
@@ -38,6 +39,7 @@ impl FrameView {
             offset: 0.,
             last_text: 0,
             last_data: 0,
+            event_age_ms: 0,
             readout_ms: default_readout(),
             graph_seconds: default_graph(),
             waiting_ms: 0,
@@ -75,6 +77,18 @@ impl FrameView {
     }
 
     pub fn update(&mut self, pid: u32, at: u128, history: &[f64], fresh: &[f64], changed: bool) {
+        self.update_timed(pid, at, history, fresh, changed, None);
+    }
+
+    pub fn update_timed(
+        &mut self,
+        pid: u32,
+        at: u128,
+        history: &[f64],
+        fresh: &[f64],
+        changed: bool,
+        age: Option<f64>,
+    ) {
         if self.pid != pid || history.is_empty() {
             *self = Self {
                 readout_ms: self.readout_ms,
@@ -83,15 +97,19 @@ impl FrameView {
             };
             self.pid = pid;
         }
-        // Age of the last packet, not latency or frame time. Quantize the
-        // warning separately so an idle stream cannot redraw on every tick.
-        self.waiting_ms = if self.mean.is_some() && fresh.is_empty() {
-            let gap = at.saturating_sub(self.last_data).min(60000) as u16;
-            if u128::from(gap) >= WAIT_WARN_MS {
-                gap / 250 * 250
-            } else {
-                0
-            }
+        // A batch may already be stale when it arrives. QPC age is only
+        // available on receipt, so carry it forward until the next batch.
+        let age_ms = if !fresh.is_empty() && !history.is_empty() {
+            self.event_age_ms = age.unwrap_or_default().clamp(0., 60000.) as u16;
+            u128::from(self.event_age_ms)
+        } else if self.mean.is_some() {
+            at.saturating_sub(self.last_data)
+                .saturating_add(self.event_age_ms.into())
+        } else {
+            0
+        };
+        self.waiting_ms = if age_ms >= WAIT_WARN_MS {
+            age_ms.min(60000) as u16 / 250 * 250
         } else {
             0
         };
@@ -149,6 +167,22 @@ fn manual_ratios_are_distinct_from_automatic_estimates() {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn delayed_batch_does_not_clear_stale_warning_or_inflate_frame_times() {
+        let mut view = FrameView::new();
+        view.update_timed(1, 1000, &[8.], &[8.], true, Some(780.));
+        assert_eq!(view.waiting_ms, 750);
+        assert_eq!(view.mean, Some(8.));
+        view.update(1, 1250, &[8.], &[], false);
+        assert_eq!(view.waiting_ms, 1000);
+        view.update_timed(1, 1300, &[8.], &[8.], false, Some(12.));
+        assert_eq!(view.waiting_ms, 0);
+        view.update(1, 1788, &[8.], &[], false);
+        assert_eq!(view.waiting_ms, 500);
+        view.update(2, 1800, &[8.], &[8.], true);
+        assert_eq!(view.waiting_ms, 0);
+    }
 
     #[test]
     fn graph_preserves_peaks_and_text_uses_a_slower_clock() {

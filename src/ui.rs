@@ -3038,11 +3038,7 @@ impl Canvas {
                         w - 170,
                         y,
                         158,
-                        &crate::local_format!(
-                            "No data for {} ms",
-                            "Нет пакета {} мс",
-                            view.waiting_ms
-                        ),
+                        &crate::local_format!("Data age {} ms", "Данным {} мс", view.waiting_ms),
                         colors.warning,
                         3,
                     );
@@ -3057,8 +3053,8 @@ impl Canvas {
                     w - 216,
                     &if view.waiting_ms > 0 {
                         crate::local_format!(
-                            "Wait {:.1}s",
-                            "Пауза {:.1}с",
+                            "Age {:.1}s",
+                            "Данным {:.1}с",
                             view.waiting_ms as f64 / 1000.
                         )
                     } else {

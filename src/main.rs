@@ -1135,7 +1135,14 @@ fn run() -> Result<(), String> {
                 view.fg_label = generation.label();
                 &generation.fresh
             } else {
-                view.update(target, now, &frames, &capture.fresh, capture.discontinuity);
+                view.update_timed(
+                    target,
+                    now,
+                    &frames,
+                    &capture.fresh,
+                    capture.discontinuity,
+                    capture.latest_age_ms(),
+                );
                 view.app_fps = None;
                 view.fg_label = "";
                 &capture.fresh
