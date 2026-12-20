@@ -64,6 +64,12 @@ foreach($pt in @(@(400,28),@(72,120),@(72,296),@(360,120),@(310,518),@(482,562),
     $ay=[int]($pt[1]*($r.bottom-$r.top)/646)
     [void][PanelCheck]::PostMessageW($h,513,1,$ax+65536*$ay)
 }
+# Enter the block editor and drag the graph below GPU and VRAM.
+foreach ($event in @(@(513,1,420,569),@(513,1,82,156),@(512,1,82,262),@(514,0,82,262),@(513,1,80,534))) {
+    $ax=[int]($event[2]*($r.right-$r.left)/976)
+    $ay=[int]($event[3]*($r.bottom-$r.top)/646)
+    [void][PanelCheck]::PostMessageW($h,$event[0],$event[1],$ax+65536*$ay)
+}
 Start-Sleep -Milliseconds 150
 if(Test-Path "$dir/profiles.json"){throw 'Draft was saved too early'}
 foreach($expected in 2,0,1,2){
@@ -79,7 +85,8 @@ if($layouts[2].extra.driver -ne 1 -or !$layouts[2].extra.ram_speed -or $layouts[
 if(!$layouts[2].extra.clock -or $layouts[2].extra.stutter_ms -ne 25 -or $layouts[2].extra.gpu_rows -ne 1 -or $layouts[0].extra.clock -or $layouts[1].extra.gpu_rows){throw 'Advanced settings leaked across profiles'}
 if(!$layouts[2].extra.sensor_fields.gpu_hotspot -or $layouts[2].extra.overlay_width -ne 340 -or $layouts[2].extra.section_colors[1] -ne 1 -or !$layouts[2].extra.input_latency -or $layouts[0].extra.sensor_fields.gpu_hotspot -or $layouts[0].extra.overlay_width -ne 0 -or $layouts[0].extra.input_latency){throw 'Sensor and appearance settings leaked across profiles'}
 if($layouts[2].extra.sensor_fields.order[0] -ne 2 -or $layouts[2].extra.sensor_fields.order[10] -ne 11 -or $layouts[0].extra.sensor_fields.order[0] -ne 0){throw 'Sensor order was not isolated'}
-"Individual sensors, order, latency and profile appearance applied"
+if(($layouts[2].extra.blocks -join ',') -ne 'gpu,vram,graph,video_apps,cpu,ram,ram_apps' -or $null -ne $layouts[0].extra.blocks){throw 'Block drag did not persist in the active profile'}
+"Block drag, individual sensors, order, latency and profile appearance applied"
 
 if($layouts[2].extra.cpu_sensors -ne $false -or $null -ne $layouts[0].extra.cpu_sensors){throw 'CPU sensor preference leaked across profiles'}
 'Advanced controls and Alt+F7 verified'

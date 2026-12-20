@@ -231,9 +231,12 @@ impl Canvas {
         );
     }
     fn switch(&self, x: i32, y: i32, on: bool, accent: u32) {
+        self.switch_on(x, y, on, accent, self.palette.get().bg);
+    }
+    fn switch_on(&self, x: i32, y: i32, on: bool, accent: u32, surface: u32) {
         let colors = self.palette.get();
         let track = if on { accent } else { colors.off };
-        self.pill(x, y, 36, 20, 20, track);
+        self.round_box((x, y, 36, 20), 20, track, surface);
         let left = x + if on { 19 } else { 3 };
         let thumb = RECT {
             left,
@@ -387,19 +390,19 @@ impl Canvas {
                     crate::locale::tr("Start at sign-in", "Запускать при входе в Windows"),
                     toggle(c.startup),
                     crate::locale::tr(
-                        "The shortcut points to this copy of FastestMon. Keep it in this folder.",
-                        "Ярлык ведёт к этой копии FastestMon. Не перемещайте её после настройки.",
+                        "Uses the sign-in task if configured, otherwise a startup shortcut.",
+                        "Используется настроенное задание Windows или ярлык автозагрузки.",
                     ),
                 ),
                 (
                     crate::locale::tr(
-                        "Ask for administrator access",
-                        "Запрашивать права администратора",
+                        "Administrator access",
+                        "Права администратора",
                     ),
                     toggle(c.elevate),
                     crate::locale::tr(
-                        "Ask when applying and at launch. Decline to keep standard access.",
-                        "Запрос при применении и запуске. Отказ оставит обычный доступ.",
+                        "Manual launch asks for UAC. A configured sign-in task runs without a prompt.",
+                        "При ручном запуске — запрос UAC. Через настроенное задание — без запроса.",
                     ),
                 ),
             ]
@@ -563,6 +566,14 @@ impl Canvas {
                     self.text(x + 274, y + 5, 14, "›", accent, 1);
                 }
             } else {
+                for (x, y, h) in [
+                    (12, 101, 139),
+                    (322, 101, 195),
+                    (12, 244, 143),
+                    (322, 300, 87),
+                ] {
+                    self.round_box((x, y, 306, h), 12, colors.panel, colors.bg);
+                }
                 for (x, y, title, col) in [
                     (20, 104, crate::locale::tr("FRAMES", "КАДРЫ"), accent),
                     (
@@ -584,8 +595,8 @@ impl Canvas {
                         colors.memory,
                     ),
                 ] {
-                    self.text(x, y, 144, title, col, 1);
-                    self.rect(x + 170, y + 11, 119, 1, colors.tile);
+                    self.rect(x + 2, y + 5, 3, 13, col);
+                    self.text(x + 13, y, 185, title, col, 1);
                 }
                 for (id, (x, y)) in CONTROLS.iter().copied().enumerate() {
                     let (name, active) = match id {
@@ -627,11 +638,11 @@ impl Canvas {
                         } else {
                             crate::local_format!("{} s", "{} с", p.graph_seconds)
                         };
-                        self.pill(x + 150, y, 92, 22, 8, colors.tile);
+                        self.round_box((x + 150, y, 92, 22), 8, colors.tile, colors.panel);
                         self.text(x + 158, y, 64, &value, accent, 0);
                         self.text(x + 224, y, 14, "›", accent, 1);
                     }
-                    self.switch(x + 253, y + 1, active, accent);
+                    self.switch_on(x + 253, y + 1, active, accent, colors.panel);
                 }
                 self.rect(20, 394, 600, 1, colors.tile);
                 let position = match (p.right, p.bottom) {
@@ -844,16 +855,27 @@ impl Canvas {
                     0,
                 );
             } else {
+                if !advanced {
+                    self.pill(436, 550, 184, 31, 8, colors.tile);
+                    self.text(
+                        436,
+                        555,
+                        184,
+                        crate::locale::tr("Layout editor ›", "Конструктор ›"),
+                        accent,
+                        7,
+                    );
+                }
                 self.text(
                     20,
                     554,
-                    if advanced { 400 } else { 600 },
+                    410,
                     if !error.is_empty() {
                         error
                     } else if c.listening.is_some() {
                         crate::locale::tr(
-                            "Press a shortcut. Backspace restores the default. Esc cancels.",
-                            "Нажмите сочетание. Backspace вернёт исходное. Esc отменит выбор.",
+                            "Press keys · Backspace resets · Esc cancels",
+                            "Нажмите клавиши · Backspace сброс · Esc отмена",
                         )
                     } else if let Some(app) = c.editing_app.as_ref() {
                         std::path::Path::new(app)
@@ -862,13 +884,13 @@ impl Canvas {
                             .unwrap_or(app)
                     } else if !advanced && c.layouts[c.current].extra.frame_generation != 1 {
                         crate::locale::tr(
-                            "FG shows total (game). × adds generated frames, ÷ estimates base FPS.",
-                            "FG — всего (игра). × добавляет кадры, ÷ оценивает базовый FPS.",
+                            "FG shows total FPS (game FPS).",
+                            "FG показывает общий FPS и в скобках FPS игры.",
                         )
                     } else {
                         crate::locale::tr(
                             "Select a shortcut or a timing value to change it.",
-                            "Нажмите на сочетание клавиш или интервал, чтобы изменить его.",
+                            "Выберите сочетание клавиш или интервал.",
                         )
                     },
                     if error.is_empty() {
@@ -915,6 +937,10 @@ impl Canvas {
         let colors = self.palette.get();
         let p = &c.layouts[c.current];
         let f = &p.extra.sensor_fields;
+        if c.edit_blocks {
+            self.block_editor(c, error);
+            return;
+        }
         if c.edit_rows {
             let labels = sensor_options(f);
             for (pos, &id) in f.order.iter().enumerate() {
@@ -1166,18 +1192,127 @@ impl Canvas {
             colors.accent,
             7,
         );
+        self.pill(330, 554, 280, 30, 8, colors.tile);
         self.text(
-            20,
-            554,
-            600,
-            if error.is_empty() {
-                crate::locale::tr(
-                    "Changes are previewed. Apply to save.",
-                    "Изменения видны справа. Нажмите «Применить».",
-                )
+            330,
+            558,
+            280,
+            crate::locale::tr("Layout editor ›", "Конструктор блоков ›"),
+            colors.accent,
+            7,
+        );
+        self.text(20, 558, 300, error, colors.warning, 0);
+    }
+
+    fn block_editor(&self, c: &Config, error: &str) {
+        let colors = self.palette.get();
+        let p = &c.layouts[c.current];
+        let e = p.enabled;
+        let tr = crate::locale::tr;
+        self.text(
+            26,
+            106,
+            580,
+            tr(
+                "Drag the rows or use the arrows",
+                "Перетащите блоки мышью или используйте стрелки",
+            ),
+            colors.ink,
+            1,
+        );
+        for (i, block) in p.extra.block_layout(c.block_order).into_iter().enumerate() {
+            let y = BLOCK_TOP + i as i32 * BLOCK_STEP;
+            let (label, shade, enabled) = match block {
+                Block::Graph => (
+                    tr("Frame time", "График времени кадра"),
+                    colors.accent,
+                    e[2],
+                ),
+                Block::Gpu => (
+                    "GPU",
+                    colors.gpu,
+                    e[3] || p.sensors && p.extra.sensor_fields.gpu_requested(),
+                ),
+                Block::Vram => ("VRAM", colors.gpu, e[4]),
+                Block::VideoApps => (tr("VRAM by process", "VRAM по процессам"), colors.gpu, e[5]),
+                Block::Cpu => ("CPU", colors.accent, e[6] || e[7..12].contains(&true)),
+                Block::Ram => ("RAM", colors.memory, e[12] || p.extra.ram_speed),
+                Block::RamApps => (
+                    tr("RAM by process", "ОЗУ по процессам"),
+                    colors.memory,
+                    e[13],
+                ),
+            };
+            let active = c.dragging == Some(i);
+            let bg = if active {
+                colors.highlight
             } else {
-                error
-            },
+                colors.panel
+            };
+            self.round_box((20, y, 600, 45), 9, bg, colors.bg);
+            for j in 0..3 {
+                self.rect(
+                    36,
+                    y + 17 + j * 5,
+                    17,
+                    2,
+                    if active { shade } else { colors.muted },
+                );
+            }
+            self.text(
+                72,
+                y + 11,
+                255,
+                label,
+                if enabled { shade } else { colors.muted },
+                1,
+            );
+            let status = if !enabled {
+                tr("Off", "Отключено")
+            } else if c.current == 1
+                && matches!(block, Block::Gpu | Block::Vram | Block::Ram | Block::Cpu)
+            {
+                tr("Strip header fixed", "Шапка закреплена")
+            } else {
+                ""
+            };
+            self.text(326, y + 11, 162, status, colors.muted, 3);
+            for (x, label, show) in [(502, "↑", i > 0), (558, "↓", i < 6)] {
+                if show {
+                    self.round_box((x, y + 6, 46, 33), 7, colors.tile, bg);
+                    self.text(x, y + 11, 46, label, colors.ink, 7);
+                }
+            }
+        }
+        self.pill(20, 516, 188, 36, 8, colors.tile);
+        self.text(20, 523, 188, tr("‹ Sensors", "‹ Датчики"), colors.accent, 7);
+        self.pill(354, 516, 266, 36, 8, colors.tile);
+        self.text(
+            354,
+            523,
+            266,
+            tr("Use global order", "Вернуть общий порядок"),
+            colors.accent,
+            7,
+        );
+        let hint = if !error.is_empty() {
+            error
+        } else if p.extra.blocks.is_some() {
+            tr(
+                "Custom order for this profile. Apply to save.",
+                "Свой порядок для профиля. Нажмите «Применить».",
+            )
+        } else {
+            tr(
+                "Following the preset from General.",
+                "Используется порядок из общих настроек.",
+            )
+        };
+        self.text(
+            26,
+            560,
+            590,
+            hint,
             if error.is_empty() {
                 colors.muted
             } else {
@@ -1417,7 +1552,7 @@ impl Canvas {
         {
             view.app_fps = Some(app);
             view.estimated_display = Some(total);
-            view.fg_label = "≈FG";
+            view.fg_label = crate::frame_view::estimate_label(layout.extra.frame_generation);
         }
         for (i, bar) in view.bars.iter_mut().enumerate() {
             *bar = if i % 43 == 21 {
@@ -1776,39 +1911,55 @@ impl Canvas {
 
         // Left Hero Telemetry Card (Chart 1: FPS + callouts, Chart 2: Temp / Load)
         self.round_box((20, 106, 626, 524), 14, colors.panel, colors.bg);
-        self.text(
-            34,
-            115,
-            300,
-            crate::locale::tr("FRAME RATE", "ЧАСТОТА КАДРОВ"),
-            colors.muted,
-            1,
-        );
-        let a_fps: Vec<Option<f64>> = s
-            .bins
-            .iter()
-            .map(|b| Some(1000.0 / b.avg_ms.max(0.1)))
-            .collect();
-        let b_fps: Option<Vec<Option<f64>>> = state.other.as_ref().map(|o| {
-            o.bins
+        use crate::analysis::FrameMetric;
+        let metric = state.metric;
+        let (title, unit) = match metric {
+            FrameMetric::Fps => ("FPS  ›", "FPS"),
+            FrameMetric::Mean => (
+                crate::locale::tr("Mean frame  ›", "Средний кадр  ›"),
+                crate::locale::tr("ms", "мс"),
+            ),
+            FrameMetric::Peak => (
+                crate::locale::tr("Longest frame  ›", "Макс. кадр  ›"),
+                crate::locale::tr("ms", "мс"),
+            ),
+        };
+        self.round_box((32, 112, 164, 24), 7, colors.tile, colors.panel);
+        self.text(32, 113, 164, title, accent, 7);
+        let series = |session: &crate::analysis::SessionData| {
+            session
+                .bins
                 .iter()
-                .map(|b| Some(1000.0 / b.avg_ms.max(0.1)))
-                .collect()
-        });
-        let raw_fps_max = a_fps
+                .map(|b| Some(metric.value(b)))
+                .collect::<Vec<_>>()
+        };
+        let primary = series(s);
+        let secondary = state.other.as_ref().map(series);
+        let peak = primary
             .iter()
+            .chain(secondary.iter().flatten())
             .flatten()
-            .chain(b_fps.iter().flatten().flatten())
             .copied()
             .fold(0.0_f64, f64::max);
-        let fps_max = ((raw_fps_max * 1.12 / 10.0).ceil() * 10.0).max(30.0);
+        let step = if metric == FrameMetric::Fps {
+            20.
+        } else if peak > 50. {
+            10.
+        } else {
+            2.
+        };
+        let chart_max = (peak * 1.08 / step).ceil().max(1.) * step;
 
         for (ly, factor) in [(136, 1.0), (195, 0.75), (254, 0.5), (313, 0.25), (366, 0.0)] {
             self.text(
                 24,
                 ly,
                 40,
-                &format!("{:.0}", fps_max * factor),
+                &if chart_max < 20. {
+                    format!("{:.1}", chart_max * factor)
+                } else {
+                    format!("{:.0}", chart_max * factor)
+                },
                 colors.muted,
                 3,
             );
@@ -1816,20 +1967,21 @@ impl Canvas {
         self.rect(68, 140, 566, 240, colors.bg);
 
         let cursor = state.cursor.min(s.bins.len().saturating_sub(1));
-        let n = s.bins.len();
+
         // The plots share a normalized X axis. Show both times for unequal runs.
         let current = &s.bins[cursor];
-        let fps = a_fps[cursor].unwrap_or_default();
+        let fps = FrameMetric::Fps.value(current);
+        let value = metric.value(current);
         if let Some(other) = state.other.as_ref().filter(|o| !o.bins.is_empty()) {
-            let j = comparison_index(cursor, n, other.bins.len());
-            let other_fps = b_fps.as_ref().and_then(|v| v[j]).unwrap_or_default();
+            let j = nearest_bin(other, time_fraction(s, cursor));
+            let other_value = secondary.as_ref().and_then(|v| v[j]).unwrap_or_default();
             self.text(
                 200,
                 115,
                 210,
                 &crate::local_format!(
-                    "A  {:.2}s · {fps:.1} FPS",
-                    "A  {:.2}с · {fps:.1} FPS",
+                    "A  {:.2}s · {value:.1} {unit}",
+                    "A  {:.2}с · {value:.1} {unit}",
                     current.t_s
                 ),
                 colors.gpu,
@@ -1840,8 +1992,8 @@ impl Canvas {
                 115,
                 216,
                 &crate::local_format!(
-                    "B  {:.2}s · {other_fps:.1} FPS",
-                    "B  {:.2}с · {other_fps:.1} FPS",
+                    "B  {:.2}s · {other_value:.1} {unit}",
+                    "B  {:.2}с · {other_value:.1} {unit}",
                     other.bins[j].t_s
                 ),
                 accent,
@@ -1853,10 +2005,11 @@ impl Canvas {
                 115,
                 419,
                 &crate::local_format!(
-                    "{:.2}s   ·   {fps:.1} FPS   ·   {:.2} ms",
-                    "{:.2}с   ·   {fps:.1} FPS   ·   {:.2} мс",
+                    "{:.2}s   ·   {fps:.1} FPS   ·   Mean {:.2} ms   ·   Peak {:.2} ms",
+                    "{:.2}с   ·   {fps:.1} FPS   ·   Ср. {:.2} мс   ·   Макс. {:.2} мс",
                     current.t_s,
-                    current.avg_ms
+                    current.avg_ms,
+                    current.max_ms
                 ),
                 colors.gpu,
                 3,
@@ -1879,12 +2032,12 @@ impl Canvas {
                     colors.tile,
                 );
             }
-            fill_area(dc, area, fps_max, area_fill, &a_fps);
+            fill_area(dc, area, s, chart_max, area_fill, &primary);
             for (i, b) in s.bins.iter().enumerate() {
                 if !b.throttling && !b.source_change {
                     continue;
                 }
-                let px = plot_x(i, n, area.left, width);
+                let px = plot_x(i, s, area.left, width);
                 let col = if b.throttling {
                     colors.danger
                 } else {
@@ -1902,11 +2055,11 @@ impl Canvas {
                     line_col,
                 );
             }
-            if let Some(ref b_vals) = b_fps {
-                stroke_series(dc, area, fps_max, 1, accent, b_vals);
+            if let (Some(b_vals), Some(other)) = (&secondary, &state.other) {
+                stroke_series(dc, area, other, chart_max, 1, accent, b_vals);
             }
-            stroke_series(dc, area, fps_max, 2, colors.gpu, &a_fps);
-            let cx = plot_x(cursor, n, area.left, width);
+            stroke_series(dc, area, s, chart_max, 2, colors.gpu, &primary);
+            let cx = plot_x(cursor, s, area.left, width);
             fill_rect_px(
                 dc,
                 RECT {
@@ -1917,8 +2070,8 @@ impl Canvas {
                 },
                 colors.ink,
             );
-            if let Some(cur_fps) = a_fps[cursor] {
-                let cy = plot_y(cur_fps, fps_max, area.top, height);
+            if let Some(cur_value) = primary[cursor] {
+                let cy = plot_y(cur_value, chart_max, area.top, height);
                 fill_rect_px(
                     dc,
                     RECT {
@@ -1934,8 +2087,8 @@ impl Canvas {
 
         // Mark spikes without covering the curve. The inspector shows the details.
         for event in s.events.iter().take(8) {
-            let dot_x = plot_x(event.bin_index, n, 68, 566);
-            let dot_y = plot_y(a_fps[event.bin_index].unwrap_or(0.), fps_max, 140, 240);
+            let dot_x = plot_x(event.bin_index, s, 68, 566);
+            let dot_y = plot_y(primary[event.bin_index].unwrap_or(0.), chart_max, 140, 240);
             let color = if event.kind == crate::analysis::EventKind::SourceSwitch {
                 colors.warning
             } else {
@@ -2138,27 +2291,27 @@ impl Canvas {
                 colors.tile,
             );
             if latency_mode {
-                stroke_series(dc, area, latency_max, 2, colors.gpu, &display_latencies);
-                stroke_series(dc, area, latency_max, 2, colors.memory, &input_latencies);
+                stroke_series(dc, area, s, latency_max, 2, colors.gpu, &display_latencies);
+                stroke_series(dc, area, s, latency_max, 2, colors.memory, &input_latencies);
             } else if power_mode {
                 if has_power {
-                    fill_area(dc, area, power_max, power_fill, &power_vals);
+                    fill_area(dc, area, s, power_max, power_fill, &power_vals);
                 }
                 if has_bat_pct {
-                    stroke_series(dc, area, 100.0, 2, colors.memory, &bat_pcts);
+                    stroke_series(dc, area, s, 100.0, 2, colors.memory, &bat_pcts);
                 } else if has_gpu_c {
-                    stroke_series(dc, area, thermal_max, 1, colors.danger, &gpu_c);
+                    stroke_series(dc, area, s, thermal_max, 1, colors.danger, &gpu_c);
                 }
                 if has_power {
-                    stroke_series(dc, area, power_max, 2, colors.warning, &power_vals);
+                    stroke_series(dc, area, s, power_max, 2, colors.warning, &power_vals);
                 }
             } else if has_telem {
-                stroke_series(dc, area, thermal_max, 1, colors.gpu, &gpu_loads);
-                stroke_series(dc, area, thermal_max, 1, accent, &cpu_loads);
-                stroke_series(dc, area, thermal_max, 2, colors.warning, &cpu_c);
-                stroke_series(dc, area, thermal_max, 2, colors.danger, &gpu_c);
+                stroke_series(dc, area, s, thermal_max, 1, colors.gpu, &gpu_loads);
+                stroke_series(dc, area, s, thermal_max, 1, accent, &cpu_loads);
+                stroke_series(dc, area, s, thermal_max, 2, colors.warning, &cpu_c);
+                stroke_series(dc, area, s, thermal_max, 2, colors.danger, &gpu_c);
             }
-            let cx = plot_x(cursor, n, area.left, width);
+            let cx = plot_x(cursor, s, area.left, width);
             fill_rect_px(
                 dc,
                 RECT {
@@ -2575,11 +2728,12 @@ impl Canvas {
             680,
             595,
             252,
-            crate::locale::tr(
-                "Hover over charts or use ← / →",
-                "Наведи курсор или нажми ← / →",
-            ),
-            colors.muted,
+            if state.pinned {
+                crate::locale::tr("Pinned · click to release", "Закреплено · клик для снятия")
+            } else {
+                crate::locale::tr("Click to pin  ·  ← / →", "Клик фиксирует точку  ·  ← / →")
+            },
+            if state.pinned { accent } else { colors.muted },
             6,
         );
         MENU
@@ -2802,7 +2956,7 @@ impl Canvas {
                 self.text(
                     12,
                     y,
-                    150,
+                    if fg { w - 148 } else { 150 },
                     &fps,
                     if !full && view.waiting_ms > 0 {
                         colors.warning
@@ -2866,7 +3020,7 @@ impl Canvas {
             } else {
                 badge
             };
-            if full || view.mean.is_none() || !e[0] || !e[1] {
+            if full || fg || view.mean.is_none() || !e[0] || !e[1] {
                 if view.waiting_ms > 0 {
                     self.text(
                         12,
@@ -2884,11 +3038,7 @@ impl Canvas {
                         w - 170,
                         y,
                         158,
-                        &crate::local_format!(
-                            "No data for {} ms",
-                            "Нет пакета {} мс",
-                            view.waiting_ms
-                        ),
+                        &crate::local_format!("Data age {} ms", "Данным {} мс", view.waiting_ms),
                         colors.warning,
                         3,
                     );
@@ -2898,13 +3048,13 @@ impl Canvas {
                 y += 22;
             } else {
                 self.text(
-                    if fg { 132 } else { 122 },
+                    122,
                     y - 27,
-                    if fg { w - 224 } else { w - 216 },
+                    w - 216,
                     &if view.waiting_ms > 0 {
                         crate::local_format!(
-                            "Wait {:.1}s",
-                            "Пауза {:.1}с",
+                            "Age {:.1}s",
+                            "Данным {:.1}с",
                             view.waiting_ms as f64 / 1000.
                         )
                     } else {
@@ -2995,7 +3145,7 @@ impl Canvas {
                 let column = column.unwrap_or(full);
                 let percent = percent.unwrap_or(full);
                 let right = w - if column { 108 } else { 12 };
-                if full || strip || column || !e[i - 1] {
+                if full || strip || column || !e[i - 1] || p.extra.blocks.is_some() {
                     self.rect(12, y, w - 24, 1, colors.tile);
                     self.text(
                         12,
@@ -3201,33 +3351,32 @@ impl Canvas {
                 colors.ink
             }
         };
-        if e[2] {
-            let height = if p.extra.graph_height == 0 {
-                if full { 44 } else { 34 }
-            } else {
-                p.extra.graph_height as i32
-            };
-            let max = if p.extra.graph_max == 0 {
-                frames.iter().copied().fold(16.67, f64::max)
-            } else {
-                p.extra.graph_max as f64
-            };
-            self.graph(12, y + 4, w - 24, height, frames, max, Graph::Time(accent));
-            y += height + 10;
-        }
-        let order = match c.block_order {
-            1 => [1usize, 0, 2],
-            2 => [2, 1, 0],
-            3 => [0, 2, 1],
-            4 => [1, 2, 0],
-            5 => [2, 0, 1],
-            _ => [0, 1, 2],
-        };
+        let order = p.extra.block_layout(c.block_order);
         let mut drew_section = false;
         for block in order {
             match block {
-                0 => {
-                    if drew_section && !strip && (e[3] || p.sensors || e[4]) && y > 8 {
+                Block::Graph => {
+                    if e[2] {
+                        let height = if p.extra.graph_height == 0 {
+                            if full { 44 } else { 34 }
+                        } else {
+                            p.extra.graph_height as i32
+                        };
+                        let max = if p.extra.graph_max == 0 {
+                            frames.iter().copied().fold(16.67, f64::max)
+                        } else {
+                            p.extra.graph_max as f64
+                        };
+                        self.graph(12, y + 4, w - 24, height, frames, max, Graph::Time(accent));
+                        y += height + 10;
+                    }
+                }
+                Block::Gpu => {
+                    if drew_section
+                        && !strip
+                        && (e[3] || (p.sensors && p.extra.sensor_fields.gpu_requested()))
+                        && y > 8
+                    {
                         self.rect(12, y + 4, w - 24, 1, colors.tile);
                         y += 7;
                     }
@@ -3274,6 +3423,10 @@ impl Canvas {
                             }
                         }
                     }
+                    drew_section |= y > before;
+                }
+                Block::Vram => {
+                    let before = y;
                     if !strip && e[4] {
                         y += 4;
                         let vram_over = s
@@ -3331,12 +3484,16 @@ impl Canvas {
                             y += 22;
                         }
                     }
+                    drew_section |= y > before;
+                }
+                Block::VideoApps => {
+                    let before = y;
                     y = table(true, y);
                     if y > before {
                         drew_section = true;
                     }
                 }
-                1 => {
+                Block::Cpu => {
                     if drew_section && !strip && e[6] && y > 8 {
                         self.rect(12, y + 4, w - 24, 1, colors.tile);
                         y += 7;
@@ -3474,7 +3631,7 @@ impl Canvas {
                         drew_section = true;
                     }
                 }
-                _ => {
+                Block::Ram => {
                     if drew_section && !strip && e[12] && y > 8 {
                         self.rect(12, y + 4, w - 24, 1, colors.tile);
                         y += 7;
@@ -3530,6 +3687,10 @@ impl Canvas {
                         );
                         y += 22;
                     }
+                    drew_section |= y > before;
+                }
+                Block::RamApps => {
+                    let before = y;
                     y = table(false, y);
                     if y > before {
                         drew_section = true;
@@ -3773,12 +3934,16 @@ fn memory(v: Option<u64>, cap: Option<u64>) -> String {
         _ => "—".into(),
     }
 }
-fn plot_x(idx: usize, count: usize, left: i32, width: i32) -> i32 {
-    if count <= 1 {
-        left + width / 2
-    } else {
-        left + ((idx as i64 * (width - 1) as i64) / (count - 1) as i64) as i32
+// CSV bins contain equal frame counts, not equal elapsed durations.
+// Use the same time coordinate for curves, markers, comparison and hit testing.
+fn time_fraction(s: &crate::analysis::SessionData, idx: usize) -> f64 {
+    if s.bins.len() <= 1 || s.duration_s <= 0. {
+        return 0.5;
     }
+    (s.bins[idx].t_s / s.duration_s).clamp(0., 1.)
+}
+fn plot_x(idx: usize, session: &crate::analysis::SessionData, left: i32, width: i32) -> i32 {
+    left + (time_fraction(session, idx) * f64::from(width - 1)).round() as i32
 }
 fn plot_y(value: f64, vmax: f64, top: i32, height: i32) -> i32 {
     if vmax <= 0.0 || height <= 1 {
@@ -3793,7 +3958,14 @@ unsafe fn fill_rect_px(dc: HDC, r: RECT, color: u32) {
         DeleteObject(brush);
     }
 }
-unsafe fn fill_area(dc: HDC, area: RECT, vmax: f64, color: u32, values: &[Option<f64>]) {
+unsafe fn fill_area(
+    dc: HDC,
+    area: RECT,
+    session: &crate::analysis::SessionData,
+    vmax: f64,
+    color: u32,
+    values: &[Option<f64>],
+) {
     let width = area.right - area.left;
     let height = area.bottom - area.top;
     if vmax <= 0.0 || values.is_empty() || width <= 0 || height <= 0 {
@@ -3825,8 +3997,8 @@ unsafe fn fill_area(dc: HDC, area: RECT, vmax: f64, color: u32, values: &[Option
             ) else {
                 continue;
             };
-            let x0 = plot_x(i, values.len(), area.left, width);
-            let x1 = plot_x(i + 1, values.len(), area.left, width).min(area.right);
+            let x0 = plot_x(i, session, area.left, width);
+            let x1 = plot_x(i + 1, session, area.left, width).min(area.right);
             let y0 = plot_y(v0, vmax, area.top, height);
             let y1 = plot_y(v1, vmax, area.top, height);
             let span = (x1 - x0).max(1) as f64;
@@ -3851,6 +4023,7 @@ unsafe fn fill_area(dc: HDC, area: RECT, vmax: f64, color: u32, values: &[Option
 unsafe fn stroke_series(
     dc: HDC,
     area: RECT,
+    session: &crate::analysis::SessionData,
     vmax: f64,
     stroke: i32,
     color: u32,
@@ -3885,7 +4058,7 @@ unsafe fn stroke_series(
         for (i, item) in values.iter().enumerate() {
             if let Some(v) = item.filter(|v| v.is_finite()) {
                 pts.push(POINT {
-                    x: plot_x(i, values.len(), area.left, width),
+                    x: plot_x(i, session, area.left, width),
                     y: plot_y(v, vmax, area.top, height),
                 });
             } else {
@@ -3929,38 +4102,30 @@ pub fn is_header_drag(analyzer_active: bool, x: i32, y: i32) -> bool {
                 || (816..960).contains(&x)))
     }
 }
-fn comparison_index(cursor: usize, count: usize, other: usize) -> usize {
-    if count < 2 || other < 2 {
-        return 0;
+fn nearest_bin(s: &crate::analysis::SessionData, fraction: f64) -> usize {
+    let t = s.duration_s * fraction.clamp(0., 1.);
+    let i = s.bins.partition_point(|b| b.t_s < t);
+    if i == 0 {
+        0
+    } else if i == s.bins.len() || t - s.bins[i - 1].t_s <= s.bins[i].t_s - t {
+        i - 1
+    } else {
+        i
     }
-    ((cursor.min(count - 1) as f64 / (count - 1) as f64) * (other - 1) as f64).round() as usize
-}
-
-#[test]
-fn comparison_cursor_tracks_the_same_plot_position() {
-    assert_eq!(comparison_index(0, 1, 40), 0);
-    assert_eq!(comparison_index(3, 7, 11), 5);
-    assert_eq!(comparison_index(6, 7, 2), 1);
-    assert_eq!(comparison_index(6, 7, 1), 0);
 }
 
 pub fn benchmarks_hover(state: &mut crate::analysis::AnalyzerState, x: i32, y: i32) -> bool {
+    if state.pinned {
+        return false;
+    }
+    chart_position(state, x, y)
+}
+fn chart_position(state: &mut crate::analysis::AnalyzerState, x: i32, y: i32) -> bool {
     if (68..634).contains(&x) && ((140..380).contains(&y) || (438..592).contains(&y)) {
-        if let Some(n) = state
-            .session
-            .as_ref()
-            .map(|s| s.bins.len())
-            .filter(|&n| n > 0)
-        {
-            let idx = if n == 1 {
-                0
-            } else {
-                (((x - 68) as f64 / 565.0) * (n - 1) as f64)
-                    .round()
-                    .clamp(0.0, (n - 1) as f64) as usize
-            };
-            state.set_cursor(idx);
-        }
+        let Some(session) = state.session.as_ref().filter(|s| !s.bins.is_empty()) else {
+            return false;
+        };
+        state.set_cursor(nearest_bin(session, f64::from(x - 68) / 565.));
         return true;
     }
     false
@@ -3995,7 +4160,13 @@ pub fn benchmarks_click(state: &mut crate::analysis::AnalyzerState, x: i32, y: i
         state.toggle_chart_mode();
         return Action::None;
     }
-    if benchmarks_hover(state, x, y) {
+    if (32..196).contains(&x) && (112..136).contains(&y) {
+        state.metric = state.metric.next();
+        state.revision = state.revision.wrapping_add(1);
+        return Action::None;
+    }
+    if chart_position(state, x, y) {
+        state.toggle_pin();
         return Action::None;
     }
     if (680..932).contains(&x) && (528..590).contains(&y) && (y - 528) % 32 < 28 {
@@ -4007,6 +4178,9 @@ pub fn benchmarks_click(state: &mut crate::analysis::AnalyzerState, x: i32, y: i
             .map(|e| e.bin_index)
         {
             state.set_cursor(bin_idx);
+            if !state.pinned {
+                state.toggle_pin();
+            }
         }
     }
     Action::None
@@ -4239,6 +4413,34 @@ fn adjust(p: &mut Layout, id: usize, full: bool) {
 fn click(c: &mut Config, x: i32, y: i32) -> Action {
     menu_click(c, x, y, false)
 }
+const BLOCK_TOP: i32 = 140;
+const BLOCK_STEP: i32 = 53;
+fn block_at(y: i32) -> Option<usize> {
+    let offset = y - BLOCK_TOP;
+    ((0..7 * BLOCK_STEP).contains(&offset) && offset % BLOCK_STEP < 45)
+        .then_some((offset / BLOCK_STEP) as usize)
+}
+fn move_block(c: &mut Config, from: usize, to: usize) {
+    if from == to {
+        return;
+    }
+    let extra = &mut c.layouts[c.current].extra;
+    let mut order = extra.block_layout(c.block_order);
+    if from < to {
+        order[from..=to].rotate_left(1);
+    } else {
+        order[to..=from].rotate_right(1);
+    }
+    extra.blocks = Some(order);
+}
+pub fn drag_block(c: &mut Config, y: i32) {
+    if let Some(from) = c.dragging
+        && let Some(to) = block_at(y)
+    {
+        move_block(c, from, to);
+        c.dragging = Some(to);
+    }
+}
 pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
     c.listening = None;
     if (816..960).contains(&x) && (12..44).contains(&y) {
@@ -4259,6 +4461,7 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
                 c.general = false;
                 c.alerts_page = false;
                 c.edit_rows = false;
+                c.edit_blocks = false;
                 c.sensor_page = !c.sensor_page;
                 Action::SensorPage
             }
@@ -4271,6 +4474,17 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
             476..620 => Action::Diagnostic,
             _ => Action::None,
         };
+    }
+    if !advanced
+        && !c.general
+        && !c.sensor_page
+        && (436..620).contains(&x)
+        && (550..581).contains(&y)
+    {
+        c.sensor_page = true;
+        c.edit_blocks = true;
+        c.edit_rows = false;
+        return Action::SensorPage;
     }
     if c.general && c.alerts_page && y < 590 {
         if (58..90).contains(&y) {
@@ -4373,6 +4587,27 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
     if c.sensor_page && y < 590 {
         if (58..94).contains(&y) && (20..620).contains(&x) && (x - 20) % 204 < 192 {
             c.current = ((x - 20) / 204) as usize;
+            return Action::None;
+        }
+        if c.edit_blocks {
+            if let Some(pos) = block_at(y) {
+                match x {
+                    20..496 => c.dragging = Some(pos),
+                    502..548 if pos > 0 => move_block(c, pos, pos - 1),
+                    558..604 if pos < 6 => move_block(c, pos, pos + 1),
+                    _ => {}
+                }
+            } else if (516..552).contains(&y) {
+                match x {
+                    20..208 => c.edit_blocks = false,
+                    354..620 => c.layouts[c.current].extra.blocks = None,
+                    _ => {}
+                }
+            }
+            return Action::None;
+        }
+        if !c.edit_rows && (330..610).contains(&x) && (554..584).contains(&y) {
+            c.edit_blocks = true;
             return Action::None;
         }
         let current = c.current;
@@ -5306,6 +5541,17 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
         std::path::PathBuf::from("frames-1000-10.csv"),
         std::path::PathBuf::from("frames-2000-10.csv"),
     ];
+    let mut uneven = make_session("A", false);
+    uneven.bins.truncate(3);
+    uneven.duration_s = 10.;
+    for (bin, t) in uneven.bins.iter_mut().zip([0.25, 1., 10.]) {
+        bin.t_s = t;
+    }
+    assert_eq!(plot_x(1, &uneven, 10, 501), 60);
+    assert_eq!(nearest_bin(&uneven, 0.1), 1);
+    assert_eq!(nearest_bin(&uneven, 0.6), 2);
+    assert_eq!(nearest_bin(&uneven, 1.), 2);
+    assert_eq!(nearest_bin(&uneven, 0.), 0);
     state.session = Some(make_session("A", false));
     assert_eq!(canvas.benchmarks(&cfg, &state), MENU);
 
@@ -5346,6 +5592,29 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
     assert_eq!(state.revision, rev);
     benchmarks_click(&mut state, 740, 540);
     assert_eq!(state.cursor, 10);
+    assert!(state.pinned);
+    assert!(!benchmarks_hover(&mut state, 510, 210));
+    assert_eq!(state.cursor, 10);
+    benchmarks_click(&mut state, 510, 210);
+    assert!(!state.pinned);
+    for (i, metric) in [
+        crate::analysis::FrameMetric::Mean,
+        crate::analysis::FrameMetric::Peak,
+        crate::analysis::FrameMetric::Fps,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        benchmarks_click(&mut state, 80, 120);
+        assert_eq!(state.metric, metric);
+        let bin = &state.session.as_ref().unwrap().bins[25];
+        assert_eq!(
+            metric.value(bin),
+            [bin.avg_ms, bin.max_ms, 1000. / bin.avg_ms][i]
+        );
+        canvas.benchmarks(&cfg, &state);
+        save_preview(&canvas, 150 + i, MENU.0, MENU.1);
+    }
 
     // Battery & Power mode preview + toggle hit-test
     let mut bat_session = make_session("A", true);
@@ -5510,4 +5779,52 @@ fn alerts_page_controls_and_font_order_persist() {
     assert_eq!(legacy.alerts, AlertConfig::default());
     assert!(legacy.font_family.is_empty());
     crate::locale::Language::Auto.activate();
+}
+
+#[test]
+fn layout_editor_drag_arrows_and_inheritance() {
+    use Block::*;
+    let mut c = Config {
+        sensor_page: true,
+        block_order: 1,
+        ..Default::default()
+    };
+    let old = c.clone();
+    click(&mut c, 400, 566);
+    assert!(c.edit_blocks);
+    click(&mut c, 80, 155);
+    drag_block(&mut c, 155 + BLOCK_STEP * 6);
+    assert_eq!(
+        c.layouts[0].extra.blocks,
+        Some([Cpu, Gpu, Vram, VideoApps, Ram, RamApps, Graph])
+    );
+    drag_block(&mut c, -20);
+    assert_eq!(c.dragging, Some(6));
+    c.dragging = None;
+    click(&mut c, 520, 155 + BLOCK_STEP * 6);
+    assert_eq!(c.layouts[0].extra.blocks.unwrap()[5], Graph);
+    assert_eq!(c.layouts[1..], old.layouts[1..]);
+    let saved = c.applied(&old);
+    assert!(!saved.edit_blocks);
+    assert_eq!(saved.layouts, c.layouts);
+    let canvas = Canvas::new(null_mut()).unwrap();
+    crate::locale::Language::Russian.activate();
+    canvas.settings(&c, false, "ok", &[], "");
+    save_preview(&canvas, 140, MENU.0, MENU.1);
+    click(&mut c, 440, 531);
+    assert_eq!(c.layouts, old.layouts);
+    click(&mut c, 60, 533);
+    assert!(!c.edit_blocks);
+}
+
+#[test]
+fn editor_shortcut_keeps_the_active_profile() {
+    let mut cfg = Config {
+        current: 2,
+        ..Default::default()
+    };
+    let saved = cfg.clone();
+    assert!(matches!(click(&mut cfg, 520, 564), Action::SensorPage));
+    assert!(cfg.edit_blocks && cfg.sensor_page);
+    assert_eq!(cfg.applied(&saved), saved);
 }

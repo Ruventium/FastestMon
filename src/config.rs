@@ -152,6 +152,8 @@ impl SensorFields {
 pub struct Extra {
     pub gpu: String,
     pub sensor_fields: SensorFields,
+    // None follows the global preset, including profiles saved before 1.4.
+    pub blocks: Option<[Block; 7]>,
     pub display_latency: bool,
     pub input_latency: bool,
     // 0 preserves automatic sizing. Other widths set a minimum logical width.
@@ -235,9 +237,37 @@ impl AlertConfig {
             && REPEAT_MINUTES.contains(&self.repeat_min)
     }
 }
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Block {
+    Graph,
+    Gpu,
+    Vram,
+    VideoApps,
+    Cpu,
+    Ram,
+    RamApps,
+}
+
 impl Extra {
+    pub fn block_layout(&self, preset: u8) -> [Block; 7] {
+        use Block::*;
+        self.blocks.unwrap_or(match preset {
+            1 => [Graph, Cpu, Gpu, Vram, VideoApps, Ram, RamApps],
+            2 => [Graph, Ram, RamApps, Cpu, Gpu, Vram, VideoApps],
+            3 => [Graph, Gpu, Vram, VideoApps, Ram, RamApps, Cpu],
+            4 => [Graph, Cpu, Ram, RamApps, Gpu, Vram, VideoApps],
+            5 => [Graph, Ram, RamApps, Gpu, Vram, VideoApps, Cpu],
+            _ => [Graph, Gpu, Vram, VideoApps, Cpu, Ram, RamApps],
+        })
+    }
     fn valid(&self) -> bool {
-        self.driver <= 4
+        self.blocks.is_none_or(|order| {
+            order
+                .iter()
+                .enumerate()
+                .all(|(i, b)| !order[..i].contains(b))
+        }) && self.driver <= 4
             && self.sensor_fields.valid()
             && [0, 340, 400, 480].contains(&self.overlay_width)
             && self.section_colors.iter().all(|&v| v <= 5)
@@ -282,6 +312,10 @@ pub struct Config {
     pub sensor_page: bool,
     #[serde(skip)]
     pub edit_rows: bool,
+    #[serde(skip)]
+    pub edit_blocks: bool,
+    #[serde(skip)]
+    pub dragging: Option<usize>,
     pub current: usize,
     pub layouts: [Layout; 3],
 }
@@ -334,6 +368,8 @@ impl Default for Config {
             alerts_page: false,
             sensor_page: false,
             edit_rows: false,
+            edit_blocks: false,
+            dragging: None,
             layouts: [game, strip, full],
         }
     }
@@ -492,6 +528,8 @@ impl Config {
         result.alerts_page = false;
         result.sensor_page = false;
         result.edit_rows = false;
+        result.edit_blocks = false;
+        result.dragging = None;
         result
     }
     pub fn cycle(&mut self) {
@@ -664,4 +702,18 @@ fn sensor_order_rejects_duplicates_cross_section_moves_and_unsupported_sources()
     f.order = SensorFields::ORDER;
     f.wddm[1] = true;
     assert!(!f.valid());
+}
+
+#[test]
+fn block_layout_migrates_all_presets_and_rejects_duplicates() {
+    let mut e: Extra = serde_json::from_str("{}").unwrap();
+    let orders: Vec<_> = (0..6).map(|id| e.block_layout(id)).collect();
+    for (i, order) in orders.iter().enumerate() {
+        assert!(!orders[..i].contains(order));
+        e.blocks = Some(*order);
+        assert!(e.valid());
+        assert_eq!(e.block_layout(0), *order);
+    }
+    e.blocks = Some([Block::Gpu; 7]);
+    assert!(!e.valid());
 }

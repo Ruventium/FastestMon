@@ -1,5 +1,5 @@
 ﻿# Exercise an isolated copy. Never attach to an existing user session.
-param([switch]$Standalone,[ValidateSet('Auto','English','Russian')][string]$Interface='Auto')
+param([switch]$Standalone,[switch]$RequireFrames,[ValidateSet('Auto','English','Russian')][string]$Interface='Auto')
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $dir=New-Item -ItemType Directory -Path "$root/target/Тест диагностики $([guid]::NewGuid())"
@@ -89,6 +89,7 @@ try{
     $data.frames
     if (!$data.status) { throw 'Missing measurement verdict' }
     if ($data.status -ne 'ok') {
+        if ($RequireFrames) { throw "Frame measurement failed: $($data.status)" }
         Write-Warning "Report generated but frame measurement failed: $($data.status). Check hardware results before release."
     }
     $data.status

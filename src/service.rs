@@ -240,6 +240,9 @@ impl Stream {
 // slow repaint can be distinguished using an ordinary diagnostic report.
 #[derive(Default)]
 struct Counters {
+    raw_events: AtomicU32,
+    intervals: AtomicU32,
+    max_batch: AtomicU32,
     skipped_history: AtomicU32,
     flush_status: AtomicU32,
     longest_call_us: AtomicU32,
@@ -258,12 +261,15 @@ impl Service {
     pub fn diagnostics(&self) -> String {
         let c = &self.counters;
         format!(
-            "sdk_prestart={} sdk_flush_rc={} sdk_max_call_us={} sdk_max_gap_ms={} sdk_queue_drops={}",
+            "sdk_prestart={} sdk_flush_rc={} sdk_max_call_us={} sdk_max_gap_ms={} sdk_queue_drops={} sdk_raw={} sdk_intervals={} sdk_max_batch={}",
             c.skipped_history.load(Relaxed),
             c.flush_status.load(Relaxed),
             c.longest_call_us.load(Relaxed),
             c.longest_gap_ms.load(Relaxed),
-            c.dropped.load(Relaxed)
+            c.dropped.load(Relaxed),
+            c.raw_events.load(Relaxed),
+            c.intervals.load(Relaxed),
+            c.max_batch.load(Relaxed)
         )
     }
     #[cfg(test)]
@@ -322,6 +328,10 @@ impl Service {
                 if rc != 0 || count as usize > LIMIT {
                     break;
                 }
+                if count > 0 {
+                    stats.raw_events.fetch_add(count, Relaxed);
+                    stats.max_batch.fetch_max(count, Relaxed);
+                }
                 if display && count > 0 {
                     let mut events = decoder.decode(&s, &buf, count as usize);
                     if !events.is_empty() {
@@ -345,6 +355,7 @@ impl Service {
                     }
                     let chain = read(s.chain);
                     if let Some(ms) = stream.interval(chain, stamp, s.frequency) {
+                        stats.intervals.fetch_add(1, Relaxed);
                         match sender.try_send(crate::frames::Interval {
                             ms,
                             clock: Some((stamp, s.frequency)),

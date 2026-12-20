@@ -38,7 +38,7 @@ foreach($script in 'Package-Portable','Build-Installer','Package-Source','Test-P
     }
 }
 & "$PSScriptRoot/Test-Docs.ps1" -Archives
-& $ps @psArgs -File "$PSScriptRoot/Test-Diagnostics.ps1" -Standalone
+& $ps @psArgs -File "$PSScriptRoot/Test-Diagnostics.ps1" -Standalone -RequireFrames
 if ($LASTEXITCODE) { throw 'Standalone diagnostics failed' }
 & "$PSScriptRoot/Test-Release.ps1" -Install:$Install -UpgradeFrom $UpgradeFrom
 Assert-TestedBinary

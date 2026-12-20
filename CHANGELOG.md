@@ -1,3 +1,21 @@
+# FastestMon 1.5.0
+
+- Known limitation — SDK fallback may deliver frames in bursts about a second apart.
+- Optional FastestMon Capture service for standard accounts. CPU telemetry via PawnIO can still require elevation.
+- Optional elevated tray startup for the installing administrator. Portable builds do not register tasks or services.
+
+- Switch the upper chart between FPS, mean frame time and longest frame per interval. Click or press Space to pin the cursor. Home and End jump to the first and last samples.
+- Use elapsed frame time for curves, events, cursor hit testing and A/B alignment. Equal frame counts can span different durations.
+- Group controls on the main page and open the layout editor directly.
+- Flag packet gaps from 500 ms. Game checks now log the returned batch span, longest frame and source change.
+
+## Also included from the 1.4 preview
+
+- Retry once if the SDK connects without delivering frames while ETW access is denied. Release packaging now stops on failed frame measurements.
+- Drag seven overlay blocks within each profile or move them with arrows. Reset to follow the global order.
+- Show the manual frame generation multiplier separately from automatic estimates.
+- Drop stale display intervals and latency samples on stream recovery. Reject mixed XeFG and AFMF labels in one measurement window.
+
 # FastestMon 1.3.0 · 2026-12-20
 
 - Reorder 10 GPU and 3 CPU metrics within their sections per profile. Existing layouts keep their defaults.

@@ -82,6 +82,9 @@ impl Tracker {
     // Independent clocks must agree on the output rate. Discard repeated
     // frames, unstable cadence and non-integral simulation/display ratios.
     pub fn corroborate(&self, base: f64, present_ms: f64) -> Option<(f64, f64)> {
+        if !base.is_finite() || base <= 0. || !present_ms.is_finite() || present_ms <= 0. {
+            return None;
+        }
         let mut elapsed = 0.;
         let mut count = 0;
         let mut squares = 0.;
@@ -153,14 +156,27 @@ impl Tracker {
         self.fresh.clear();
     }
 
+    fn clear_timeline(&mut self) {
+        self.last = None;
+        self.recent.clear();
+        self.fresh.clear();
+        self.display_latency.values.clear();
+        self.input_latency.values.clear();
+    }
+
     fn ingest(&mut self, events: Vec<DisplayEvent>) {
         let now = Instant::now();
+        // A stalled worker may resume before the next empty poll. Never blend
+        // its old display clock or input samples into a new burst.
+        if self
+            .last
+            .is_some_and(|t| now.saturating_duration_since(t) > Duration::from_millis(1800))
+        {
+            self.clear_timeline();
+        }
         for DisplayEvent { kind, ms, latency } in events {
             if kind == RESET {
-                self.recent.clear();
-                self.fresh.clear();
-                self.display_latency.values.clear();
-                self.input_latency.values.clear();
+                self.clear_timeline();
                 continue;
             }
             self.last = Some(now);
@@ -181,7 +197,7 @@ impl Tracker {
             .last
             .is_some_and(|at| at.elapsed() > Duration::from_millis(1800))
         {
-            self.recent.clear();
+            self.clear_timeline();
         }
         rates(&self.recent)
     }
@@ -217,9 +233,7 @@ impl Tracker {
                 Ok(events) => self.ingest(events),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.stop_external();
-                    self.recent.clear();
-                    self.display_latency.values.clear();
-                    self.input_latency.values.clear();
+                    self.clear_timeline();
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
             }
@@ -229,11 +243,18 @@ impl Tracker {
 }
 
 fn rates(events: &VecDeque<(u32, f64)>) -> Option<(f64, f64)> {
+    let mut provider = None;
     let (mut app, mut generated, mut elapsed) = (0, 0, 0.);
     for &(kind, ms) in events.iter().rev() {
         match kind {
             APP => app += 1,
-            XEFG | AFMF => generated += 1,
+            XEFG | AFMF => {
+                if provider.is_some_and(|id| id != kind) {
+                    return None;
+                }
+                provider = Some(kind);
+                generated += 1;
+            }
             _ => return None,
         }
         elapsed += ms;
@@ -458,4 +479,29 @@ fn shared_stream_keeps_single_sdk_owner_and_resets_for_other_pid() {
     assert_eq!(tracker.latency().display_ms, Some(22.));
     assert_eq!(tracker.poll_shared(43, true, Vec::new()), None);
     assert_eq!(tracker.latency(), Latency::default());
+}
+
+#[test]
+fn a_resumed_stream_drops_old_frames_and_latency_before_ingest() {
+    let mut t = Tracker {
+        last: Some(Instant::now() - Duration::from_secs(2)),
+        latency_enabled: true,
+        ..Default::default()
+    };
+    t.display_latency.observe(Some(32.), Instant::now());
+    for _ in 0..20 {
+        t.recent.extend([(XEFG, 10.), (APP, 10.)]);
+    }
+    assert!(rates(&t.recent).is_some());
+    t.recent.push_back((AFMF, 10.));
+    assert!(rates(&t.recent).is_none());
+    t.ingest(vec![DisplayEvent {
+        kind: APP,
+        ms: 8.,
+        latency: Latency::default(),
+    }]);
+    assert_eq!(t.recent.len(), 1);
+    assert_eq!(t.fresh, vec![8.]);
+    assert_eq!(t.latency(), Latency::default());
+    assert!(t.corroborate(f64::NAN, 8.).is_none());
 }

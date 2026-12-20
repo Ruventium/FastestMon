@@ -2,15 +2,21 @@
 
 # FastestMon
 
-[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.3.0) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
+[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.5.0) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
 
 Lightweight native Windows x64 gaming performance overlay written in Rust with zero game DLL injection.
+
+**Capture** · The optional FastestMon Capture service enables ETW for standard accounts. The backup SDK can delay graph updates by about a second. PawnIO may require administrator rights.
+
+**1.5.0** · Switch between FPS, mean and peak frame time. Click to pin a point on both charts and use the arrow keys to inspect adjacent samples.
+
+**Layout editor** · Open F10 → Sensors → Layout editor. Drag the seven blocks, use arrows for fine adjustments, then apply.
 
 ## Highlights
 
 - **New in 1.3** — open Sensors → Order and sources to rearrange GPU and CPU metrics or override six overlay readings with WDDM. Hover over a chart to inspect both runs at the same relative position. Try the Plum theme in General.
 
-- **Zero-injection capture & API badge:** DXGI / DxgKrnl ETW frame tracking with seamless PresentMon fallback, active swapchain selection across multi-window titles, active Graphics API detection (`DX12` / `Vulkan` / `DX11` / `DX10` / `OpenGL` / `DX9`), and rolling 1% / 0.1% lows preserved across handoffs.
+- **Zero-injection capture & API badge:** DXGI / DxgKrnl ETW frame tracking with automatic PresentMon fallback, active swapchain selection across multi-window titles, active Graphics API detection (`DX12` / `Vulkan` / `DX11` / `DX10` / `OpenGL` / `DX9`), and rolling 1% / 0.1% lows preserved across handoffs.
 - **Hardware telemetry & FPS limiter:** Intel Arc (`IGCL`), NVIDIA (`NVML`, including `THM`/`PWR`/`HW` throttle flags, plus driver-level `NVIDIA DRS` FPS limit without injection), AMD Radeon (`ADL2` read-only telemetry with `WDDM` fallback), optional Intel/AMD `PawnIO` (`CPU Package / Tctl`, package power, Intel `THROT` bit), per-core `P/E/LPE` clocks, DDR/MT/s rate, and battery discharge watts/runtime (`CallNtPowerInformation`).
 - **Frame generation** — `110 (55) FPS` means 110 displayed frames/s including 55 application frames/s. Supports XeFG and AFMF tags from the local PresentMon SDK. Approximate readings based on simulation markers, presentation cadence or manual ratios are marked ≈FG. Automatic detection depends on the game and driver.
 - **Profile sensor controls** (1.2.0) — choose individual GPU/CPU readings, overlay width, section colors, alerts, block order, and fonts. Optional SDK display and input latency is recorded when available.
@@ -21,16 +27,16 @@ Lightweight native Windows x64 gaming performance overlay written in Rust with z
 
 Verified across Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` Zen 2, `Ryzen 5 7500F` Zen 4), and NVIDIA (`RTX 3060`). [Measurements log](docs/RESULTS.md).
 
-## Download [1.3.0](https://github.com/Ruventium/FastestMon/releases/tag/v1.3.0)
+## Download [1.5.0](https://github.com/Ruventium/FastestMon/releases/tag/v1.5.0)
 
 | Purpose | File |
 |---|---|
-| Per-user or all-users installer | [Installer](https://github.com/Ruventium/FastestMon/releases/download/v1.3.0/FastestMon-1.3.0-windows-x64-setup.exe) |
-| Run without installation | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.3.0/FastestMon-1.3.0-windows-x64-portable.zip) |
-| Single-file PC diagnostics | [Diagnostics](https://github.com/Ruventium/FastestMon/releases/download/v1.3.0/FastestMon-Diagnostics.exe) |
-| Verify downloads (`Get-FileHash`) | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.3.0/SHA256SUMS.txt) |
+| Per-user or all-users installer | [Installer](https://github.com/Ruventium/FastestMon/releases/download/v1.5.0/FastestMon-1.5.0-windows-x64-setup.exe) |
+| Run without installation | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.5.0/FastestMon-1.5.0-windows-x64-portable.zip) |
+| Single-file PC diagnostics | [Diagnostics](https://github.com/Ruventium/FastestMon/releases/download/v1.5.0/FastestMon-Diagnostics.exe) |
+| Verify downloads (`Get-FileHash`) | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.5.0/SHA256SUMS.txt) |
 
-> Current builds are unsigned. The code signing status is documented in [SECURITY.md](SECURITY.md) (verify `v1.3.0` against `SHA256SUMS.txt`). Windowed or borderless fullscreen is recommended; exclusive fullscreen may hide desktop overlays.
+> Current builds are unsigned. The code signing status is documented in [SECURITY.md](SECURITY.md) (verify `v1.5.0` against `SHA256SUMS.txt`). Windowed or borderless fullscreen is recommended; exclusive fullscreen may hide desktop overlays.
 
 ## Quick Start
 
