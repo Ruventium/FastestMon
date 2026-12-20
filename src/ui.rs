@@ -390,19 +390,19 @@ impl Canvas {
                     crate::locale::tr("Start at sign-in", "Запускать при входе в Windows"),
                     toggle(c.startup),
                     crate::locale::tr(
-                        "The shortcut points to this copy of FastestMon. Keep it in this folder.",
-                        "Ярлык ведёт к этой копии FastestMon. Не перемещайте её после настройки.",
+                        "Uses the sign-in task if configured, otherwise a startup shortcut.",
+                        "Используется настроенное задание Windows или ярлык автозагрузки.",
                     ),
                 ),
                 (
                     crate::locale::tr(
-                        "Ask for administrator access",
-                        "Запрашивать права администратора",
+                        "Administrator access",
+                        "Права администратора",
                     ),
                     toggle(c.elevate),
                     crate::locale::tr(
-                        "Ask when applying and at launch. Decline to keep standard access.",
-                        "Запрос при применении и запуске. Отказ оставит обычный доступ.",
+                        "Manual launch asks for UAC. A configured sign-in task runs without a prompt.",
+                        "При ручном запуске — запрос UAC. Через настроенное задание — без запроса.",
                     ),
                 ),
             ]

@@ -80,6 +80,15 @@ fn open_benchmarks_folder(window: HWND, root: &std::path::Path) -> std::io::Resu
 }
 
 fn main() {
+    if let Some(arg) = std::env::args_os().nth(1)
+        && (arg == "--install-logon" || arg == "--remove-logon")
+    {
+        if let Err(e) = startup::logon::configure(arg == "--remove-logon") {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return;
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|v| v == "--capture-service")
@@ -189,7 +198,7 @@ fn run() -> Result<(), String> {
                 error = e;
             }
         }
-        cfg.startup = startup::enabled().unwrap_or(false);
+        cfg.startup = startup::enabled(&mut cfg.elevate).unwrap_or(false);
     }
     let mut focus = visibility::Focus::default();
     let mut eligible = false;
@@ -837,16 +846,17 @@ fn run() -> Result<(), String> {
                         settings = true;
                         continue;
                     }
-                    let startup_changed = cfg.startup != draft.startup;
+                    let startup_changed = cfg.startup != draft.startup
+                        || (draft.startup && cfg.elevate != draft.elevate);
                     let result = if startup_changed {
-                        startup::set(draft.startup).map(|_| ())
+                        startup::set(draft.startup, draft.elevate).map(|_| ())
                     } else {
                         Ok(())
                     };
                     match result.and_then(|()| {
                         candidate.save(&path).inspect_err(|_| {
                             if startup_changed {
-                                let _ = startup::set(cfg.startup);
+                                let _ = startup::set(cfg.startup, cfg.elevate);
                             }
                         })
                     }) {

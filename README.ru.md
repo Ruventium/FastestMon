@@ -2,13 +2,15 @@
 
 # FastestMon
 
-[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.3.0) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
+[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.5.0) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
 
 Лёгкий игровой оверлей производительности для Windows x64 на Rust без инжекта DLL в процесс игры. Показывает FPS, время кадра, графический API (`DX12` / `Vulkan` / `DX11` / `DX10` / `OpenGL` / `DX9`), скользящие 1% и 0,1% Low, живой график кадра, датчики CPU и GPU (`IGCL`, `NVML` + `DRS`, `ADL2`, `WDDM`, `PawnIO`), ваттность и прогноз батареи, расход RAM и VRAM по процессам (с отделением `DWM` / `CSRSS`), три профиля макетов, перетаскиваемые настройки, встроенный анализатор CSV-замеров с графиками (`FPS`, `Нагрев`, `Питание · Вт`) и сравнением `A vs B`, привязку к приложениям, проверку обновлений, русский/английский интерфейс и 5 тем.
 
-**Предварительная версия 1.5** · [Анализ замеров](docs/GUIDE.md#анализ-замеров-в-15) с графиками FPS, среднего и максимального времени кадра и фиксацией курсора.
+**Захват** · Служба FastestMon Capture позволяет получать ETW без повышения прав интерфейса. При переходе на резервный SDK график иногда запаздывает примерно на секунду. Для PawnIO могут потребоваться права администратора.
 
-**Предварительная версия 1.4** · F10 → Датчики → [Конструктор блоков](docs/GUIDE.md#конструктор-блоков). Ссылки ниже ведут на стабильную 1.3.0.
+**1.5.0** · [Анализ замеров](docs/GUIDE.md#анализ-замеров-в-15) с графиками FPS, среднего и максимального времени кадра и фиксацией курсора.
+
+**Настройка оверлея** · F10 → Датчики → [Конструктор блоков](docs/GUIDE.md#конструктор-блоков).
 
 В 1.3.0 появились [порядок датчиков и выбор источников](docs/GUIDE.md#порядок-и-источники), сравнение FPS под курсором и тема «Слива».
 
@@ -20,14 +22,14 @@
 
 Встроенная диагностика (`FastestMon-Diagnostics.exe`) автоматически выполняет 12-секундный тест DirectX 11 и 4-секундную фазу нагрузки GPU+CPU (`--load`), проверяя переключение `ETW → PresentMon → ETW`, вместимость оверлея на всех мониторах с DPI, согласованность `RAM / VRAM / WDDM`, `PawnIO` и датчики GPU. Работа подтверждена на Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700`, `Ryzen 5 7500F`) и NVIDIA (`RTX 3060`). [Замеры по версиям](docs/RESULTS.md).
 
-## Скачать [1.3.0](https://github.com/Ruventium/FastestMon/releases/tag/v1.3.0)
+## Скачать [1.5.0](https://github.com/Ruventium/FastestMon/releases/tag/v1.5.0)
 
 | Задача | Файл |
 |---|---|
-| Установить для одного или всех пользователей | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v1.3.0/FastestMon-1.3.0-windows-x64-setup.exe) |
-| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.3.0/FastestMon-1.3.0-windows-x64-portable.zip) |
-| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v1.3.0/FastestMon-Diagnostics.exe) |
-| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.3.0/SHA256SUMS.txt) |
+| Установить для одного или всех пользователей | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v1.5.0/FastestMon-1.5.0-windows-x64-setup.exe) |
+| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.5.0/FastestMon-1.5.0-windows-x64-portable.zip) |
+| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v1.5.0/FastestMon-Diagnostics.exe) |
+| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.5.0/SHA256SUMS.txt) |
 
 > Текущие сборки без цифровой подписи. Статус описан в [SECURITY.md](SECURITY.md) (сверяйте загрузки с `SHA256SUMS.txt`). Рекомендуется оконный или безрамочный режим. Эксклюзивный полный экран может скрывать оверлей.
 

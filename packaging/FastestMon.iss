@@ -42,6 +42,8 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
+english.LogonFailed=Could not update the sign-in task. Check FastestMon in Task Scheduler.
+russian.LogonFailed=Не удалось обновить автозапуск. Проверьте задание FastestMon в Планировщике Windows.
 english.CaptureTask=Enable background FPS capture without elevating the overlay (preview)
 russian.CaptureTask=Фоновый захват FPS без повышения прав оверлея (предварительная версия)
 english.CaptureFailed=Could not start FastestMon Capture. The regular capture fallback remains available.
@@ -53,14 +55,14 @@ english.PawnFailed=FastestMon is installed. PawnIO could not be installed. You c
 russian.PawnDownload=Проверка и загрузка подписанного установщика PawnIO…
 english.PawnDownload=Downloading and verifying the signed PawnIO installer…
 russian.StartupTask=Запускать FastestMon при входе в Windows
-russian.StartupAdminTask=Запускать FastestMon для всех пользователей с правами администратора (без окна UAC)
+russian.StartupAdminTask=Запускать в трее с правами администратора при входе текущего администратора
 english.StartupNone=Do not start at sign-in
 russian.StartupNone=Не запускать при входе
 russian.StartupStandard=Запускать в трее без повышения прав для всех пользователей
 english.StartupStandard=Start in the tray for all users without elevation
 russian.StartupGroup=Дополнительные параметры:
 english.StartupTask=Start FastestMon when I sign in to Windows
-english.StartupAdminTask=Start FastestMon for all users as administrator (no UAC prompt)
+english.StartupAdminTask=Start in the tray with elevated rights when the current administrator signs in
 english.StartupGroup=Additional options:
 
 [Messages]
@@ -76,7 +78,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "startup"; Description: "{cm:StartupTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked; Check: not IsAdminInstallMode
 Name: "startup_none"; Description: "{cm:StartupNone}"; GroupDescription: "{cm:StartupGroup}"; Flags: exclusive; Check: IsAdminInstallMode
 Name: "startup_standard"; Description: "{cm:StartupStandard}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked exclusive; Check: IsAdminInstallMode
-Name: "startup_admin"; Description: "{cm:StartupAdminTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked exclusive; Check: IsAdminInstallMode
+Name: "startup_admin"; Description: "{cm:StartupAdminTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked exclusive; Check: CanInstallCapture
 
 [Files]
 Source: "{#SourceRoot}target\release\FastestMon.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -107,7 +109,7 @@ Filename: "{app}\FastestMon.exe"; Description: "{cm:LaunchProgram,FastestMon}"; 
 [UninstallRun]
 Filename: "{sys}\sc.exe"; Parameters: "stop FastestMonCapture"; Flags: runhidden; RunOnceId: "StopFastestMonCapture"; Check: OwnsCapture
 Filename: "{sys}\sc.exe"; Parameters: "delete FastestMonCapture"; Flags: runhidden; RunOnceId: "RemoveFastestMonCapture"; Check: OwnsCapture
-Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""FastestMon"" /F"; Flags: runhidden; RunOnceId: "RemoveFastestMonTask"; Check: IsAdminInstallMode
+Filename: "{app}\FastestMon.exe"; Parameters: "--remove-logon"; Flags: runhidden; RunOnceId: "RemoveFastestMonTask"; Check: CanInstallCapture
 
 [Code]
 function CanInstallCapture: Boolean;
@@ -156,52 +158,19 @@ begin
     SuppressibleMsgBox(CustomMessage('CaptureFailed'), mbInformation, MB_OK, IDOK);
 end;
 
-function XmlEscape(const Value: String): String;
-begin
-  Result := Value;
-  StringChangeEx(Result, '&', '&amp;', True);
-  StringChangeEx(Result, '<', '&lt;', True);
-  StringChangeEx(Result, '>', '&gt;', True);
-end;
-
-procedure RegisterElevatedStartupTask;
+procedure ConfigureLogon;
 var
   Code: Integer;
-  XmlPath, ExePath: String;
-  Lines: TArrayOfString;
+  Args: String;
 begin
-  if not IsAdminInstallMode or not WizardIsTaskSelected('startup_admin') then Exit;
-  ExePath := XmlEscape(ExpandConstant('{app}\FastestMon.exe'));
-  XmlPath := ExpandConstant('{tmp}\FastestMon-task.xml');
-  SetArrayLength(Lines, 21);
-  Lines[0]  := '<?xml version="1.0" encoding="UTF-8"?>';
-  Lines[1]  := '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">';
-  Lines[2]  := '  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>';
-  Lines[3]  := '  <Principals><Principal id="Author">';
-  Lines[4]  := '    <GroupId>S-1-5-32-545</GroupId>';
-  Lines[5]  := '    <RunLevel>HighestAvailable</RunLevel>';
-  Lines[6]  := '  </Principal></Principals>';
-  Lines[7]  := '  <Settings>';
-  Lines[8]  := '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>';
-  Lines[9]  := '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>';
-  Lines[10] := '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>';
-  Lines[11] := '    <AllowHardTerminate>false</AllowHardTerminate>';
-  Lines[12] := '    <StartWhenAvailable>true</StartWhenAvailable>';
-  Lines[13] := '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>';
-  Lines[14] := '    <AllowStartOnDemand>true</AllowStartOnDemand>';
-  Lines[15] := '    <Enabled>true</Enabled>';
-  Lines[16] := '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>';
-  Lines[17] := '  </Settings>';
-  Lines[18] := '  <Actions Context="Author"><Exec>';
-  Lines[19] := '    <Command>"' + ExePath + '"</Command>';
-  Lines[20] := '    <Arguments>--startup</Arguments></Exec></Actions></Task>';
-  if SaveStringsToUTF8File(XmlPath, Lines, False) then
-  begin
-    Exec(ExpandConstant('{sys}\schtasks.exe'),
-      '/Create /TN "FastestMon" /XML "' + XmlPath + '" /F',
-      '', SW_HIDE, ewWaitUntilTerminated, Code);
-    DeleteFile(XmlPath);
-  end;
+  if not CanInstallCapture then Exit;
+  if WizardIsTaskSelected('startup_admin') then
+    Args := '--install-logon'
+  else
+    Args := '--remove-logon';
+  if not Exec(ExpandConstant('{app}\FastestMon.exe'), Args, ExpandConstant('{app}'),
+              SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    SuppressibleMsgBox(CustomMessage('LogonFailed'), mbInformation, MB_OK, IDOK);
 end;
 
 // Keep the system driver independent from the per-user monitor. Never install
@@ -220,7 +189,7 @@ var
 begin
   if CurStep <> ssPostInstall then Exit;
   ConfigureCapture;
-  RegisterElevatedStartupTask;
+  ConfigureLogon;
   if WizardSilent then Exit;
   if not WizardIsTaskSelected('pawnio') or not OfferPawnIO then Exit;
   try
