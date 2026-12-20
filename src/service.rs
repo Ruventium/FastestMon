@@ -240,6 +240,7 @@ impl Stream {
 // slow repaint can be distinguished using an ordinary diagnostic report.
 #[derive(Default)]
 pub(crate) struct Counters {
+    pub(crate) trace: Option<Arc<Trace>>,
     sessions: AtomicU32,
     raw_events: AtomicU32,
     intervals: AtomicU32,
@@ -255,6 +256,86 @@ pub(crate) struct Counters {
     longest_poll_ms: AtomicU32,
     most_empty_polls: AtomicU32,
     dropped: AtomicU32,
+}
+
+// Optional smoke-test evidence. No disk I/O on the SDK worker, no process
+// names, pointers or chain addresses. Keep bounded even on a full-buffer loop.
+#[derive(Default)]
+pub(crate) struct Trace {
+    batches: std::sync::Mutex<Vec<Poll>>,
+    lost: AtomicU32,
+}
+struct Poll {
+    session: u32,
+    begin: u64,
+    end: u64,
+    rc: u32,
+    stamps: Vec<u64>,
+}
+impl Trace {
+    fn record(&self, poll: Poll) {
+        if let Ok(mut batches) = self.batches.try_lock()
+            && batches.len() < 16384
+        {
+            batches.push(poll);
+        } else {
+            self.lost.fetch_add(1, Relaxed);
+        }
+    }
+    #[allow(dead_code)] // Standalone diagnostics never enable the trace.
+    pub(crate) fn report(&self, log: &mut String) -> bool {
+        use std::fmt::Write;
+        let Ok(mut guard) = self.batches.lock() else {
+            return false;
+        };
+        let polls = std::mem::take(&mut *guard);
+        let lost = self.lost.load(Relaxed);
+        drop(guard);
+        let _ = writeln!(log, "sdk_trace_polls={} trace_drops={lost}", polls.len());
+        for p in &polls {
+            let _ = writeln!(
+                log,
+                "sdk_poll={} begin_qpc={} end_qpc={} rc={} present_qpc={:?}",
+                p.session, p.begin, p.end, p.rc, p.stamps
+            );
+        }
+        !polls.is_empty()
+            && lost == 0
+            && polls
+                .iter()
+                .all(|p| p.rc == 0 && p.begin != 0 && p.end >= p.begin)
+    }
+}
+
+#[test]
+fn trace_retains_empty_polls_and_rejects_missing_or_failed_reads() {
+    let trace = Trace::default();
+    let poll = |rc| Poll {
+        session: 1,
+        begin: 50,
+        end: 51,
+        rc,
+        stamps: vec![],
+    };
+    let mut log = String::new();
+    assert!(!trace.report(&mut log));
+    trace.record(poll(0));
+    trace.record(Poll {
+        stamps: vec![10, 20],
+        ..poll(0)
+    });
+    assert!(trace.report(&mut log));
+    assert!(log.contains("sdk_trace_polls=2 trace_drops=0"));
+    assert!(log.contains("rc=0 present_qpc=[]"));
+    assert!(log.contains("rc=0 present_qpc=[10, 20]"));
+    trace.record(poll(5));
+    assert!(!trace.report(&mut log));
+    let guard = trace.batches.lock().unwrap();
+    trace.record(poll(0));
+    drop(guard);
+    trace.record(poll(0));
+    assert!(!trace.report(&mut log));
+    assert!(log.contains("sdk_trace_polls=1 trace_drops=1"));
 }
 
 pub struct Service {
@@ -392,7 +473,7 @@ impl Service {
         let (signal, ready) = mpsc::channel();
         // One set of counters per capture target. A fresh SDK session during
         // the probe drain must not overwrite the previous delivery history.
-        stats.sessions.fetch_add(1, Relaxed);
+        let session_id = stats.sessions.fetch_add(1, Relaxed).wrapping_add(1);
         // A second client can already own a shared ring containing several
         // seconds of this PID's frames. Start at this request, never at ring 0.
         let start = crate::frames::qpc_now();
@@ -420,6 +501,7 @@ impl Service {
             loop {
                 let mut count = LIMIT as u32;
                 // pmConsumeFrames fills at most count records of the registered stride.
+                let begin = stats.trace.as_ref().map(|_| crate::frames::qpc_now());
                 let call = Instant::now();
                 // Separate a stalled worker from repeated successful reads with no data.
                 stats.longest_poll_ms.fetch_max(
@@ -434,7 +516,17 @@ impl Service {
                     call.elapsed().as_micros().min(u32::MAX as u128) as u32,
                     Relaxed,
                 );
+                let mut poll = begin.map(|begin| Poll {
+                    session: session_id,
+                    begin,
+                    end: crate::frames::qpc_now(),
+                    rc,
+                    stamps: Vec::new(),
+                });
                 if rc != 0 || count as usize > LIMIT {
+                    if let (Some(trace), Some(poll)) = (&stats.trace, poll) {
+                        trace.record(poll);
+                    }
                     break;
                 }
                 // Associate a late nonempty reply with its own preceding empty
@@ -475,6 +567,9 @@ impl Service {
                             .read_unaligned()
                     };
                     let stamp = read(s.stamp);
+                    if let Some(poll) = &mut poll {
+                        poll.stamps.push(stamp);
+                    }
                     if stamp < start {
                         stats.skipped_history.fetch_add(1, Relaxed);
                     }
@@ -493,6 +588,9 @@ impl Service {
                             }
                         }
                     }
+                }
+                if let (Some(trace), Some(poll)) = (&stats.trace, poll) {
+                    trace.record(poll);
                 }
                 // The window drains this queue on its normal refresh timer.
                 // Waking it for every SDK packet makes the graph cadence depend

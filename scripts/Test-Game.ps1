@@ -6,7 +6,8 @@ param(
     [switch]$ViaService,
     [switch]$RequireDxgi,
     [switch]$VerifyDisplay,
-    [switch]$RequireWarm
+    [switch]$RequireWarm,
+    [switch]$TraceSdk
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -18,6 +19,11 @@ if ($env:FASTESTMON_PRESENTMON) { throw 'Remove the custom console override befo
 $total = if ($Backup -eq 'Both') { 2 * $Cycles } else { $Cycles }
 if ($total -gt 10) { throw 'At most five cycles per provider in Both mode.' }
 $options = "--smoke `"$report`" --pid $($game[0].Id) --cycles $total --verify-switch --show-graph --require-frames"
+if ($TraceSdk) {
+    if ($Backup -ne 'Sdk') { throw 'Use -Backup Sdk for SDK poll tracing.' }
+    $RequireDxgi = $true
+    $options += ' --trace-sdk'
+}
 if ($RequireWarm) {
     $VerifyDisplay = $true
     $RequireDxgi = $true
@@ -45,7 +51,7 @@ $monitor = Start-Process @launch
 if (!$monitor.WaitForExit(15000 * $total + 30000)) { throw 'Game capture timed out.' }
 Write-Output $report
 $lines = Get-Content -LiteralPath $report
-$lines | Where-Object { $_ -match '^(etw_total_target_present|etw_lost_events|cycle_delivery|cycle|switch_counts|display_batches|clock_source|packets|samples|delivery_gap_ms)=' }
+$lines | Where-Object { $_ -match '^(etw_total_target_present|etw_lost_events|sdk_trace_polls|cycle_delivery|cycle|switch_counts|display_batches|clock_source|packets|samples|delivery_gap_ms)=' }
 # A handoff includes both detecting the stall and receiving the first batch.
 # Report them separately so slow app startup isn't mistaken for a slow frame.
 $lastAt = $null
@@ -77,6 +83,9 @@ foreach ($line in $lines) {
     }
 }
 if ($game[0].HasExited) { throw 'Game closed during capture.' }
+if ($TraceSdk -and !($lines -match '^sdk_trace_polls=[1-9]\d* trace_drops=0$')) {
+    throw 'Missing or incomplete SDK poll trace.'
+}
 if ($ViaService -and !($lines -match '^etw_total_target_present=.* broker=true broker_error=None ')) {
     throw 'Capture through FastestMon Capture was not confirmed.'
 }

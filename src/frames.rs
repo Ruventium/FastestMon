@@ -751,6 +751,7 @@ pub struct Capture {
     denied_retries: u32,
     pub sdk_start_retries: u8,
     pub(crate) sdk_stats: Arc<crate::service::Counters>,
+    pub(crate) sdk_trace: Option<Arc<crate::service::Trace>>,
     warm_handoffs: u32,
     feed: Option<Receiver<Interval>>,
     last: HashMap<u64, ChainState>,
@@ -797,6 +798,7 @@ impl Capture {
             denied_retries: 0,
             sdk_start_retries: 0,
             sdk_stats: Arc::default(),
+            sdk_trace: None,
             warm_handoffs: 0,
             feed: None,
             last: HashMap::new(),
@@ -1107,7 +1109,9 @@ impl Capture {
             self.pid = pid;
             self.published_qpc = qpc_now();
             self.rejected_overlap = 0;
-            self.sdk_stats = Arc::default();
+            let mut counters = crate::service::Counters::default();
+            counters.trace = self.sdk_trace.clone();
+            self.sdk_stats = Arc::new(counters);
             self.warm_handoffs = 0;
             self.console_launches = 0;
             self.console_exit = None;

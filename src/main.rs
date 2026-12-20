@@ -338,6 +338,9 @@ fn run() -> Result<(), String> {
     let mut comparisons = Vec::new();
     if verify_switch {
         capture.reference = Some(frames::Reference::default());
+        if args.iter().any(|a| a == "--trace-sdk") {
+            capture.sdk_trace = Some(Default::default());
+        }
         comparisons.resize_with(cycles, verification::Comparison::default);
     }
     // Exercise the normal overlay's display tracker without ever using its
@@ -353,6 +356,13 @@ fn run() -> Result<(), String> {
     };
     let start = Instant::now();
     let mut log = String::new();
+    if capture.sdk_trace.is_some() {
+        let frequency = frames::qpc_frequency().ok_or("QPC unavailable")?;
+        log.push_str(&format!(
+            "trace_start_qpc={} frequency={frequency}\n",
+            frames::qpc_now()
+        ));
+    }
     let mut samples = 0;
     let mut ages = std::collections::BTreeMap::<String, Vec<f64>>::new();
     let mut delivery = benchmark::Delivery::default();
@@ -1559,6 +1569,14 @@ fn run() -> Result<(), String> {
                         "etw_lost_events={:?}\n",
                         capture.etw_lost_events()
                     ));
+                    if let Some(trace) = &capture.sdk_trace {
+                        if !trace.report(&mut log) {
+                            validation = Err("Missing or incomplete SDK poll trace".into());
+                        }
+                        for (i, comparison) in comparisons.iter().enumerate() {
+                            comparison.trace(i + 1, &mut log);
+                        }
+                    }
                     for (i, comparison) in comparisons.iter_mut().enumerate() {
                         if !comparison.report(i + 1, &mut log) {
                             validation = Err("PresentMon / DXGI comparison failed".into());

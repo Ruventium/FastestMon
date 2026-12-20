@@ -57,6 +57,22 @@ impl Comparison {
         self.backup.extend_from_slice(&events.backup);
     }
 
+    // Include every reference chain, but never serialize its native address.
+    // The anonymous index is local to this cycle, not an SDK chain ID.
+    pub fn trace(&self, cycle: usize, log: &mut String) {
+        for (index, ticks) in self.chains.values().enumerate() {
+            let _ = writeln!(
+                log,
+                "dxgi_trace={cycle} chain_index={index} present_qpc={ticks:?}"
+            );
+        }
+        let _ = writeln!(
+            log,
+            "accepted_trace={cycle} present_qpc={:?}",
+            self.backup.iter().map(|v| v.0).collect::<Vec<_>>()
+        );
+    }
+
     fn compare(&mut self, frequency: f64) -> Option<Match> {
         let &(first, ms) = self.backup.first()?;
         let start = first.checked_sub((ms * frequency / 1000.).round() as u64)?;
@@ -159,6 +175,20 @@ impl Comparison {
         );
         ok
     }
+}
+
+#[test]
+fn qpc_trace_excludes_chain_addresses_and_keeps_reference_separate() {
+    let mut c = Comparison::default();
+    c.observe(&Reference {
+        dxgi: vec![(999999, 100), (999999, 104)],
+        backup: vec![(105, 5.)],
+    });
+    let mut log = String::new();
+    c.trace(2, &mut log);
+    assert!(log.contains("dxgi_trace=2 chain_index=0 present_qpc=[100, 104]"));
+    assert!(log.contains("accepted_trace=2 present_qpc=[105]"));
+    assert!(!log.contains("999999"));
 }
 
 #[test]
