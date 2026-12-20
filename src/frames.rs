@@ -653,6 +653,15 @@ fn push(history: &mut VecDeque<f64>, value: f64) {
 #[derive(Default)]
 struct Recovery(Option<Instant>);
 impl Recovery {
+    // A low-FPS title may deliver just one interval per poll, with more
+    // than WARMUP between them. Require two independent post-backup batches
+    // when the current batch alone cannot establish recovery.
+    fn confirmed_slow_batch(&self, now: Instant, backup: Option<Instant>) -> bool {
+        self.0.zip(backup).is_some_and(|(first, last)| {
+            first > last
+                && (WARMUP..Duration::from_millis(350)).contains(&now.duration_since(first))
+        })
+    }
     fn ready(
         &mut self,
         now: Instant,
@@ -682,6 +691,19 @@ impl Recovery {
         self.0 = Some(now);
         false
     }
+}
+#[test]
+fn slow_recovery_requires_two_post_backup_batches_and_current_data() {
+    let t = Instant::now();
+    let first = t + Duration::from_millis(200);
+    let mut recovery = Recovery::default();
+    assert!(!recovery.ready(first, true, Some(t), false));
+    let second = first + Duration::from_millis(202);
+    assert!(!recovery.confirmed_slow_batch(second, Some(first)));
+    assert!(!recovery.confirmed_slow_batch(first + Duration::from_millis(350), Some(t)));
+    assert!(recovery.confirmed_slow_batch(second, Some(t)));
+    assert!(recovery.ready(second, true, Some(t), true));
+    assert!(!recovery.confirmed_slow_batch(second, Some(t)));
 }
 #[test]
 fn current_etw_can_resume_immediately_after_a_silent_backup() {
@@ -762,6 +784,7 @@ pub struct Capture {
     backup: VecDeque<f64>,
     last_primary: Instant,
     last_backup: Option<Instant>,
+    backup_clocked: bool,
     next_retry: Instant,
 }
 
@@ -809,6 +832,7 @@ impl Capture {
             backup: VecDeque::new(),
             last_primary: Instant::now(),
             last_backup: None,
+            backup_clocked: false,
             next_retry: Instant::now(),
         }
     }
@@ -1038,9 +1062,10 @@ impl Capture {
             self.rejected_overlap += 1;
             return;
         }
-        if self.last_backup.is_some() && gap >= WARMUP {
-            // The backup already accounted for this gap. Rebase the first
-            // primary timestamp without adding a second long interval.
+        // Arrival silence alone does not mean the backup covered this
+        // interval. For a clocked backup the overlap check above is exact.
+        // Keep the conservative rebase for legacy CSV with no QPC clock.
+        if self.last_backup.is_some() && !self.backup_clocked && gap >= WARMUP {
             return;
         }
         if dominant && valid_ms(delta) {
@@ -1133,6 +1158,7 @@ impl Capture {
             self.backup.clear();
             self.last_primary = now;
             self.last_backup = None;
+            self.backup_clocked = false;
             self.next_retry = now;
         }
         if pid == 0 {
@@ -1255,7 +1281,9 @@ impl Capture {
         let fresh_primary = self
             .last_backup
             .is_some_and(|t| now.duration_since(t) >= WARMUP)
-            && self.fresh.len() >= 2
+            && (self.fresh.len() >= 2
+                || (self.backup_clocked
+                    && self.recovery.confirmed_slow_batch(now, self.last_backup)))
             && self
                 .latest_age_ms()
                 .is_some_and(|ms| ms < WARMUP.as_secs_f64() * 1000.);
@@ -1292,6 +1320,7 @@ impl Capture {
             self.feed = None;
             self.next_retry = now;
             self.last_backup = None;
+            self.backup_clocked = false;
             if let Some((stamp, _)) = self.latest_qpc {
                 self.published_qpc = stamp;
             }
@@ -1421,6 +1450,7 @@ impl Capture {
                 push(&mut self.backup, value);
                 self.fresh.push(value);
                 self.last_backup = Some(now);
+                self.backup_clocked = stamp.is_some();
                 self.denied_retries = 0;
             }
         }
@@ -1861,6 +1891,61 @@ app,7,0
                     chain: None
                 }]
             );
+        }
+    }
+
+    #[test]
+    fn slow_etw_after_silent_backup_preserves_uncovered_intervals() {
+        // Relative QPC from the 10 MHz DX11 trace, not packet arrival time.
+        let t = Instant::now();
+        let mut c = Capture::new();
+        c.last_backup = Some(t);
+        c.backup_label = "PresentMon SDK";
+        c.backup_clocked = true;
+        c.published_qpc = 82_010_838;
+        let present = |timestamp| Present {
+            kernel: false,
+            pid: 7,
+            chain: 1,
+            timestamp,
+        };
+        c.observe_present(
+            present(100_765_343),
+            10_000_000.,
+            t + Duration::from_millis(1400),
+        );
+        assert!(c.fresh.is_empty());
+        c.observe_present(
+            present(102_767_292),
+            10_000_000.,
+            t + Duration::from_millis(1600),
+        );
+        assert_eq!(c.fresh, [200.1949]);
+        assert_eq!(c.latest_qpc, Some((102_767_292, 10_000_000.)));
+    }
+
+    #[test]
+    fn slow_etw_still_rebases_for_clockless_or_overlapping_backup() {
+        for (clocked, boundary, expected_rejections) in [(false, 100, 0), (true, 300, 1)] {
+            let mut c = Capture::new();
+            let t = Instant::now();
+            c.last_backup = Some(t);
+            c.backup_clocked = clocked;
+            c.published_qpc = boundary;
+            for stamp in [200, 400] {
+                c.observe_present(
+                    Present {
+                        kernel: false,
+                        pid: 7,
+                        chain: 1,
+                        timestamp: stamp,
+                    },
+                    1000.,
+                    t + Duration::from_millis(stamp as u64),
+                );
+            }
+            assert!(c.fresh.is_empty());
+            assert_eq!(c.rejected_overlap, expected_rejections);
         }
     }
 

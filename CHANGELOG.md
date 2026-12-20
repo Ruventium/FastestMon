@@ -1,6 +1,7 @@
 # FastestMon 1.5.1 · Preview
 
 - Resume ETW on a current batch of at least two intervals when the backup has been silent for 170 ms. Keep two-batch confirmation for a live backup.
+- During recovery, keep slow ETW intervals that start on or after the last published backup QPC. Allow two separate ETW batches 170–349 ms apart to confirm recovery after a silent timestamped backup if the latest event is current. Keep conservative handling for clockless CSV.
 - Preserve SDK delivery counters across reconnects for the same target. Avoid starting new providers while the DX11 probe drains.
 - Report recent DCA_PMON buffer overflow as a boolean when Windows permits reading the event log. No event text is exported.
 - Reuse the overlay's SDK stream for the same game during failover only if the latest queued Present is less than 350 ms old by QPC. Do not require optional display metadata or mistake a late display update for a recent submission. Keep overlap checks and the cold-start fallback. Add `Test-Game.ps1 -VerifyDisplay` to exercise this path.
