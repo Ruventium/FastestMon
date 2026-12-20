@@ -689,6 +689,19 @@ fn adapter_inventory() -> Value {
             .collect(),
     )
 }
+fn overflow_filter(uptime_ms: u64) -> String {
+    let window = uptime_ms.min(3_600_000);
+    format!(
+        "*[System[EventID=1 and TimeCreated[timediff(@SystemTime) >= 0 and timediff(@SystemTime) <= {window}]] and EventData[Data[@Name='SessionName']='DCA_PMON']]"
+    )
+}
+
+#[test]
+fn overflow_window_excludes_previous_boot_and_caps_at_one_hour() {
+    assert!(overflow_filter(45000).contains("<= 45000]"));
+    assert!(overflow_filter(u64::MAX).contains("<= 3600000]"));
+}
+
 // Only report presence of the specific recent overflow. Never export raw
 // system logs, account information or other clients' session names.
 fn recent_dca_overflow() -> Option<bool> {
@@ -697,12 +710,13 @@ fn recent_dca_overflow() -> Option<bool> {
         System::EventLog::*,
     };
     unsafe {
+        // An overflow before a restart says nothing about the new trace.
+        let uptime = windows_sys::Win32::System::SystemInformation::GetTickCount64();
+        let xpath = wide(&overflow_filter(uptime));
         let query = EvtQuery(
             0,
             windows_sys::w!("Microsoft-Windows-Kernel-EventTracing/Admin"),
-            windows_sys::w!(
-                "*[System[EventID=1 and TimeCreated[timediff(@SystemTime) <= 3600000]] and EventData[Data[@Name='SessionName']='DCA_PMON']]"
-            ),
+            xpath.as_ptr(),
             EvtQueryChannelPath | EvtQueryReverseDirection,
         );
         if query == 0 {

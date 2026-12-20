@@ -47,6 +47,6 @@
 
 ## 1.5.1 · Если нет кадров
 
-В `report.json` сравните `frames.presentations`, `frames.display.dxgi_present_count`, `frames.intervals` и `frames.etw_lost_events`. Поле `frames.dca_overflow_last_hour` означает, что Windows зарегистрировала переполнение DCA_PMON за последний час. Значение null означает, что журнал не удалось проверить. В `frames.capture` число `sdk_sessions` учитывает попытки запуска, а `sdk_raw` и `sdk_intervals` суммируются за всё время наблюдения за текущим процессом. Повторный запуск SDK не обнуляет максимальную паузу.
+В `report.json` сравните `frames.presentations`, `frames.display.dxgi_present_count`, `frames.intervals` и `frames.etw_lost_events`. Поле `frames.dca_overflow_last_hour` означает, что Windows зарегистрировала переполнение DCA_PMON за последний час с момента последней загрузки Windows. События до перезагрузки исключены. Значение null означает, что журнал не удалось проверить. В `frames.capture` число `sdk_sessions` учитывает попытки запуска, а `sdk_raw` и `sdk_intervals` суммируются за всё время наблюдения за текущим процессом. Повторный запуск SDK не обнуляет максимальную паузу.
 
 При нулевом захвате сохраните отчёт. После штатной перезагрузки Windows повторите тест до запуска игры и затем в игре. Не отключайте службы и не удаляйте файлы трассировки.
