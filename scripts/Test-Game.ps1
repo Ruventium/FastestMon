@@ -5,7 +5,8 @@ param(
     [ValidateSet('Auto','Sdk','Both')][string]$Backup = 'Auto',
     [switch]$ViaService,
     [switch]$RequireDxgi,
-    [switch]$VerifyDisplay
+    [switch]$VerifyDisplay,
+    [switch]$RequireWarm
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -17,6 +18,10 @@ if ($env:FASTESTMON_PRESENTMON) { throw 'Remove the custom console override befo
 $total = if ($Backup -eq 'Both') { 2 * $Cycles } else { $Cycles }
 if ($total -gt 10) { throw 'At most five cycles per provider in Both mode.' }
 $options = "--smoke `"$report`" --pid $($game[0].Id) --cycles $total --verify-switch --show-graph --require-frames"
+if ($RequireWarm) {
+    $VerifyDisplay = $true
+    $RequireDxgi = $true
+}
 if ($VerifyDisplay) {
     if ($Backup -ne 'Sdk') { throw 'Use -Backup Sdk for the display tracker test.' }
     $options += ' --verify-display'
@@ -45,13 +50,21 @@ $lines | Where-Object { $_ -match '^(etw_total_target_present|etw_lost_events|cy
 # Report them separately so slow app startup isn't mistaken for a slow frame.
 $lastAt = $null
 $lastSource = $null
+$lastPhase = $null
+$warmEntries = @{}
 $launch = $null
 foreach ($line in $lines) {
     if ($line -match '^console_start_ms=(\d+) ') {
         $launch = [long]$Matches[1]
-    } elseif ($line -match '^at_ms=(\d+) source=(.+?) new_intervals=') {
+    } elseif ($line -match '^at_ms=(\d+) source=(.+?) new_intervals=\d+ .* phase=(\d+)$') {
         $at = [long]$Matches[1]
         $source = $Matches[2]
+        $phase = [int]$Matches[3]
+        if ($RequireWarm -and $source -eq 'PresentMon SDK' -and $lastSource -eq 'DXGI ETW' -and
+            $phase % 3 -eq 1 -and $lastPhase -eq ($phase - 1)) {
+            $warmEntries[$phase] = 1 + [int]$warmEntries[$phase]
+        }
+        $lastPhase = $phase
         if ($null -ne $lastAt -and $source -ne $lastSource) {
             $detail = ''
             if ($source -eq 'PresentMon' -and $null -ne $launch -and $launch -ge $lastAt) {
@@ -66,6 +79,19 @@ foreach ($line in $lines) {
 if ($game[0].HasExited) { throw 'Game closed during capture.' }
 if ($ViaService -and !($lines -match '^etw_total_target_present=.* broker=true broker_error=None ')) {
     throw 'Capture through FastestMon Capture was not confirmed.'
+}
+if ($RequireWarm) {
+    # Display samples alone do not distinguish session reuse from a cold reopen.
+    $stats = @($lines -match '^etw_total_target_present=')
+    if ($stats.Count -ne 1 -or $stats[0] -notmatch ' sdk_sessions=1( |$)' -or
+        $stats[0] -notmatch " sdk_warm_handoffs=$total( |$)") {
+        throw "Expected one SDK session and $total warm handoffs."
+    }
+    for ($i = 0; $i -lt $total; $i++) {
+        if ($warmEntries[3 * $i + 1] -ne 1) {
+            throw "Missing DXGI ETW to SDK transition in cycle $($i + 1)."
+        }
+    }
 }
 if ($monitor.ExitCode -or $lines[-1] -notmatch 'result=OK$') { throw 'Game capture validation failed.' }
 # A kernel-only title can normally pass without a DXGI reference. For a
