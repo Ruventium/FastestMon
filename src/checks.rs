@@ -4,6 +4,12 @@ use crate::{
     metrics::{Sampler, wide},
 };
 use serde_json::{Value, json};
+
+pub fn compositor_above_usage(hw: &Value) -> bool {
+    hw["desktop_compositors"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["above_adapter_total"] == true))
+}
 use std::{
     process::{Command, Stdio},
     ptr::null_mut,
@@ -444,11 +450,6 @@ pub fn evaluate(report: &Value) -> Value {
     });
     let vram_memory = if !ram_ok {
         item("fail", "ram_invalid")
-    } else if hw["desktop_compositors"]
-        .as_array()
-        .is_some_and(|a| a.iter().any(|r| r["above_adapter_total"] == true))
-    {
-        item("warn", "compositor_above_total")
     } else if let (Some(pdh), Some(wddm)) = (
         hw["vram_used_bytes"].as_u64(),
         hw["wddm_resident_non_aperture_bytes"].as_u64(),
@@ -458,6 +459,13 @@ pub fn evaluate(report: &Value) -> Value {
         item("warn", "vram_pdh_wddm_diff")
     } else if hw["vram_used_bytes"].is_null() {
         item("warn", "no_vram_usage")
+    } else if compositor_above_usage(hw)
+        && hw["wddm_resident_non_aperture_bytes"]
+            .as_u64()
+            .unwrap_or_default()
+            == 0
+    {
+        item("warn", "compositor_above_total")
     } else {
         item("pass", "ok")
     };
@@ -911,7 +919,20 @@ fn evaluate_verdicts_cover_pass_skip_warn_fail() {
         json!({"status": "fail", "code": "sensor_out_of_range"})
     );
 
-    let mut vram_diff = base();
+    let mut compositor = base();
+    compositor["hardware"]["desktop_compositors"][0]["above_adapter_total"] = json!(true);
+    assert_eq!(evaluate(&compositor)["vram_memory"]["status"], "pass");
+    let mut vram_diff = compositor.clone();
+    compositor["hardware"]["wddm_resident_non_aperture_bytes"] = json!(null);
+    assert_eq!(
+        evaluate(&compositor)["vram_memory"]["code"],
+        "compositor_above_total"
+    );
+    compositor["hardware"]["vram_used_bytes"] = json!(null);
+    assert_eq!(
+        evaluate(&compositor)["vram_memory"]["code"],
+        "no_vram_usage"
+    );
     vram_diff["hardware"]["wddm_resident_non_aperture_bytes"] = json!(4_000_000_000u64);
     let res = evaluate(&vram_diff);
     assert_eq!(res["overall"], "warn");
