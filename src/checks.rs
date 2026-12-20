@@ -742,7 +742,7 @@ pub fn run() -> Value {
     });
     let mut capture = Capture::new();
     let Ok(mut child) = Command::new(std::env::current_exe().unwrap())
-        .args(["--probe", "12"])
+        .args(["--probe", "12", "--drain"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -820,7 +820,7 @@ pub fn run() -> Value {
  "switch_status":test.status(),"etw_resumed":test.resumed,"phase_intervals":test.phase_counts,"phase_batches":test.phase_batches,
  "normal_gap_ms":test.normal_gap,"transition_gap_ms":test.transition_gap,
  "presentmon":{"bundled":crate::console::BUNDLED,"console_found":console,"loader_found":loader,"console_started":launched,"console_launches":capture.console_launches,"console_last_exit":capture.console_exit,"sdk_connected":connected},
- "first_batch_ms":first,"span_s":span,"max_batch_gap_ms":gap,"latest_event_age_p50_ms":pct(50),"latest_event_age_p95_ms":pct(95),"etw_error":capture.etw_error(),"capture":capture.diagnostics()});
+ "interval_span_s":sum / 1000., "first_batch_ms":first,"span_s":span,"max_batch_gap_ms":gap,"latest_event_age_p50_ms":pct(50),"latest_event_age_p95_ms":pct(95),"etw_error":capture.etw_error(),"capture":capture.diagnostics()});
     report["frames"]["presentmon"]["sdk_start_retries"] = json!(capture.sdk_start_retries);
     report["frames"]["etw_lost_events"] = json!(capture.etw_lost_events());
     let result = verdict(reference, fps, span, test.normal_gap);
