@@ -845,6 +845,16 @@ impl Capture {
         {
             return startup_wait(t.elapsed(), self.last_backup.is_some_and(|last| last >= t));
         }
+        // A cold SDK worker can remain in standby briefly after ETW returns.
+        // Keep ETW's normal wake-up deadline, not the faster SDK startup timer.
+        if self.service.is_some()
+            && self.last_backup.is_none()
+            && !self.primary.is_empty()
+            && self.last_primary >= self.service_since
+            && self.last_primary.elapsed() < WARMUP
+        {
+            return until_fallback(self.last_primary.elapsed());
+        }
         // The SDK worker can deliver its first batch between two normal
         // 100 ms ticks. Poll briefly during startup only, not on every stall.
         if self.service.is_some()
@@ -1302,6 +1312,16 @@ impl Capture {
             self.external = None;
             self.console_start = None;
             self.console_failed = false;
+            // A slow title may submit every 200–300 ms. One late primary
+            // packet used to tear down a cold SDK worker before its first
+            // read. Retain both bounded queues only until the original startup
+            // deadline. Never extend it with each ETW packet or publish both.
+            let standby = tracker.is_none()
+                && !self.draining
+                && self.last_backup.is_none()
+                && self.service.is_some()
+                && self.feed.is_some()
+                && now.duration_since(self.service_since) < STARTUP_BURST;
             // Keep the existing display query alive when a healthy SDK stream
             // yields to ETW. Do not retain a silent/failed session.
             if self.service_ready
@@ -1314,11 +1334,13 @@ impl Capture {
             {
                 tracker.resume_stream(pid, (service, rx));
             }
-            self.release_service();
-            self.service_ready = false;
-            self.service_attempted = false;
-            self.feed = None;
-            self.next_retry = now;
+            if !standby {
+                self.release_service();
+                self.service_ready = false;
+                self.service_attempted = false;
+                self.feed = None;
+                self.next_retry = now;
+            }
             self.last_backup = None;
             self.backup_clocked = false;
             if let Some((stamp, _)) = self.latest_qpc {
@@ -1623,6 +1645,58 @@ mod tests {
         assert!(c.poll(0).1.is_empty());
         assert!(c.primary.is_empty() && c.backup.is_empty() && c.feed.is_none());
     }
+    #[test]
+    fn brief_etw_recovery_keeps_starting_sdk_without_publishing_overlap() {
+        let mut c = Capture::new();
+        c.pid = 8;
+        c.tried_etw = true;
+        c.service = Some(crate::service::Service::silent_for_test());
+        c.service_attempted = true;
+        let (tx, rx) = mpsc::sync_channel(4);
+        c.feed = Some(rx);
+        c.primary.push_back(8.);
+        c.service_since = Instant::now() - Duration::from_millis(50);
+        c.last_primary = Instant::now();
+        c.published_qpc = 100;
+        for stamp in [99, 104, 109] {
+            tx.send(Interval {
+                ms: 5.,
+                clock: Some((stamp, 1000.)),
+                chain: Some(1),
+            })
+            .unwrap();
+        }
+        assert_eq!(c.poll(8), ("DXGI ETW".into(), vec![8.]));
+        assert!(c.fresh.is_empty());
+        assert!(c.service.is_some() && c.feed.is_some());
+        c.last_primary = Instant::now() - WARMUP;
+        assert_eq!(c.poll(8), ("PresentMon SDK".into(), vec![5.]));
+        assert_eq!(c.published_qpc, 109);
+        assert_eq!(c.rejected_overlap, 2);
+        c.poll(0);
+        assert!(c.service.is_none() && c.feed.is_none());
+    }
+
+    #[test]
+    fn sdk_standby_expires_without_renewal_and_never_survives_drain() {
+        for (age, draining) in [(STARTUP_BURST, false), (Duration::ZERO, true)] {
+            let mut c = Capture::new();
+            c.pid = 8;
+            c.tried_etw = true;
+            c.primary.push_back(12.);
+            c.service = Some(crate::service::Service::silent_for_test());
+            c.service_attempted = true;
+            let (_tx, rx) = mpsc::sync_channel(4);
+            c.feed = Some(rx);
+            c.service_since = Instant::now() - age;
+            c.draining = draining;
+            c.last_primary = Instant::now();
+            assert_eq!(c.poll(8).0, "DXGI ETW");
+            assert!(c.service.is_none() && c.feed.is_none());
+            assert!(!c.service_attempted && !c.service_ready);
+        }
+    }
+
     #[test]
     fn repeated_access_denials_back_off_without_disabling_recovery() {
         let mut c = Capture::new();
