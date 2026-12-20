@@ -796,6 +796,11 @@ impl Capture {
         }
         100
     }
+    // A relay grants access to our events only. A child console still
+    // runs with the client's token and cannot open its own ETW session.
+    fn needs_relay(&self) -> bool {
+        self.etw_error == Some(5) || self.etw.as_ref().is_some_and(|e| e.remote.is_some())
+    }
     fn prefer_sdk(&self, custom_console: bool) -> bool {
         // In the explicit SDK test a failed service must never be masked by
         // launching the console. Normal monitoring keeps automatic failover.
@@ -1278,7 +1283,7 @@ impl Capture {
             {
                 now + Duration::from_millis(200)
             } else {
-                now + Duration::from_secs(if self.etw_error == Some(5) { 3 } else { 10 })
+                now + Duration::from_secs(if self.needs_relay() { 3 } else { 10 })
             };
         }
         if let Some(service) = &self.service
@@ -1298,7 +1303,7 @@ impl Capture {
                     Err(mpsc::TryRecvError::Disconnected) => {
                         self.feed = None;
                         if self.release_service() {
-                            self.next_retry = if self.etw.is_some() {
+                            self.next_retry = if self.etw.is_some() && !self.needs_relay() {
                                 now + Duration::from_secs(5)
                             } else {
                                 now
@@ -1382,7 +1387,7 @@ impl Capture {
         // denied, retry it once before falling back to the console, which
         // often needs the same permissions. Keep the longer in-game grace.
         let retry_start = self.service_ready
-            && self.etw_error == Some(5)
+            && self.needs_relay()
             && self.last_backup.is_none()
             && self.sdk_start_retries == 0;
         if self.service.is_some()
@@ -1392,7 +1397,7 @@ impl Capture {
                     .max(self.service_since),
             ) >= if !retry_start
                 && self.service_ready
-                && (self.etw_error == Some(5) || self.last_backup.is_some())
+                && (self.needs_relay() || self.last_backup.is_some())
             {
                 Duration::from_secs(8)
             } else {

@@ -856,6 +856,12 @@ fn work_area_fit_checks() {
     assert!(!fits_work_area(1920, 1040, 0));
 }
 #[test]
+fn delayed_switch_can_be_observed_without_passing() {
+    let report =
+        json!({"fps_status":"ok","frames":{"switch_status":"confirmed","transition_gap_ms":4262}});
+    assert!(evaluate(&report).to_string().contains("transition_gap"));
+}
+#[test]
 fn evaluate_verdicts_cover_pass_skip_warn_fail() {
     let base = || {
         json!({
