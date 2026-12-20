@@ -2,7 +2,8 @@
 param(
     [string]$ProcessName = 'Megabonk',
     [ValidateRange(1,10)][int]$Cycles = 3,
-    [ValidateSet('Auto','Sdk','Both')][string]$Backup = 'Auto'
+    [ValidateSet('Auto','Sdk','Both')][string]$Backup = 'Auto',
+    [switch]$ViaService
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -16,7 +17,20 @@ if ($total -gt 10) { throw 'At most five cycles per provider in Both mode.' }
 $options = "--smoke `"$report`" --pid $($game[0].Id) --cycles $total --verify-switch --show-graph --require-frames"
 if ($Backup -eq 'Sdk') { $options += ' --sdk-from-cycle 1' }
 if ($Backup -eq 'Both') { $options += " --sdk-from-cycle $($Cycles + 1)" }
-$monitor = Start-Process -FilePath $exe -ArgumentList $options -Verb RunAs -PassThru
+$launch = @{ FilePath = $exe; ArgumentList = $options; PassThru = $true }
+if ($ViaService) {
+    $user = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    if ($user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Run -ViaService from a non-elevated shell.'
+    }
+    if ((Get-Service FastestMonCapture -ErrorAction SilentlyContinue).Status -ne 'Running') {
+        throw 'FastestMon Capture must be running.'
+    }
+    if ($Backup -eq 'Both') { throw 'Use -Backup Sdk or Auto for the service test.' }
+} else {
+    $launch.Verb = 'RunAs'
+}
+$monitor = Start-Process @launch
 if (!$monitor.WaitForExit(15000 * $total + 30000)) { throw 'Game capture timed out.' }
 Write-Output $report
 $lines = Get-Content -LiteralPath $report
@@ -42,6 +56,9 @@ foreach ($line in $lines) {
         $lastSource = $source
         $lastAt = $at
     }
+}
+if ($ViaService -and !($lines -match '^etw_total_target_present=.* broker=true broker_error=None ')) {
+    throw 'Capture through FastestMon Capture was not confirmed.'
 }
 if ($monitor.ExitCode -or $lines[-1] -notmatch 'result=OK$') { throw 'Game capture validation failed.' }
 if ($Backup -ne 'Auto') {
