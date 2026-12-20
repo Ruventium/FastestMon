@@ -137,10 +137,9 @@ impl Tracker {
     // may publish intervals, and it still applies its QPC overlap guard.
     pub(crate) fn take_stream(&mut self, pid: u32) -> Option<WarmStream> {
         let stream = self.worker.take()?;
-        let current = self
-            .last
-            .is_some_and(|last| last.elapsed() < Duration::from_millis(350));
-        (self.pid == pid && pid != 0 && current).then_some(stream)
+        // Display events are optional. Conversely, a delayed burst can arrive
+        // just now but describe old Presents. Check the actual SDK QPC clock.
+        (self.pid == pid && pid != 0 && stream.0.has_recent_submission()).then_some(stream)
     }
 
     pub(crate) fn resume_stream(&mut self, pid: u32, stream: WarmStream) {
@@ -434,8 +433,11 @@ fn latency_samples_expire_and_reject_missing_values() {
 #[cfg(test)]
 pub(crate) fn warm_tracker_for_test(pid: u32, rx: mpsc::Receiver<Interval>) -> Tracker {
     let mut tracker = Tracker::default();
-    tracker.resume_stream(pid, (Service::silent_for_test(), rx));
-    tracker.last = Some(Instant::now());
+    let service = Service::silent_for_test();
+    service
+        .latest_submission
+        .store(crate::frames::qpc_now(), super::Relaxed);
+    tracker.resume_stream(pid, (service, rx));
     tracker
 }
 
@@ -444,7 +446,13 @@ fn transfer_requires_a_live_stream_for_the_same_target() {
     for (target, age, expected) in [(42, 0, true), (43, 0, false), (42, 400, false)] {
         let mut tracker = Tracker::default();
         let (tx, rx) = mpsc::sync_channel(1);
-        tracker.resume_stream(42, (Service::silent_for_test(), rx));
+        let service = Service::silent_for_test();
+        let ticks = (crate::frames::qpc_frequency().unwrap() * age as f64 / 1000.) as u64;
+        service.latest_submission.store(
+            crate::frames::qpc_now().saturating_sub(ticks),
+            super::Relaxed,
+        );
+        tracker.resume_stream(42, (service, rx));
         tracker.last = Some(Instant::now() - Duration::from_millis(age));
         let stream = tracker.take_stream(target);
         assert_eq!(stream.is_some(), expected);
@@ -459,6 +467,23 @@ fn transfer_requires_a_live_stream_for_the_same_target() {
             expected
         );
     }
+}
+
+#[test]
+fn recent_submissions_are_eligible_without_display_events() {
+    let (_tx, rx) = mpsc::sync_channel(1);
+    let mut tracker = warm_tracker_for_test(42, rx);
+    assert!(tracker.last.is_none());
+    assert!(tracker.take_stream(42).is_some());
+}
+
+#[test]
+fn a_display_update_alone_cannot_prove_the_submission_stream_is_live() {
+    let mut tracker = Tracker::default();
+    let (_tx, rx) = mpsc::sync_channel(1);
+    tracker.resume_stream(42, (Service::silent_for_test(), rx));
+    tracker.last = Some(Instant::now());
+    assert!(tracker.take_stream(42).is_none());
 }
 
 #[test]

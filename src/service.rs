@@ -7,7 +7,7 @@ use std::{
     ptr::null_mut,
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
@@ -258,6 +258,8 @@ pub(crate) struct Counters {
 }
 
 pub struct Service {
+    // Session-local: cumulative counters survive reconnects, liveness must not.
+    latest_submission: Arc<AtomicU64>,
     stop: Sender<()>,
     worker: Option<JoinHandle<()>>,
     pub ready: Receiver<bool>,
@@ -332,13 +334,46 @@ fn successful_reconnect_preserves_errors_and_only_counts_late_streaks() {
     assert!(report.contains("sdk_flush_requests=2 sdk_last_flush_error=5 "));
     assert!(report.contains("sdk_gaps_500ms=2 sdk_max_empty_before_gap=31"));
 }
+fn recent_submission(now: u64, stamp: u64, frequency: f64) -> bool {
+    stamp != 0
+        && now
+            .checked_sub(stamp)
+            .is_some_and(|age| age as f64 * 1000. < frequency * 350.)
+}
+
+#[test]
+fn submission_age_rejects_missing_future_and_expired_timestamps() {
+    for (stamp, expected) in [
+        (0, false),
+        (1001, false),
+        (1000, true),
+        (651, true),
+        (650, false),
+    ] {
+        assert_eq!(recent_submission(1000, stamp, 1000.), expected);
+    }
+}
+
 impl Service {
+    pub(super) fn has_recent_submission(&self) -> bool {
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.is_finished())
+        {
+            return false;
+        }
+        let stamp = self.latest_submission.load(Relaxed);
+        crate::frames::qpc_frequency()
+            .is_some_and(|frequency| recent_submission(crate::frames::qpc_now(), stamp, frequency))
+    }
     #[cfg(test)]
     pub fn silent_for_test() -> Self {
         let (stop, _) = mpsc::channel();
         let (signal, ready) = mpsc::channel();
         signal.send(true).unwrap();
         Self {
+            latest_submission: Arc::default(),
             stop,
             worker: None,
             ready,
@@ -361,6 +396,8 @@ impl Service {
         // A second client can already own a shared ring containing several
         // seconds of this PID's frames. Start at this request, never at ring 0.
         let start = crate::frames::qpc_now();
+        let latest_submission = Arc::new(AtomicU64::new(0));
+        let published = latest_submission.clone();
         let worker = thread::spawn(move || {
             let Some(s) = Session::open(pid, display, latency) else {
                 let _ = signal.send(false);
@@ -449,7 +486,7 @@ impl Service {
                             clock: Some((stamp, s.frequency)),
                             chain: Some(chain),
                         }) {
-                            Ok(_) => (),
+                            Ok(_) => published.store(stamp, Relaxed),
                             Err(mpsc::TrySendError::Disconnected(_)) => return,
                             Err(mpsc::TrySendError::Full(_)) => {
                                 stats.dropped.fetch_add(1, Relaxed);
@@ -479,6 +516,7 @@ impl Service {
         });
         (
             Self {
+                latest_submission,
                 stop,
                 worker: Some(worker),
                 ready,
