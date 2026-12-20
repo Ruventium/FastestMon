@@ -273,8 +273,8 @@ fn report() -> Result<Report, ()> {
             "no_gpu" => crate::locale::tr("GPU not detected", "GPU не определён"),
             "ram_invalid" => crate::locale::tr("invalid RAM readings", "некорректные данные RAM"),
             "compositor_above_total" => crate::locale::tr(
-                "DWM/CSRSS counter exceeds total VRAM usage",
-                "память DWM/CSRSS больше общего объёма VRAM",
+                "DWM/CSRSS exceeds measured usage, WDDM cross-check unavailable",
+                "счётчик DWM/CSRSS выше занятой VRAM, сверка с WDDM недоступна",
             ),
             "vram_pdh_wddm_diff" => crate::locale::tr(
                 "VRAM difference between PDH and WDDM > 20%",
@@ -409,6 +409,12 @@ fn report() -> Result<Report, ()> {
         let code = entry["code"].as_str().unwrap_or("");
         if st == "pass" {
             summary.push_str(&format!("{} {}\r\n", badge(st), label));
+            if key == "vram_memory" && crate::checks::compositor_above_usage(hw) {
+                summary.push_str(crate::locale::tr(
+                    "DWM/CSRSS counters exceed adapter usage and may include shared resources. Do not add them to game VRAM.\r\n",
+                    "Счётчик DWM/CSRSS выше занятой VRAM и может включать общие ресурсы. Не прибавляйте его к памяти игры.\r\n",
+                ));
+            }
         } else {
             summary.push_str(&format!(
                 "{} {} ({})\r\n",
