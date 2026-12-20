@@ -42,6 +42,10 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
+english.CaptureTask=Enable background FPS capture without elevating the overlay (preview)
+russian.CaptureTask=Фоновый захват FPS без повышения прав оверлея (предварительная версия)
+english.CaptureFailed=Could not start FastestMon Capture. The regular capture fallback remains available.
+russian.CaptureFailed=Не удалось запустить FastestMon Capture. Остаётся доступен обычный резервный захват.
 russian.PawnTask=Установить PawnIO для температуры и мощности CPU (интернет, права администратора)
 english.PawnTask=Install PawnIO for CPU temperature and power (internet and administrator rights required)
 russian.PawnFailed=FastestMon установлен. Не удалось установить PawnIO. Можно установить драйвер позднее с pawnio.eu.
@@ -50,6 +54,10 @@ russian.PawnDownload=Проверка и загрузка подписанног
 english.PawnDownload=Downloading and verifying the signed PawnIO installer…
 russian.StartupTask=Запускать FastestMon при входе в Windows
 russian.StartupAdminTask=Запускать FastestMon для всех пользователей с правами администратора (без окна UAC)
+english.StartupNone=Do not start at sign-in
+russian.StartupNone=Не запускать при входе
+russian.StartupStandard=Запускать в трее без повышения прав для всех пользователей
+english.StartupStandard=Start in the tray for all users without elevation
 russian.StartupGroup=Дополнительные параметры:
 english.StartupTask=Start FastestMon when I sign in to Windows
 english.StartupAdminTask=Start FastestMon for all users as administrator (no UAC prompt)
@@ -62,10 +70,13 @@ english.WelcomeLabel1=Welcome to FastestMon
 english.WelcomeLabel2=Monitor FPS, frame times and per-process memory in game.%n%nUse F10 for settings and Alt + F7 to switch profiles.
 
 [Tasks]
+Name: "capture"; Description: "{cm:CaptureTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked; Check: CanInstallCapture
 Name: "pawnio"; Description: "{cm:PawnTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked dontinheritcheck; Check: OfferPawnIO
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "startup"; Description: "{cm:StartupTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked; Check: not IsAdminInstallMode
-Name: "startup_admin"; Description: "{cm:StartupAdminTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked; Check: IsAdminInstallMode
+Name: "startup_none"; Description: "{cm:StartupNone}"; GroupDescription: "{cm:StartupGroup}"; Flags: exclusive; Check: IsAdminInstallMode
+Name: "startup_standard"; Description: "{cm:StartupStandard}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked exclusive; Check: IsAdminInstallMode
+Name: "startup_admin"; Description: "{cm:StartupAdminTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: unchecked exclusive; Check: IsAdminInstallMode
 
 [Files]
 Source: "{#SourceRoot}target\release\FastestMon.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -88,13 +99,63 @@ Name: "{autoprograms}\FastestMon"; Filename: "{app}\FastestMon.exe"
 Name: "{autodesktop}\FastestMon"; Filename: "{app}\FastestMon.exe"; Tasks: desktopicon
 Name: "{userstartup}\FastestMon"; Filename: "{app}\FastestMon.exe"; Parameters: "--startup"; Tasks: startup
 
+Name: "{commonstartup}\FastestMon"; Filename: "{app}\FastestMon.exe"; Parameters: "--startup"; Tasks: startup_standard
+
 [Run]
 Filename: "{app}\FastestMon.exe"; Description: "{cm:LaunchProgram,FastestMon}"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
+Filename: "{sys}\sc.exe"; Parameters: "stop FastestMonCapture"; Flags: runhidden; RunOnceId: "StopFastestMonCapture"; Check: OwnsCapture
+Filename: "{sys}\sc.exe"; Parameters: "delete FastestMonCapture"; Flags: runhidden; RunOnceId: "RemoveFastestMonCapture"; Check: OwnsCapture
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""FastestMon"" /F"; Flags: runhidden; RunOnceId: "RemoveFastestMonTask"; Check: IsAdminInstallMode
 
 [Code]
+function CanInstallCapture: Boolean;
+begin
+  Result := IsAdminInstallMode and
+    (CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf64}\FastestMon')) = 0);
+end;
+
+function OwnsCapture: Boolean;
+var
+  Image: String;
+begin
+  Result := CanInstallCapture and
+    RegQueryStringValue(HKLM64, 'SYSTEM\CurrentControlSet\Services\FastestMonCapture', 'ImagePath', Image) and
+    (CompareText(Image, ExpandConstant('"{app}\FastestMon.exe" --capture-service')) = 0);
+end;
+
+function CaptureCommand(Args: String): Boolean;
+var
+  Code: Integer;
+begin
+  Result := Exec(ExpandConstant('{sys}\sc.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if OwnsCapture then
+    CaptureCommand('stop FastestMonCapture');
+end;
+
+procedure ConfigureCapture;
+begin
+  if not CanInstallCapture then Exit;
+  if not WizardIsTaskSelected('capture') then begin
+    if OwnsCapture then CaptureCommand('delete FastestMonCapture');
+    Exit;
+  end;
+  if not OwnsCapture then begin
+    if not CaptureCommand(ExpandConstant('create FastestMonCapture binPath= "\"{app}\FastestMon.exe\" --capture-service" start= auto obj= "NT AUTHORITY\LocalService" DisplayName= "FastestMon Capture"')) then begin
+      SuppressibleMsgBox(CustomMessage('CaptureFailed'), mbInformation, MB_OK, IDOK);
+      Exit;
+    end;
+  end;
+  if not CaptureCommand('start FastestMonCapture') then
+    SuppressibleMsgBox(CustomMessage('CaptureFailed'), mbInformation, MB_OK, IDOK);
+end;
+
 function XmlEscape(const Value: String): String;
 begin
   Result := Value;
@@ -158,6 +219,7 @@ var
   Exe: String;
 begin
   if CurStep <> ssPostInstall then Exit;
+  ConfigureCapture;
   RegisterElevatedStartupTask;
   if WizardSilent then Exit;
   if not WizardIsTaskSelected('pawnio') or not OfferPawnIO then Exit;

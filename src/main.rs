@@ -80,6 +80,13 @@ fn open_benchmarks_folder(window: HWND, root: &std::path::Path) -> std::io::Resu
 }
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--capture-service")
+    {
+        frames::broker::dispatch();
+        return;
+    }
     locale::Language::Auto.activate();
     if diagnostic_ui::dispatch(false) {
         return;
