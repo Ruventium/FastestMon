@@ -248,6 +248,8 @@ pub(crate) struct Counters {
     flush_status: AtomicU32,
     longest_call_us: AtomicU32,
     longest_gap_ms: AtomicU32,
+    longest_poll_ms: AtomicU32,
+    most_empty_polls: AtomicU32,
     dropped: AtomicU32,
 }
 
@@ -264,7 +266,7 @@ impl Counters {
             return String::new();
         }
         format!(
-            "sdk_prestart={} sdk_flush_rc={} sdk_max_call_us={} sdk_max_gap_ms={} sdk_queue_drops={} sdk_raw={} sdk_intervals={} sdk_max_batch={} sdk_sessions={}",
+            "sdk_prestart={} sdk_flush_rc={} sdk_max_call_us={} sdk_max_gap_ms={} sdk_queue_drops={} sdk_raw={} sdk_intervals={} sdk_max_batch={} sdk_sessions={} sdk_max_poll_ms={} sdk_max_empty_polls={}",
             c.skipped_history.load(Relaxed),
             c.flush_status.load(Relaxed),
             c.longest_call_us.load(Relaxed),
@@ -273,7 +275,9 @@ impl Counters {
             c.raw_events.load(Relaxed),
             c.intervals.load(Relaxed),
             c.max_batch.load(Relaxed),
-            c.sessions.load(Relaxed)
+            c.sessions.load(Relaxed),
+            c.longest_poll_ms.load(Relaxed),
+            c.most_empty_polls.load(Relaxed)
         )
     }
 }
@@ -338,10 +342,20 @@ impl Service {
             let mut display_discontinuity = false;
             let mut received = false;
             let mut last_packet = Instant::now();
+            let mut last_poll = last_packet;
+            let mut empty_polls = 0u32;
             loop {
                 let mut count = LIMIT as u32;
                 // pmConsumeFrames fills at most count records of the registered stride.
                 let call = Instant::now();
+                // Separate a stalled worker from repeated successful reads with no data.
+                stats.longest_poll_ms.fetch_max(
+                    call.duration_since(last_poll)
+                        .as_millis()
+                        .min(u32::MAX as u128) as u32,
+                    Relaxed,
+                );
+                last_poll = call;
                 let rc = unsafe { (s.consume)(s.query, pid, buf.as_mut_ptr().cast(), &mut count) };
                 stats.longest_call_us.fetch_max(
                     call.elapsed().as_micros().min(u32::MAX as u128) as u32,
@@ -349,6 +363,12 @@ impl Service {
                 );
                 if rc != 0 || count as usize > LIMIT {
                     break;
+                }
+                if count == 0 && received {
+                    empty_polls = empty_polls.saturating_add(1);
+                    stats.most_empty_polls.fetch_max(empty_polls, Relaxed);
+                } else {
+                    empty_polls = 0;
                 }
                 if count > 0 {
                     stats.raw_events.fetch_add(count, Relaxed);
