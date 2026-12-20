@@ -6,6 +6,8 @@
 
 Lightweight native Windows x64 gaming performance overlay written in Rust with zero game DLL injection.
 
+**1.4 preview** · Open F10 → Sensors → Layout editor. Drag the seven blocks, use arrows for fine adjustments, then apply. The stable downloads below are still 1.3.0.
+
 ## Highlights
 
 - **New in 1.3** — open Sensors → Order and sources to rearrange GPU and CPU metrics or override six overlay readings with WDDM. Hover over a chart to inspect both runs at the same relative position. Try the Plum theme in General.

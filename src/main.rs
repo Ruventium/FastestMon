@@ -474,6 +474,22 @@ fn run() -> Result<(), String> {
             }
             let mut action = Action::None;
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if draft.dragging.is_some()
+                    && (matches!(
+                        msg.message,
+                        WM_LBUTTONUP
+                            | WM_LBUTTONDOWN
+                            | WM_HOTKEY
+                            | WM_KEYDOWN
+                            | WM_CANCELMODE
+                            | tray::COMMAND
+                    ) || GetCapture() != window)
+                {
+                    draft.dragging = None;
+                    if GetCapture() == window {
+                        ReleaseCapture();
+                    }
+                }
                 match msg.message {
                     WM_QUIT | WM_CLOSE => break 'main,
                     tray::COMMAND => {
@@ -672,6 +688,17 @@ fn run() -> Result<(), String> {
                             analyzer.set_cursor(analyzer.cursor.saturating_add(1));
                         }
                     }
+                    WM_MOUSEMOVE if settings && draft.dragging.is_some() => {
+                        if msg.wParam & 1 != 0 {
+                            ui::drag_block(
+                                &mut draft,
+                                (msg.lParam >> 16) as i16 as i32 * ui::MENU.1 / size.1,
+                            );
+                        } else {
+                            draft.dragging = None;
+                            ReleaseCapture();
+                        }
+                    }
                     WM_MOUSEMOVE if settings && analyzer.active => {
                         let x = msg.lParam as i16 as i32 * ui::MENU.0 / size.0;
                         let y = (msg.lParam >> 16) as i16 as i32 * ui::MENU.1 / size.1;
@@ -702,6 +729,9 @@ fn run() -> Result<(), String> {
                             }
                             let editing_key = draft.listening.is_some();
                             action = ui::menu_click(&mut draft, x, y, advanced);
+                            if draft.dragging.is_some() {
+                                SetCapture(window);
+                            }
                             if editing_key || draft.listening.is_some() {
                                 error.clear();
                             }
@@ -1123,7 +1153,7 @@ fn run() -> Result<(), String> {
             view.estimated_display = estimate.map(|pair| pair.0);
             if let Some((_, base)) = estimate {
                 view.app_fps = Some(base);
-                view.fg_label = "≈FG";
+                view.fg_label = frame_view::estimate_label(fg_mode);
             }
 
             stats.configure(profile.extra.stutter_ms);

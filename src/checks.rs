@@ -821,6 +821,7 @@ pub fn run() -> Value {
  "normal_gap_ms":test.normal_gap,"transition_gap_ms":test.transition_gap,
  "presentmon":{"bundled":crate::console::BUNDLED,"console_found":console,"loader_found":loader,"console_started":launched,"console_launches":capture.console_launches,"console_last_exit":capture.console_exit,"sdk_connected":connected},
  "first_batch_ms":first,"span_s":span,"max_batch_gap_ms":gap,"latest_event_age_p50_ms":pct(50),"latest_event_age_p95_ms":pct(95),"etw_error":capture.etw_error(),"capture":capture.diagnostics()});
+    report["frames"]["presentmon"]["sdk_start_retries"] = json!(capture.sdk_start_retries);
     report["frames"]["etw_lost_events"] = json!(capture.etw_lost_events());
     let result = verdict(reference, fps, span, test.normal_gap);
     report["fps_status"] = json!(if result == "ok" && span < 9. {

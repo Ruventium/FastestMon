@@ -643,6 +643,7 @@ pub struct Capture {
     pub console_launches: u32,
     pub console_exit: Option<i32>,
     denied_retries: u32,
+    pub sdk_start_retries: u8,
     last_sdk: String,
     feed: Option<Receiver<Interval>>,
     last: HashMap<u64, ChainState>,
@@ -684,6 +685,7 @@ impl Capture {
             console_exit: None,
             console_launches: 0,
             denied_retries: 0,
+            sdk_start_retries: 0,
             last_sdk: String::new(),
             feed: None,
             last: HashMap::new(),
@@ -966,6 +968,7 @@ impl Capture {
             self.console_launches = 0;
             self.console_exit = None;
             self.denied_retries = 0;
+            self.sdk_start_retries = 0;
             self.recovery = Recovery::default();
             self.external = None;
             self.console_start = None;
@@ -1256,12 +1259,20 @@ impl Capture {
         }
         // An SDK connection may succeed even if the service exports no events.
         // Do not let a silent session keep the console fallback from running.
+        // A connected SDK can start with a silent PID stream. With ETW
+        // denied, retry it once before falling back to the console, which
+        // often needs the same permissions. Keep the longer in-game grace.
+        let retry_start = self.service_ready
+            && self.etw_error == Some(5)
+            && self.last_backup.is_none()
+            && self.sdk_start_retries == 0;
         if self.service.is_some()
             && now.duration_since(
                 self.last_backup
                     .unwrap_or(self.service_since)
                     .max(self.service_since),
-            ) >= if self.service_ready
+            ) >= if !retry_start
+                && self.service_ready
                 && (self.etw_error == Some(5) || self.last_backup.is_some())
             {
                 Duration::from_secs(8)
@@ -1270,6 +1281,10 @@ impl Capture {
             }
         {
             self.release_service();
+            if retry_start {
+                self.sdk_start_retries += 1;
+                self.service_attempted = false;
+            }
             self.feed = None;
             self.service_ready = false;
             self.next_retry = now;
@@ -1371,6 +1386,32 @@ mod tests {
         c.poll(0);
         assert_eq!(c.denied_retries, 0);
     }
+    #[test]
+    fn denied_etw_allows_one_fast_sdk_reconnect_per_target() {
+        let mut c = Capture::new();
+        c.pid = 8;
+        c.tried_etw = true;
+        c.etw_error = Some(5);
+        for attempt in 0..2 {
+            c.service_attempted = true;
+            c.service = Some(crate::service::Service::silent_for_test());
+            let (_tx, rx) = mpsc::sync_channel(1);
+            c.feed = Some(rx);
+            c.service_since = Instant::now() - STALE;
+            c.next_retry = Instant::now() + Duration::from_secs(30);
+            c.poll(8);
+            assert_eq!(c.sdk_start_retries, 1);
+            if attempt == 0 {
+                assert!(c.service.is_none() && c.prefer_sdk(false));
+            } else {
+                assert!(c.service.is_some());
+                c.service_since = Instant::now() - Duration::from_secs(9);
+                c.poll(8);
+                assert!(c.service.is_none() && !c.prefer_sdk(false));
+            }
+        }
+    }
+
     #[test]
     fn silent_sdk_releases_console_fallback() {
         let mut c = Capture::new();

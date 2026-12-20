@@ -1,3 +1,10 @@
+# FastestMon 1.4.0 · Preview
+
+- Retry once if the SDK connects without delivering frames while ETW access is denied. Release packaging now stops on failed frame measurements.
+- Drag seven overlay blocks within each profile or move them with arrows. Reset to follow the global order.
+- Show the manual frame generation multiplier separately from automatic estimates.
+- Drop stale display intervals and latency samples on stream recovery. Reject mixed XeFG and AFMF labels in one measurement window.
+
 # FastestMon 1.3.0 · 2026-12-20
 
 - Reorder 10 GPU and 3 CPU metrics within their sections per profile. Existing layouts keep their defaults.

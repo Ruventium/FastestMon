@@ -125,6 +125,25 @@ impl FrameView {
     }
 }
 
+pub fn estimate_label(mode: i8) -> &'static str {
+    match mode.unsigned_abs() {
+        2 => "≈FG ×2",
+        3 => "≈FG ×3",
+        4 => "≈FG ×4",
+        5 => "≈FG ×5",
+        6 => "≈FG ×6",
+        _ => "≈FG",
+    }
+}
+
+#[test]
+fn manual_ratios_are_distinct_from_automatic_estimates() {
+    assert_eq!(estimate_label(0), "≈FG");
+    for mode in 2..=6 {
+        assert_eq!(estimate_label(mode), estimate_label(-mode));
+        assert_eq!(estimate_label(mode), format!("≈FG ×{mode}"));
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

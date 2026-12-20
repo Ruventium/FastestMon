@@ -915,6 +915,10 @@ impl Canvas {
         let colors = self.palette.get();
         let p = &c.layouts[c.current];
         let f = &p.extra.sensor_fields;
+        if c.edit_blocks {
+            self.block_editor(c, error);
+            return;
+        }
         if c.edit_rows {
             let labels = sensor_options(f);
             for (pos, &id) in f.order.iter().enumerate() {
@@ -1166,18 +1170,127 @@ impl Canvas {
             colors.accent,
             7,
         );
+        self.pill(330, 554, 280, 30, 8, colors.tile);
         self.text(
-            20,
-            554,
-            600,
-            if error.is_empty() {
-                crate::locale::tr(
-                    "Changes are previewed. Apply to save.",
-                    "Изменения видны справа. Нажмите «Применить».",
-                )
+            330,
+            558,
+            280,
+            crate::locale::tr("Layout editor ›", "Конструктор блоков ›"),
+            colors.accent,
+            7,
+        );
+        self.text(20, 558, 300, error, colors.warning, 0);
+    }
+
+    fn block_editor(&self, c: &Config, error: &str) {
+        let colors = self.palette.get();
+        let p = &c.layouts[c.current];
+        let e = p.enabled;
+        let tr = crate::locale::tr;
+        self.text(
+            26,
+            106,
+            580,
+            tr(
+                "Drag the rows or use the arrows",
+                "Перетащите блоки мышью или используйте стрелки",
+            ),
+            colors.ink,
+            1,
+        );
+        for (i, block) in p.extra.block_layout(c.block_order).into_iter().enumerate() {
+            let y = BLOCK_TOP + i as i32 * BLOCK_STEP;
+            let (label, shade, enabled) = match block {
+                Block::Graph => (
+                    tr("Frame time", "График времени кадра"),
+                    colors.accent,
+                    e[2],
+                ),
+                Block::Gpu => (
+                    "GPU",
+                    colors.gpu,
+                    e[3] || p.sensors && p.extra.sensor_fields.gpu_requested(),
+                ),
+                Block::Vram => ("VRAM", colors.gpu, e[4]),
+                Block::VideoApps => (tr("VRAM by process", "VRAM по процессам"), colors.gpu, e[5]),
+                Block::Cpu => ("CPU", colors.accent, e[6] || e[7..12].contains(&true)),
+                Block::Ram => ("RAM", colors.memory, e[12] || p.extra.ram_speed),
+                Block::RamApps => (
+                    tr("RAM by process", "ОЗУ по процессам"),
+                    colors.memory,
+                    e[13],
+                ),
+            };
+            let active = c.dragging == Some(i);
+            let bg = if active {
+                colors.highlight
             } else {
-                error
-            },
+                colors.panel
+            };
+            self.round_box((20, y, 600, 45), 9, bg, colors.bg);
+            for j in 0..3 {
+                self.rect(
+                    36,
+                    y + 17 + j * 5,
+                    17,
+                    2,
+                    if active { shade } else { colors.muted },
+                );
+            }
+            self.text(
+                72,
+                y + 11,
+                255,
+                label,
+                if enabled { shade } else { colors.muted },
+                1,
+            );
+            let status = if !enabled {
+                tr("Off", "Отключено")
+            } else if c.current == 1
+                && matches!(block, Block::Gpu | Block::Vram | Block::Ram | Block::Cpu)
+            {
+                tr("Strip header fixed", "Шапка закреплена")
+            } else {
+                ""
+            };
+            self.text(326, y + 11, 162, status, colors.muted, 3);
+            for (x, label, show) in [(502, "↑", i > 0), (558, "↓", i < 6)] {
+                if show {
+                    self.round_box((x, y + 6, 46, 33), 7, colors.tile, bg);
+                    self.text(x, y + 11, 46, label, colors.ink, 7);
+                }
+            }
+        }
+        self.pill(20, 516, 188, 36, 8, colors.tile);
+        self.text(20, 523, 188, tr("‹ Sensors", "‹ Датчики"), colors.accent, 7);
+        self.pill(354, 516, 266, 36, 8, colors.tile);
+        self.text(
+            354,
+            523,
+            266,
+            tr("Use global order", "Вернуть общий порядок"),
+            colors.accent,
+            7,
+        );
+        let hint = if !error.is_empty() {
+            error
+        } else if p.extra.blocks.is_some() {
+            tr(
+                "Custom order for this profile. Apply to save.",
+                "Свой порядок для профиля. Нажмите «Применить».",
+            )
+        } else {
+            tr(
+                "Following the preset from General.",
+                "Используется порядок из общих настроек.",
+            )
+        };
+        self.text(
+            26,
+            560,
+            590,
+            hint,
             if error.is_empty() {
                 colors.muted
             } else {
@@ -1417,7 +1530,7 @@ impl Canvas {
         {
             view.app_fps = Some(app);
             view.estimated_display = Some(total);
-            view.fg_label = "≈FG";
+            view.fg_label = crate::frame_view::estimate_label(layout.extra.frame_generation);
         }
         for (i, bar) in view.bars.iter_mut().enumerate() {
             *bar = if i % 43 == 21 {
@@ -2802,7 +2915,7 @@ impl Canvas {
                 self.text(
                     12,
                     y,
-                    150,
+                    if fg { w - 148 } else { 150 },
                     &fps,
                     if !full && view.waiting_ms > 0 {
                         colors.warning
@@ -2866,7 +2979,7 @@ impl Canvas {
             } else {
                 badge
             };
-            if full || view.mean.is_none() || !e[0] || !e[1] {
+            if full || fg || view.mean.is_none() || !e[0] || !e[1] {
                 if view.waiting_ms > 0 {
                     self.text(
                         12,
@@ -2898,9 +3011,9 @@ impl Canvas {
                 y += 22;
             } else {
                 self.text(
-                    if fg { 132 } else { 122 },
+                    122,
                     y - 27,
-                    if fg { w - 224 } else { w - 216 },
+                    w - 216,
                     &if view.waiting_ms > 0 {
                         crate::local_format!(
                             "Wait {:.1}s",
@@ -2995,7 +3108,7 @@ impl Canvas {
                 let column = column.unwrap_or(full);
                 let percent = percent.unwrap_or(full);
                 let right = w - if column { 108 } else { 12 };
-                if full || strip || column || !e[i - 1] {
+                if full || strip || column || !e[i - 1] || p.extra.blocks.is_some() {
                     self.rect(12, y, w - 24, 1, colors.tile);
                     self.text(
                         12,
@@ -3201,33 +3314,32 @@ impl Canvas {
                 colors.ink
             }
         };
-        if e[2] {
-            let height = if p.extra.graph_height == 0 {
-                if full { 44 } else { 34 }
-            } else {
-                p.extra.graph_height as i32
-            };
-            let max = if p.extra.graph_max == 0 {
-                frames.iter().copied().fold(16.67, f64::max)
-            } else {
-                p.extra.graph_max as f64
-            };
-            self.graph(12, y + 4, w - 24, height, frames, max, Graph::Time(accent));
-            y += height + 10;
-        }
-        let order = match c.block_order {
-            1 => [1usize, 0, 2],
-            2 => [2, 1, 0],
-            3 => [0, 2, 1],
-            4 => [1, 2, 0],
-            5 => [2, 0, 1],
-            _ => [0, 1, 2],
-        };
+        let order = p.extra.block_layout(c.block_order);
         let mut drew_section = false;
         for block in order {
             match block {
-                0 => {
-                    if drew_section && !strip && (e[3] || p.sensors || e[4]) && y > 8 {
+                Block::Graph => {
+                    if e[2] {
+                        let height = if p.extra.graph_height == 0 {
+                            if full { 44 } else { 34 }
+                        } else {
+                            p.extra.graph_height as i32
+                        };
+                        let max = if p.extra.graph_max == 0 {
+                            frames.iter().copied().fold(16.67, f64::max)
+                        } else {
+                            p.extra.graph_max as f64
+                        };
+                        self.graph(12, y + 4, w - 24, height, frames, max, Graph::Time(accent));
+                        y += height + 10;
+                    }
+                }
+                Block::Gpu => {
+                    if drew_section
+                        && !strip
+                        && (e[3] || (p.sensors && p.extra.sensor_fields.gpu_requested()))
+                        && y > 8
+                    {
                         self.rect(12, y + 4, w - 24, 1, colors.tile);
                         y += 7;
                     }
@@ -3274,6 +3386,10 @@ impl Canvas {
                             }
                         }
                     }
+                    drew_section |= y > before;
+                }
+                Block::Vram => {
+                    let before = y;
                     if !strip && e[4] {
                         y += 4;
                         let vram_over = s
@@ -3331,12 +3447,16 @@ impl Canvas {
                             y += 22;
                         }
                     }
+                    drew_section |= y > before;
+                }
+                Block::VideoApps => {
+                    let before = y;
                     y = table(true, y);
                     if y > before {
                         drew_section = true;
                     }
                 }
-                1 => {
+                Block::Cpu => {
                     if drew_section && !strip && e[6] && y > 8 {
                         self.rect(12, y + 4, w - 24, 1, colors.tile);
                         y += 7;
@@ -3474,7 +3594,7 @@ impl Canvas {
                         drew_section = true;
                     }
                 }
-                _ => {
+                Block::Ram => {
                     if drew_section && !strip && e[12] && y > 8 {
                         self.rect(12, y + 4, w - 24, 1, colors.tile);
                         y += 7;
@@ -3530,6 +3650,10 @@ impl Canvas {
                         );
                         y += 22;
                     }
+                    drew_section |= y > before;
+                }
+                Block::RamApps => {
+                    let before = y;
                     y = table(false, y);
                     if y > before {
                         drew_section = true;
@@ -4239,6 +4363,34 @@ fn adjust(p: &mut Layout, id: usize, full: bool) {
 fn click(c: &mut Config, x: i32, y: i32) -> Action {
     menu_click(c, x, y, false)
 }
+const BLOCK_TOP: i32 = 140;
+const BLOCK_STEP: i32 = 53;
+fn block_at(y: i32) -> Option<usize> {
+    let offset = y - BLOCK_TOP;
+    ((0..7 * BLOCK_STEP).contains(&offset) && offset % BLOCK_STEP < 45)
+        .then_some((offset / BLOCK_STEP) as usize)
+}
+fn move_block(c: &mut Config, from: usize, to: usize) {
+    if from == to {
+        return;
+    }
+    let extra = &mut c.layouts[c.current].extra;
+    let mut order = extra.block_layout(c.block_order);
+    if from < to {
+        order[from..=to].rotate_left(1);
+    } else {
+        order[to..=from].rotate_right(1);
+    }
+    extra.blocks = Some(order);
+}
+pub fn drag_block(c: &mut Config, y: i32) {
+    if let Some(from) = c.dragging
+        && let Some(to) = block_at(y)
+    {
+        move_block(c, from, to);
+        c.dragging = Some(to);
+    }
+}
 pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
     c.listening = None;
     if (816..960).contains(&x) && (12..44).contains(&y) {
@@ -4259,6 +4411,7 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
                 c.general = false;
                 c.alerts_page = false;
                 c.edit_rows = false;
+                c.edit_blocks = false;
                 c.sensor_page = !c.sensor_page;
                 Action::SensorPage
             }
@@ -4373,6 +4526,27 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
     if c.sensor_page && y < 590 {
         if (58..94).contains(&y) && (20..620).contains(&x) && (x - 20) % 204 < 192 {
             c.current = ((x - 20) / 204) as usize;
+            return Action::None;
+        }
+        if c.edit_blocks {
+            if let Some(pos) = block_at(y) {
+                match x {
+                    20..496 => c.dragging = Some(pos),
+                    502..548 if pos > 0 => move_block(c, pos, pos - 1),
+                    558..604 if pos < 6 => move_block(c, pos, pos + 1),
+                    _ => {}
+                }
+            } else if (516..552).contains(&y) {
+                match x {
+                    20..208 => c.edit_blocks = false,
+                    354..620 => c.layouts[c.current].extra.blocks = None,
+                    _ => {}
+                }
+            }
+            return Action::None;
+        }
+        if !c.edit_rows && (330..610).contains(&x) && (554..584).contains(&y) {
+            c.edit_blocks = true;
             return Action::None;
         }
         let current = c.current;
@@ -5510,4 +5684,40 @@ fn alerts_page_controls_and_font_order_persist() {
     assert_eq!(legacy.alerts, AlertConfig::default());
     assert!(legacy.font_family.is_empty());
     crate::locale::Language::Auto.activate();
+}
+
+#[test]
+fn layout_editor_drag_arrows_and_inheritance() {
+    use Block::*;
+    let mut c = Config {
+        sensor_page: true,
+        block_order: 1,
+        ..Default::default()
+    };
+    let old = c.clone();
+    click(&mut c, 400, 566);
+    assert!(c.edit_blocks);
+    click(&mut c, 80, 155);
+    drag_block(&mut c, 155 + BLOCK_STEP * 6);
+    assert_eq!(
+        c.layouts[0].extra.blocks,
+        Some([Cpu, Gpu, Vram, VideoApps, Ram, RamApps, Graph])
+    );
+    drag_block(&mut c, -20);
+    assert_eq!(c.dragging, Some(6));
+    c.dragging = None;
+    click(&mut c, 520, 155 + BLOCK_STEP * 6);
+    assert_eq!(c.layouts[0].extra.blocks.unwrap()[5], Graph);
+    assert_eq!(c.layouts[1..], old.layouts[1..]);
+    let saved = c.applied(&old);
+    assert!(!saved.edit_blocks);
+    assert_eq!(saved.layouts, c.layouts);
+    let canvas = Canvas::new(null_mut()).unwrap();
+    crate::locale::Language::Russian.activate();
+    canvas.settings(&c, false, "ok", &[], "");
+    save_preview(&canvas, 140, MENU.0, MENU.1);
+    click(&mut c, 440, 531);
+    assert_eq!(c.layouts, old.layouts);
+    click(&mut c, 60, 533);
+    assert!(!c.edit_blocks);
 }
