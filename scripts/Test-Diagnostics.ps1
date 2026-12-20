@@ -65,6 +65,14 @@ try{
     if (!$data.hardware.PSObject.Properties['wddm_resident_non_aperture_bytes']) {throw 'Missing WDDM cross-check field'}
     if (!$data.frames.display.state) {throw 'Missing display state'}
     if ($data.frames.phase_batches.Count -ne 3 -or !$data.frames.presentmon.PSObject.Properties['console_launches']){throw 'Missing frame delivery diagnostics'}
+    foreach ($field in 'to_backup_ms','within_backup_ms','to_primary_ms') {
+        if (!$data.frames.PSObject.Properties[$field]) { throw "Missing delivery metric: $field" }
+        $ms = $data.frames.$field
+        if ($null -ne $ms) {
+            $limit = if ($field -eq 'within_backup_ms') { $data.frames.normal_gap_ms } else { $data.frames.transition_gap_ms }
+            if (!$data.frames.etw_pause_test -or $ms -lt 0 -or $ms -gt $limit) { throw "Inconsistent delivery metric: $field" }
+        }
+    }
     if($Standalone -and $Interface -ne 'Auto'){
         $summary=Get-Content "$dir/out/summary.txt" -Raw -Encoding UTF8
         if($Interface -eq 'English' -and $summary -notmatch 'Reference FPS') {throw 'Expected English summary'}

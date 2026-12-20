@@ -78,6 +78,10 @@ fn report() -> Result<Report, ()> {
             crate::locale::tr("switched with delay", "переключение с задержкой")
         }
         "confirmed" => crate::locale::tr("confirmed", "подтверждено"),
+        "insufficient_batches" => crate::locale::tr(
+            "too few batches or intervals",
+            "недостаточно пакетов или интервалов",
+        ),
         "no_provider" => crate::locale::tr(
             "skipped, PresentMon unavailable. ETW remained active",
             "пропущено, компоненты PresentMon не найдены. ETW оставлен включённым",
@@ -121,7 +125,7 @@ fn report() -> Result<Report, ()> {
     };
     let mut summary = crate::local_format!(
         "\u{feff}FastestMon {} • DirectX 11\r\nFrame test — {}\r\nDisplay — {}. DXGI PresentCount — {}\r\nReference FPS — {}\r\nMeasured FPS — {}\r\nMean frame time — {} ms\r\nSources — {}\r\nLargest steady delivery gap — {}\r\nDuring forced handoff — {}\r\nPacket delivery intervals do not measure game frame time.\r\nETW → PresentMon → ETW — {}\r\n\r\nPawnIO — {}\r\nCPU {} — {}\r\nCPU package power — {}\r\n\r\nMissing values are unknown. See report.json for details.\r\n",
-        "\u{feff}FastestMon {} • DirectX 11\r\nРезультат теста кадров — {}\r\nЭкран — {}. Счётчик DXGI PresentCount — {}\r\nКонтрольный FPS — {}\r\nFPS монитора — {}\r\nСреднее время кадра — {} мс\r\nИсточники — {}\r\nМакс. интервал между пакетами — {}\r\nПри принудительном переключении — {}\r\nИнтервалы доставки данных не измеряют длительность игровых кадров.\r\nETW → PresentMon → ETW — {}\r\n\r\nPawnIO — {}\r\nCPU {} — {}\r\nМощность CPU Package — {}\r\n\r\nПропуск измерения не означает нулевое значение. Подробности в report.json.\r\n",
+        "\u{feff}FastestMon {} • DirectX 11\r\nРезультат теста кадров — {}\r\nЭкран — {}. Счётчик DXGI PresentCount — {}\r\nКонтрольный FPS — {}\r\nFPS монитора — {}\r\nСреднее время кадра — {} мс\r\nИсточники — {}\r\nМакс. интервал между пакетами вне переходов — {}\r\nПри принудительном переключении — {}\r\nИнтервалы доставки данных не измеряют длительность игровых кадров.\r\nETW → PresentMon → ETW — {}\r\n\r\nPawnIO — {}\r\nCPU {} — {}\r\nМощность CPU Package — {}\r\n\r\nПропуск измерения не означает нулевое значение. Подробности в report.json.\r\n",
         env!("CARGO_PKG_VERSION"),
         match data["fps_status"]
             .as_str()
@@ -213,6 +217,15 @@ fn report() -> Result<Report, ()> {
         display("cpu_c", "°C"),
         display("cpu_w", crate::locale::tr("W", "Вт"))
     );
+    if f["etw_pause_test"] == true {
+        summary.push_str(&crate::local_format!(
+            "Max gaps (ms): ETW → backup {} · within backup {} · backup → ETW {}\r\n",
+            "Макс. паузы (мс): ETW → резерв {} · внутри резерва {} · резерв → ETW {}\r\n",
+            number("to_backup_ms"),
+            number("within_backup_ms"),
+            number("to_primary_ms")
+        ));
+    }
     let gib = |key: &str| {
         hw[key]
             .as_u64()
@@ -468,6 +481,7 @@ fn report() -> Result<Report, ()> {
     let switch_short = match f["switch_status"].as_str().unwrap_or_default() {
         "confirmed" if delayed_switch => crate::locale::tr("delayed", "с задержкой"),
         "confirmed" => "OK",
+        "insufficient_batches" => crate::locale::tr("insufficient samples", "мало данных"),
         "no_provider" => crate::locale::tr("no PresentMon", "нет PresentMon"),
         "no_primary" => crate::locale::tr("no ETW", "нет ETW"),
         "no_backup_frames" if f["etw_resumed"] == true => {

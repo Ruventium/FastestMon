@@ -257,6 +257,9 @@ struct SwitchTest {
     resumed: bool,
     normal_gap: u128,
     transition_gap: u128,
+    to_backup: Option<u128>,
+    within_backup: Option<u128>,
+    to_primary: Option<u128>,
     last: Option<(u128, bool)>,
     phase_batches: [usize; 3],
     phase_counts: [usize; 3],
@@ -291,6 +294,21 @@ impl SwitchTest {
         self.resumed |= primary && phase == 2;
         if let Some((previous, was_backup)) = self.last.replace((now, backup)) {
             let gap = now.saturating_sub(previous);
+            // Keep direction-specific evidence separate from the verdict.
+            // An ETW-to-ETW gap across a silent backup has no measured switch.
+            if self.attempted {
+                let slot = match (was_backup, backup) {
+                    (false, true) => Some(&mut self.to_backup),
+                    (true, true) if previous >= PAUSE.start || now < PAUSE.end => {
+                        Some(&mut self.within_backup)
+                    }
+                    (true, false) => Some(&mut self.to_primary),
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    *slot = Some(slot.unwrap_or_default().max(gap));
+                }
+            }
             // A stall *inside* the backup stream is an ordinary delivery
             // gap, not time spent switching to it.
             if self.attempted
@@ -343,6 +361,10 @@ fn classify_missing_fallback_separately_from_unforced_gaps() {
     assert!(t.resumed);
     assert_eq!(t.status(), "no_backup_frames");
     assert_eq!((t.normal_gap, t.transition_gap), (0, 4564));
+    assert_eq!(
+        (t.to_backup, t.within_backup, t.to_primary),
+        (None, None, None)
+    );
     t.receive(9144, "DXGI ETW", 7);
     assert_eq!(t.normal_gap, 600);
 }
@@ -368,6 +390,26 @@ fn switch_requires_both_sources_and_return() {
     assert_eq!(t.phase_counts, [18, 18, 18]);
     assert_eq!(t.normal_gap, 3620);
     assert_eq!(t.transition_gap, 200);
+    assert_eq!(t.to_backup, Some(200));
+    assert_eq!(t.within_backup, Some(3620));
+    assert_eq!(t.to_primary, Some(160));
+}
+#[test]
+fn backup_gap_needs_two_packets_and_retains_the_peak() {
+    let mut t = SwitchTest {
+        available: true,
+        ..Default::default()
+    };
+    t.receive(3900, "DXGI ETW", 4);
+    assert!(t.pause(4000));
+    t.receive(4500, "PresentMon SDK", 4);
+    assert_eq!(t.to_backup, Some(600));
+    assert_eq!(t.within_backup, None);
+    t.receive(5300, "PresentMon SDK", 4);
+    t.receive(5420, "PresentMon SDK", 4);
+    assert_eq!(t.within_backup, Some(800));
+    assert_eq!(t.to_primary, None);
+    assert_eq!(t.status(), "no_return");
 }
 #[test]
 fn late_backup_cannot_validate_an_empty_outage() {
@@ -872,6 +914,7 @@ pub fn run() -> Value {
  "mean_frame_ms":fps.map(|v|1000./v),"sources":sources,"etw_pause_test":test.attempted,"fallback_observed":test.fallback,"return_observed":test.resumed&&test.fallback,
  "switch_status":test.status(),"etw_resumed":test.resumed,"phase_intervals":test.phase_counts,"phase_batches":test.phase_batches,
  "normal_gap_ms":test.normal_gap,"transition_gap_ms":test.transition_gap,
+ "to_backup_ms":test.to_backup,"within_backup_ms":test.within_backup,"to_primary_ms":test.to_primary,
  "presentmon":{"bundled":crate::console::BUNDLED,"console_found":console,"loader_found":loader,"console_started":launched,"console_launches":capture.console_launches,"console_last_exit":capture.console_exit,"sdk_connected":connected},
  "interval_span_s":sum / 1000., "first_batch_ms":first,"span_s":span,"max_batch_gap_ms":gap,"latest_event_age_p50_ms":pct(50),"latest_event_age_p95_ms":pct(95),"etw_error":capture.etw_error(),"capture":capture.diagnostics()});
     report["frames"]["presentmon"]["sdk_start_retries"] = json!(capture.sdk_start_retries);
