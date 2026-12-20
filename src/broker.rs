@@ -14,10 +14,7 @@ use windows_sys::{
         Foundation::*,
         Security::{Authorization::*, *},
         Storage::FileSystem::*,
-        System::{
-            Diagnostics::Etw::FlushTraceW, Pipes::*, RemoteDesktop::ProcessIdToSessionId,
-            Services::*,
-        },
+        System::{Diagnostics::Etw::FlushTraceW, Pipes::*, Services::*},
     },
     w,
 };
@@ -81,6 +78,7 @@ pub(super) struct Client {
     ctx: Box<Context>,
     target: u32,
     pub(super) losses: Option<u32>,
+    pub(super) error: Option<(u8, u32)>,
 }
 impl Client {
     pub(super) fn connect(target: u32, ctx: Box<Context>) -> Result<Self, u32> {
@@ -115,6 +113,7 @@ impl Client {
                 ctx,
                 target,
                 losses: None,
+                error: None,
             })
         }
     }
@@ -153,6 +152,10 @@ impl Client {
                     let _ = self.ctx.markers.try_send((pid, stamp));
                 }
                 3 => self.losses = Some(chain as u32),
+                4 => {
+                    self.error = Some((stamp as u8, chain as u32));
+                    return false;
+                }
                 _ => return false,
             }
         }
@@ -197,9 +200,11 @@ fn create_pipe(name: *const u16) -> Option<OwnedHandle> {
         }
     }
 }
-fn session(pid: u32) -> Option<u32> {
-    let mut id = 0;
-    (unsafe { ProcessIdToSessionId(pid, &mut id) } != 0 && id != 0).then_some(id)
+// DisconnectNamedPipe discards unread records. Allow time to read the error.
+fn fail(h: HANDLE, stage: i64, code: u32) {
+    if write(h, &packet(4, stage, code.into())) {
+        thread::sleep(Duration::from_millis(300));
+    }
 }
 fn packet(kind: u8, stamp: i64, key: u64) -> [u8; SIZE] {
     let mut b = [0; SIZE];
@@ -220,22 +225,23 @@ fn serve(h: HANDLE) {
     }
     let pid = u32::from_le_bytes(request);
     let mut id = 0;
-    if pid == 0
-        || unsafe { GetNamedPipeClientSessionId(h, &mut id) } == 0
-        || session(pid) != Some(id)
-    {
+    if pid == 0 {
         return;
     }
-    let Ok(etw) = Etw::start(None) else { return };
+    if unsafe { GetNamedPipeClientSessionId(h, &mut id) } == 0 || id == 0 {
+        return fail(h, 1, unsafe { GetLastError() });
+    }
+    let etw = match Etw::start(None, Some(id)) {
+        Ok(e) => e,
+        Err(code) => return fail(h, 2, code),
+    };
     etw.pid.store(pid, Relaxed);
     let keys = RandomState::new();
-    while !STOP.load(Relaxed)
-        && session(pid) == Some(id)
-        && matches!(read(h, &mut request), Ok(false))
-    {
+    while !STOP.load(Relaxed) && matches!(read(h, &mut request), Ok(false)) {
         let mut props = Properties::new(&[0]);
-        if unsafe { FlushTraceW(etw.session, null(), &mut props.properties) } != 0 {
-            return;
+        let rc = unsafe { FlushTraceW(etw.session, null(), &mut props.properties) };
+        if rc != 0 {
+            return fail(h, 3, rc);
         }
         if !write(h, &packet(3, 0, props.properties.EventsLost.into())) {
             return;

@@ -113,11 +113,48 @@ struct ChainState {
 // Reflex simulation starts are independent of the number of presented frames.
 const PCL: GUID = GUID::from_u128(0x0d216f06_82a6_4d49_bc4f_8f38ae56efab);
 struct Context {
+    client_session: Option<u32>,
     markers: SyncSender<(u32, i64)>,
     pid: Arc<AtomicU32>,
     counts: Arc<[AtomicU32; 4]>,
     ids: Arc<[AtomicU32; 256]>,
     tx: SyncSender<Present>,
+}
+
+// Check ETW's session on every event, including after PID reuse.
+unsafe fn matches_session(event: &EVENT_RECORD, expected: u32) -> bool {
+    if expected == 0 || event.ExtendedData.is_null() {
+        return false;
+    }
+    let items =
+        unsafe { std::slice::from_raw_parts(event.ExtendedData, event.ExtendedDataCount as usize) };
+    items.iter().any(|item| {
+        u32::from(item.ExtType) == EVENT_HEADER_EXT_TYPE_TS_ID
+            && item.DataSize == 4
+            && item.DataPtr != 0
+            && unsafe { (item.DataPtr as *const u32).read_unaligned() } == expected
+    })
+}
+
+#[test]
+fn relay_requires_matching_session_on_every_record() {
+    let mut event = EVENT_RECORD::default();
+    assert!(!unsafe { matches_session(&event, 7) });
+    let id = 7u32;
+    let mut item = EVENT_HEADER_EXTENDED_DATA_ITEM {
+        ExtType: EVENT_HEADER_EXT_TYPE_TS_ID as u16,
+        DataSize: 4,
+        DataPtr: std::ptr::addr_of!(id) as u64,
+        ..Default::default()
+    };
+    event.ExtendedDataCount = 1;
+    event.ExtendedData = &mut item;
+    assert!(unsafe { matches_session(&event, 7) });
+    assert!(!unsafe { matches_session(&event, 8) });
+    assert!(!unsafe { matches_session(&event, 0) });
+    item.DataSize = 2;
+    event.ExtendedData = &mut item;
+    assert!(!unsafe { matches_session(&event, 7) });
 }
 
 unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
@@ -133,6 +170,9 @@ unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
     if header.ProcessId == 0
         || header.ProcessId != context.pid.load(Ordering::Relaxed)
         || event.UserData.is_null()
+        || context
+            .client_session
+            .is_some_and(|id| !unsafe { matches_session(event, id) })
     {
         return;
     }
@@ -251,7 +291,7 @@ struct Etw {
 }
 
 impl Etw {
-    fn start(target: Option<u32>) -> Result<Self, u32> {
+    fn start(target: Option<u32>, client_session: Option<u32>) -> Result<Self, u32> {
         let frequency = qpc_frequency().ok_or(50u32)?;
         let mut name: Vec<u16> = format!("FastestMon-rust-dxgi-{}", std::process::id())
             .encode_utf16()
@@ -265,6 +305,7 @@ impl Etw {
         let ids = Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
         let (markers, marker_rx) = mpsc::sync_channel(1024);
         let mut ctx = Some(Box::new(Context {
+            client_session,
             markers,
             ids: ids.clone(),
             counts: counts.clone(),
@@ -315,6 +356,20 @@ impl Etw {
         if result.remote.is_some() {
             return Ok(result);
         }
+        let options = ENABLE_TRACE_PARAMETERS {
+            Version: ENABLE_TRACE_PARAMETERS_VERSION_2,
+            EnableProperty: if client_session.is_some() {
+                EVENT_ENABLE_PROPERTY_TS_ID
+            } else {
+                0
+            },
+            ..Default::default()
+        };
+        let params = if client_session.is_some() {
+            &options as *const _
+        } else {
+            std::ptr::null()
+        };
         let status = unsafe {
             EnableTraceEx2(
                 session,
@@ -324,7 +379,7 @@ impl Etw {
                 0x8000_0000_0000_0002,
                 0x8000_0000_0000_0002,
                 0,
-                std::ptr::null(),
+                params,
             )
         };
         if status != 0 {
@@ -340,7 +395,7 @@ impl Etw {
                 u64::MAX,
                 0,
                 0,
-                std::ptr::null(),
+                params,
             );
         }
         // Limit high-volume kernel tracing to the Present event alone.
@@ -357,6 +412,7 @@ impl Etw {
         };
         let params = ENABLE_TRACE_PARAMETERS {
             Version: ENABLE_TRACE_PARAMETERS_VERSION_2,
+            EnableProperty: options.EnableProperty,
             EnableFilterDesc: &mut filter,
             FilterDescCount: 1,
             ..Default::default()
@@ -650,6 +706,7 @@ pub struct Capture {
     pub test_sdk: bool,
     tried_etw: bool,
     broker_retry: Option<(Instant, u8)>,
+    broker_error: Option<(u8, u32)>,
     etw_error: Option<u32>,
     service: Option<crate::service::Service>,
     service_ready: bool,
@@ -693,6 +750,7 @@ impl Capture {
             test_sdk: false,
             tried_etw: false,
             broker_retry: None,
+            broker_error: None,
             etw_error: None,
             service: None,
             service_ready: false,
@@ -857,12 +915,13 @@ impl Capture {
             .map(|s| s.diagnostics())
             .unwrap_or_else(|| self.last_sdk.clone());
         format!(
-            "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={} rejected_overlap={} console_launches={} console_exit={:?} broker={broker} {sdk}",
+            "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={} rejected_overlap={} console_launches={} console_exit={:?} broker={broker} broker_error={:?} {sdk}",
             self.etw_error,
             self.service_ready,
             self.rejected_overlap,
             self.console_launches,
-            self.console_exit
+            self.console_exit,
+            self.broker_error
         )
     }
     fn observe_present(&mut self, event: Present, frequency: f64, now: Instant) {
@@ -1000,6 +1059,7 @@ impl Capture {
                 self.tried_etw = false;
             }
             self.broker_retry = None;
+            self.broker_error = None;
             self.pid = pid;
             self.published_qpc = qpc_now();
             self.rejected_overlap = 0;
@@ -1036,7 +1096,7 @@ impl Capture {
         if !self.tried_etw || self.broker_retry.is_some_and(|(due, _)| now >= due) {
             let retries = self.broker_retry.take().map_or(0, |(_, n)| n);
             self.etw_error = None;
-            match Etw::start(Some(pid)) {
+            match Etw::start(Some(pid), None) {
                 Ok(etw) => self.etw = Some(etw),
                 Err(windows_sys::Win32::Foundation::ERROR_PIPE_BUSY) => {
                     self.etw_error = Some(5);
@@ -1052,6 +1112,7 @@ impl Capture {
         if let Some(remote) = self.etw.as_mut().and_then(|e| e.remote.as_mut())
             && !remote.poll()
         {
+            self.broker_error = remote.error;
             self.etw = None;
             self.etw_error = Some(5);
         }
@@ -1490,6 +1551,7 @@ mod tests {
     fn etw_decodes_kernel_and_dxgi_without_counting_tests_or_failed_presents() {
         let (tx, rx) = mpsc::sync_channel(8);
         let mut context = Context {
+            client_session: None,
             markers: mpsc::sync_channel(1).0,
             pid: Arc::new(AtomicU32::new(77)),
             tx,
