@@ -239,7 +239,8 @@ impl Stream {
 // Measure the SDK before the window queue, so a delayed producer and a
 // slow repaint can be distinguished using an ordinary diagnostic report.
 #[derive(Default)]
-struct Counters {
+pub(crate) struct Counters {
+    sessions: AtomicU32,
     raw_events: AtomicU32,
     intervals: AtomicU32,
     max_batch: AtomicU32,
@@ -251,17 +252,19 @@ struct Counters {
 }
 
 pub struct Service {
-    counters: Arc<Counters>,
     stop: Sender<()>,
     worker: Option<JoinHandle<()>>,
     pub ready: Receiver<bool>,
     pub display_events: Receiver<Vec<generation::DisplayEvent>>,
 }
-impl Service {
-    pub fn diagnostics(&self) -> String {
-        let c = &self.counters;
+impl Counters {
+    pub(crate) fn diagnostics(&self) -> String {
+        let c = self;
+        if c.sessions.load(Relaxed) == 0 {
+            return String::new();
+        }
         format!(
-            "sdk_prestart={} sdk_flush_rc={} sdk_max_call_us={} sdk_max_gap_ms={} sdk_queue_drops={} sdk_raw={} sdk_intervals={} sdk_max_batch={}",
+            "sdk_prestart={} sdk_flush_rc={} sdk_max_call_us={} sdk_max_gap_ms={} sdk_queue_drops={} sdk_raw={} sdk_intervals={} sdk_max_batch={} sdk_sessions={}",
             c.skipped_history.load(Relaxed),
             c.flush_status.load(Relaxed),
             c.longest_call_us.load(Relaxed),
@@ -269,9 +272,25 @@ impl Service {
             c.dropped.load(Relaxed),
             c.raw_events.load(Relaxed),
             c.intervals.load(Relaxed),
-            c.max_batch.load(Relaxed)
+            c.max_batch.load(Relaxed),
+            c.sessions.load(Relaxed)
         )
     }
+}
+#[test]
+fn empty_reconnect_keeps_the_previous_delivery_gap() {
+    let stats = Counters::default();
+    assert!(stats.diagnostics().is_empty());
+    stats.sessions.fetch_add(1, Relaxed);
+    stats.raw_events.fetch_add(42, Relaxed);
+    stats.longest_gap_ms.fetch_max(1007, Relaxed);
+    stats.sessions.fetch_add(1, Relaxed);
+    let report = stats.diagnostics();
+    assert!(report.contains("sdk_max_gap_ms=1007 "));
+    assert!(report.contains("sdk_raw=42 "));
+    assert!(report.contains("sdk_sessions=2"));
+}
+impl Service {
     #[cfg(test)]
     pub fn silent_for_test() -> Self {
         let (stop, _) = mpsc::channel();
@@ -279,7 +298,6 @@ impl Service {
         signal.send(true).unwrap();
         Self {
             stop,
-            counters: Arc::default(),
             worker: None,
             ready,
             display_events: mpsc::sync_channel(1).1,
@@ -289,13 +307,15 @@ impl Service {
         pid: u32,
         display: bool,
         latency: bool,
+        stats: Arc<Counters>,
     ) -> (Self, Receiver<crate::frames::Interval>) {
         let (sender, receiver) = mpsc::sync_channel(4096);
         let (display_sender, display_events) = mpsc::sync_channel(16);
         let (stop, end) = mpsc::channel();
         let (signal, ready) = mpsc::channel();
-        let counters = Arc::<Counters>::default();
-        let stats = counters.clone();
+        // One set of counters per capture target. A fresh SDK session during
+        // the probe drain must not overwrite the previous delivery history.
+        stats.sessions.fetch_add(1, Relaxed);
         // A second client can already own a shared ring containing several
         // seconds of this PID's frames. Start at this request, never at ring 0.
         let start = crate::frames::qpc_now();
@@ -304,7 +324,9 @@ impl Service {
                 let _ = signal.send(false);
                 return;
             };
-            stats.flush_status.store(s.flush_status, Relaxed);
+            if s.flush_status != 0 {
+                stats.flush_status.store(s.flush_status, Relaxed);
+            }
             let _ = signal.send(true);
             const LIMIT: usize = 256;
             let mut buf = vec![0u64; (LIMIT * s.stride).div_ceil(8)];
@@ -402,7 +424,6 @@ impl Service {
         (
             Self {
                 stop,
-                counters,
                 worker: Some(worker),
                 ready,
                 display_events,

@@ -430,6 +430,12 @@ fn report() -> Result<Report, ()> {
             ));
         }
     }
+    if f["dca_overflow_last_hour"] == true {
+        summary.push_str(crate::locale::tr(
+            "\r\nWindows recorded a DCA_PMON trace buffer overflow in the last hour. This event alone does not establish the cause of a capture failure.\r\n",
+            "\r\nЗа последний час Windows зарегистрировала переполнение буфера DCA_PMON. По одному событию нельзя установить причину сбоя захвата.\r\n",
+        ));
+    }
     let path = report_zip::save(
         &serde_json::to_string_pretty(&data).map_err(|_| ())?,
         &summary,
@@ -481,6 +487,12 @@ fn report() -> Result<Report, ()> {
         crate::local_format!(
             "Reference {fps} FPS · No frames captured\nETW lost {lost} events. Check Windows tracing and the PresentMon service.\nThe ZIP includes the original counters.",
             "Контроль {fps} FPS · Кадры не получены\nETW потерял {lost} событий. Проверьте трассировку Windows и службу PresentMon.\nИсходные счётчики сохранены в ZIP."
+        )
+    } else if data["fps_status"] == "no_frames" && f["dca_overflow_last_hour"] == true {
+        let fps = number("probe_fps");
+        crate::local_format!(
+            "Reference {fps} FPS · No frames captured\nWindows logged a DCA_PMON buffer overflow in the last hour.\nCheck Windows tracing. The ZIP includes capture counters.",
+            "Контроль {fps} FPS · Кадры не получены\nЗа последний час переполнился буфер DCA_PMON.\nПроверьте трассировку Windows. Счётчики сохранены в ZIP."
         )
     } else if denied && data["fps_status"] == "no_frames" {
         let fps = number("probe_fps");

@@ -653,7 +653,19 @@ fn push(history: &mut VecDeque<f64>, value: f64) {
 #[derive(Default)]
 struct Recovery(Option<Instant>);
 impl Recovery {
-    fn ready(&mut self, now: Instant, has_batch: bool, backup: Option<Instant>) -> bool {
+    fn ready(
+        &mut self,
+        now: Instant,
+        has_batch: bool,
+        backup: Option<Instant>,
+        fresh_primary: bool,
+    ) -> bool {
+        // Do not discard a current ETW batch while waiting for another
+        // confirmation when the fallback has itself stopped updating.
+        if has_batch && fresh_primary && backup.is_some_and(|t| now.duration_since(t) >= WARMUP) {
+            self.0 = None;
+            return true;
+        }
         if backup.is_none_or(|t| now.duration_since(t) >= STALE) {
             self.0 = None;
             return true;
@@ -672,17 +684,33 @@ impl Recovery {
     }
 }
 #[test]
+fn current_etw_can_resume_immediately_after_a_silent_backup() {
+    let t = Instant::now();
+    for (age, current, expected) in [
+        (169, true, false),
+        (170, true, true),
+        (800, false, false),
+        (800, true, true),
+    ] {
+        let mut recovery = Recovery::default();
+        assert_eq!(
+            recovery.ready(t + Duration::from_millis(age), true, Some(t), current),
+            expected
+        );
+    }
+}
+#[test]
 fn late_primary_burst_does_not_displace_live_backup() {
     let mut r = Recovery::default();
     let t = Instant::now();
     let at = |ms| t + Duration::from_millis(ms);
-    assert!(!r.ready(t, true, Some(t)));
-    assert!(!r.ready(at(5), true, Some(t)));
-    assert!(!r.ready(at(100), false, Some(t)));
-    assert!(!r.ready(at(300), true, Some(t)));
-    assert!(r.ready(at(380), true, Some(t)));
-    assert!(r.ready(at(1900), true, Some(t)));
-    assert!(r.ready(at(2000), true, None));
+    assert!(!r.ready(t, true, Some(t), false));
+    assert!(!r.ready(at(5), true, Some(t), false));
+    assert!(!r.ready(at(100), false, Some(t), false));
+    assert!(!r.ready(at(300), true, Some(t), false));
+    assert!(r.ready(at(380), true, Some(t), false));
+    assert!(r.ready(at(1900), true, Some(t), false));
+    assert!(r.ready(at(2000), true, None, false));
 }
 #[derive(Default)]
 pub struct Reference {
@@ -703,6 +731,7 @@ pub struct Capture {
     pid: u32,
     etw: Option<Etw>,
     pub pause_primary: bool,
+    pub draining: bool,
     pub test_sdk: bool,
     tried_etw: bool,
     broker_retry: Option<(Instant, u8)>,
@@ -721,7 +750,7 @@ pub struct Capture {
     pub console_exit: Option<i32>,
     denied_retries: u32,
     pub sdk_start_retries: u8,
-    last_sdk: String,
+    sdk_stats: Arc<crate::service::Counters>,
     feed: Option<Receiver<Interval>>,
     last: HashMap<u64, ChainState>,
     kernel: bool,
@@ -747,6 +776,7 @@ impl Capture {
             discontinuity: false,
             etw: None,
             pause_primary: false,
+            draining: false,
             test_sdk: false,
             tried_etw: false,
             broker_retry: None,
@@ -765,7 +795,7 @@ impl Capture {
             console_launches: 0,
             denied_retries: 0,
             sdk_start_retries: 0,
-            last_sdk: String::new(),
+            sdk_stats: Arc::default(),
             feed: None,
             last: HashMap::new(),
             kernel: false,
@@ -787,7 +817,8 @@ impl Capture {
         {
             return startup_wait(t.elapsed(), self.last_backup.is_some_and(|last| last >= t));
         }
-        if self.etw.is_some()
+        if !self.draining
+            && self.etw.is_some()
             && self.feed.is_none()
             && self.fresh.is_empty()
             && Instant::now() >= self.next_retry
@@ -854,8 +885,7 @@ impl Capture {
     }
 
     fn release_service(&mut self) -> bool {
-        if let Some(service) = self.service.take() {
-            self.last_sdk = service.diagnostics();
+        if self.service.take().is_some() {
             self.service_ready = false;
             return true;
         }
@@ -866,14 +896,14 @@ impl Capture {
             return;
         }
         self.console_failed = true;
-        if self.etw.is_some() {
-            self.next_retry = now;
-        } else if self.etw_error == Some(5) && self.last_backup.is_none() {
+        if self.needs_relay() && self.last_backup.is_none() {
             // Both paths can require ETW permissions. Don't unpack and
             // respawn the same console every few seconds for an entire game.
             let delay = (3u64 << self.denied_retries.min(4)).min(30);
             self.denied_retries = self.denied_retries.saturating_add(1);
             self.next_retry = now + Duration::from_secs(delay);
+        } else if self.etw.is_some() {
+            self.next_retry = now;
         }
     }
     pub fn diagnostics(&self) -> String {
@@ -914,11 +944,7 @@ impl Capture {
             .etw
             .as_ref()
             .map(|e| e.counts.each_ref().map(|c| c.load(Ordering::Relaxed)));
-        let sdk = self
-            .service
-            .as_ref()
-            .map(|s| s.diagnostics())
-            .unwrap_or_else(|| self.last_sdk.clone());
+        let sdk = self.sdk_stats.diagnostics();
         format!(
             "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={} rejected_overlap={} console_launches={} console_exit={:?} broker={broker} broker_error={:?} {sdk}",
             self.etw_error,
@@ -1068,7 +1094,7 @@ impl Capture {
             self.pid = pid;
             self.published_qpc = qpc_now();
             self.rejected_overlap = 0;
-            self.last_sdk.clear();
+            self.sdk_stats = Arc::default();
             self.console_launches = 0;
             self.console_exit = None;
             self.denied_retries = 0;
@@ -1208,9 +1234,16 @@ impl Capture {
         } else {
             "DXGI ETW"
         };
-        let recovered = self
-            .recovery
-            .ready(now, !self.fresh.is_empty(), self.last_backup);
+        let fresh_primary = self
+            .last_backup
+            .is_some_and(|t| now.duration_since(t) >= WARMUP)
+            && self.fresh.len() >= 2
+            && self
+                .latest_age_ms()
+                .is_some_and(|ms| ms < WARMUP.as_secs_f64() * 1000.);
+        let recovered =
+            self.recovery
+                .ready(now, !self.fresh.is_empty(), self.last_backup, fresh_primary);
         if !recovered {
             // These timestamps are already covered by the active backup.
             // Do not send them to graphs, statistics or CSV twice.
@@ -1246,7 +1279,11 @@ impl Capture {
             self.console_exit = exit.code();
             self.external = None;
         }
-        if self.feed.is_none() && now >= self.next_retry && (self.etw.is_none() || age >= WARMUP) {
+        if !self.draining
+            && self.feed.is_none()
+            && now >= self.next_retry
+            && (self.etw.is_none() || age >= WARMUP)
+        {
             if self.prefer_sdk(crate::console::development_override().is_some()) {
                 // The auxiliary SDK client must release the PID before the
                 // primary SDK collector begins. Both timelines then share one query.
@@ -1256,7 +1293,8 @@ impl Capture {
                 }
                 // Read all optional time metrics when an overlay is attached.
                 // Cycling profiles can enable latency without restarting FPS.
-                let (service, rx) = crate::service::Service::start(pid, extended, extended);
+                let (service, rx) =
+                    crate::service::Service::start(pid, extended, extended, self.sdk_stats.clone());
                 self.service_since = now;
                 self.service = Some(service);
                 self.feed = Some(rx);
@@ -1472,6 +1510,21 @@ mod tests {
         assert_eq!(startup_wait(Duration::ZERO, false), 20);
         assert_eq!(startup_wait(Duration::from_millis(50), true), 30);
         assert_eq!(startup_wait(STARTUP_BURST, false), 30);
+    }
+    #[test]
+    fn draining_reads_existing_feed_without_starting_another_provider() {
+        let mut c = Capture::new();
+        c.pid = 7;
+        c.tried_etw = true;
+        c.draining = true;
+        c.last_primary = Instant::now() - STALE;
+        c.poll(7);
+        assert!(c.service.is_none() && c.external.is_none() && c.feed.is_none());
+        let (tx, rx) = mpsc::sync_channel(4);
+        c.feed = Some(rx);
+        read_csv("Application,FrameTime\napp,8.0\n".as_bytes(), tx);
+        c.poll(7);
+        assert_eq!(c.fresh, [8.]);
     }
     #[test]
     fn switches_without_mixing_sources_or_processes() {

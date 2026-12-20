@@ -1,3 +1,10 @@
+# FastestMon 1.5.1 · Preview
+
+- Resume ETW on a current batch of at least two intervals when the backup has been silent for 170 ms. Keep two-batch confirmation for a live backup.
+- Preserve SDK delivery counters across reconnects for the same target. Avoid starting new providers while the DX11 probe drains.
+- Report recent DCA_PMON buffer overflow as a boolean when Windows permits reading the event log. No event text is exported.
+- Known issue — capture can still return no frames during severe ETW event loss.
+
 # FastestMon 1.5.0
 
 - Known limitation — SDK fallback may deliver frames in bursts about a second apart.
