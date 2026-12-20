@@ -30,6 +30,10 @@
 
 Строки delivery_gap_ms фиксируют интервалы от 500 мс между пакетами. Поле changed показывает смену источника. Сопоставляйте batch_frames, batch_span_ms и longest_frame_ms с sdk_max_gap_ms. Совпадение среднего FPS само по себе не подтверждает плавное обновление графика.
 
+## Границы вызовов DX11
+
+Для отдельного измерения соберите `cargo build --release --locked --features bundle-presentmon --example dxgi_probe` и запустите `./target/release/examples/dxgi_probe.exe 4 12 --trace-present --drain > target/present-qpc.log`. Флаг `--trace-present` включает сохранение QPC до и после каждого вызова `Present` и кода возврата. Строки выводятся после измерения. При запуске с файлом старта передавайте путь третьим аргументом, затем флаги. В число `presentations` входят только вызовы с S_OK; `present_occluded` и `present_other_status` учитываются отдельно. Это независимый контроль, не источник кадров для оверлея.
+
 ## Проверка в игре
 
 1. Запишите версию, GPU, драйвер, игру, режим окна, масштаб Windows, источник кадров и наличие повышения прав.

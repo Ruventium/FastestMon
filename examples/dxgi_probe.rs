@@ -36,8 +36,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(10)
         .clamp(1, 90);
     let arg = std::env::args_os().nth(3);
-    let drain = arg.as_deref() == Some(std::ffi::OsStr::new("--drain"));
-    if let Some(gate) = arg.filter(|_| !drain) {
+    let drain = std::env::args_os().skip(3).any(|arg| arg == "--drain");
+    if let Some(gate) = arg.filter(|a| a != "--drain" && a != "--trace-present") {
         let deadline = Instant::now() + Duration::from_secs(310);
         while !std::path::Path::new(&gate).exists() {
             if Instant::now() > deadline {
@@ -135,6 +135,12 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or(1)
             .clamp(1, 4);
         let _ = swap.GetFrameStatistics(&mut DXGI_FRAME_STATISTICS::default());
+        // Optional timing evidence for the standalone workload. No file I/O
+        // during rendering, and no timestamps are sent to the monitor.
+        let trace = std::env::args_os().any(|arg| arg == "--trace-present");
+        let mut calls = Vec::new();
+        let mut occluded = 0u64;
+        let mut other = 0u64;
         let start = Instant::now();
         let mut count = 0u64;
         while start.elapsed() < Duration::from_secs(duration) && IsWindow(window) != 0 {
@@ -145,10 +151,21 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             off_seen |= display.off();
             let t = start.elapsed().as_secs_f32();
             context.ClearRenderTargetView(&target, &[0.04, 0.15 + 0.04 * t.sin(), 0.19, 1.]);
+            let mut before = 0;
+            if trace {
+                windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut before);
+            }
             let status = swap.Present(sync, DXGI_PRESENT::default());
+            if trace {
+                let mut after = 0;
+                windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut after);
+                calls.push((before, after, status.0));
+            }
             status.ok()?;
-            if status.0 == 0 {
-                count += 1
+            match status.0 {
+                0 => count += 1,
+                windows_sys::Win32::Foundation::DXGI_STATUS_OCCLUDED => occluded += 1,
+                _ => other += 1,
             }
             std::thread::sleep(Duration::from_millis(8));
         }
@@ -176,6 +193,10 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             elapsed.as_millis(),
             count as f64 / elapsed.as_secs_f64()
         );
+        println!("present_occluded={occluded} present_other_status={other}");
+        for (before, after, status) in calls {
+            println!("present_qpc={before} end_qpc={after} status={status}");
+        }
         // Keep the tracked PID alive for a late SDK batch. This grace
         // period must never enter the independent Present rate.
         if drain {
