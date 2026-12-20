@@ -915,6 +915,106 @@ impl Canvas {
         let colors = self.palette.get();
         let p = &c.layouts[c.current];
         let f = &p.extra.sensor_fields;
+        if c.edit_rows {
+            let labels = sensor_options(f);
+            for (pos, &id) in f.order.iter().enumerate() {
+                let y = 108 + pos as i32 * 32;
+                let (label, on) = labels[id];
+                let gpu = pos < 10;
+                self.text(
+                    26,
+                    y + 2,
+                    48,
+                    if gpu { "GPU" } else { "CPU" },
+                    if gpu { colors.gpu } else { colors.accent },
+                    1,
+                );
+                self.text(
+                    78,
+                    y + 2,
+                    208,
+                    label,
+                    if on { colors.ink } else { colors.muted },
+                    0,
+                );
+                let selectable = SensorFields::WDDM_IDS.contains(&id) && p.extra.driver != 1;
+                let forced = gpu && f.wddm[id];
+                let source = if !gpu {
+                    "PawnIO"
+                } else if p.extra.driver == 1 && !SensorFields::WDDM_IDS.contains(&id) {
+                    "—"
+                } else if forced {
+                    "WDDM"
+                } else {
+                    [
+                        crate::locale::tr("Auto", "Авто"),
+                        "WDDM",
+                        "IGCL",
+                        "NVML",
+                        "ADL",
+                    ][p.extra.driver as usize]
+                };
+                if selectable {
+                    self.pill(294, y, 114, 25, 6, colors.tile);
+                }
+                self.text(
+                    294,
+                    y + 2,
+                    114,
+                    source,
+                    if selectable {
+                        colors.accent
+                    } else {
+                        colors.muted
+                    },
+                    7,
+                );
+                for (x, arrow, active) in [
+                    (422, "↑", pos != 0 && pos != 10),
+                    (470, "↓", pos != 9 && pos != 12),
+                ] {
+                    if active {
+                        self.pill(x, y, 40, 25, 6, colors.tile);
+                        self.text(x, y + 1, 40, arrow, colors.ink, 7);
+                    }
+                }
+                self.switch(564, y + 2, on, colors.accent);
+            }
+            self.pill(20, 525, 182, 34, 8, colors.tile);
+            self.text(
+                20,
+                531,
+                182,
+                crate::locale::tr("‹ Sensors", "‹ Датчики"),
+                colors.accent,
+                7,
+            );
+            self.pill(430, 525, 182, 34, 8, colors.tile);
+            self.text(
+                430,
+                531,
+                182,
+                crate::locale::tr("Reset layout", "Сброс порядка"),
+                colors.accent,
+                7,
+            );
+            self.text(
+                20,
+                564,
+                600,
+                if error.is_empty() {
+                    crate::locale::tr(
+                        "Source affects the overlay only. WDDM power is a percentage.",
+                        "Источник только для оверлея. Мощность WDDM в процентах.",
+                    )
+                } else {
+                    error
+                },
+                colors.muted,
+                0,
+            );
+            return;
+        }
         for (x, w, title, on, color) in [
             (
                 20,
@@ -1057,16 +1157,14 @@ impl Canvas {
             );
             self.switch(264, y, on, colors.accent);
         }
+        self.pill(330, 516, 280, 32, 8, colors.tile);
         self.text(
-            338,
-            520,
-            270,
-            crate::locale::tr(
-                "Colors apply to this profile.",
-                "Цвета действуют в этом профиле.",
-            ),
-            colors.muted,
-            0,
+            330,
+            521,
+            280,
+            crate::locale::tr("Order and sources ›", "Порядок и источники ›"),
+            colors.accent,
+            7,
         );
         self.text(
             20,
@@ -1666,8 +1764,8 @@ impl Canvas {
                 79,
                 230,
                 &crate::local_format!(
-                    "Compare B: {:.1} FPS ({:+.1})",
-                    "Сравн. B: {:.1} FPS ({:+.1})",
+                    "B {:.1} FPS  ·  A−B {:+.1}",
+                    "B {:.1} FPS  ·  A−B {:+.1}",
                     o.avg_fps,
                     s.avg_fps - o.avg_fps
                 ),
@@ -1686,33 +1784,15 @@ impl Canvas {
             colors.muted,
             1,
         );
-        if state.other.is_some() {
-            self.text(460, 115, 76, "— A FPS", colors.gpu, 3);
-            self.text(542, 115, 92, "— B FPS", accent, 3);
-        } else {
-            self.text(
-                432,
-                115,
-                202,
-                &crate::local_format!(
-                    "— FPS    ·    MEAN {:.1} MS",
-                    "— FPS    ·    СРЕД. {:.1} МС",
-                    s.mean_ms
-                ),
-                colors.gpu,
-                3,
-            );
-        }
-
         let a_fps: Vec<Option<f64>> = s
             .bins
             .iter()
-            .map(|b| Some((1000.0 / b.avg_ms.max(0.1)).min(1000.0)))
+            .map(|b| Some(1000.0 / b.avg_ms.max(0.1)))
             .collect();
         let b_fps: Option<Vec<Option<f64>>> = state.other.as_ref().map(|o| {
             o.bins
                 .iter()
-                .map(|b| Some((1000.0 / b.avg_ms.max(0.1)).min(1000.0)))
+                .map(|b| Some(1000.0 / b.avg_ms.max(0.1)))
                 .collect()
         });
         let raw_fps_max = a_fps
@@ -1721,7 +1801,7 @@ impl Canvas {
             .chain(b_fps.iter().flatten().flatten())
             .copied()
             .fold(0.0_f64, f64::max);
-        let fps_max = ((raw_fps_max * 1.12 / 10.0).ceil() * 10.0).clamp(30.0, 1000.0);
+        let fps_max = ((raw_fps_max * 1.12 / 10.0).ceil() * 10.0).max(30.0);
 
         for (ly, factor) in [(136, 1.0), (195, 0.75), (254, 0.5), (313, 0.25), (366, 0.0)] {
             self.text(
@@ -1737,6 +1817,51 @@ impl Canvas {
 
         let cursor = state.cursor.min(s.bins.len().saturating_sub(1));
         let n = s.bins.len();
+        // The plots share a normalized X axis. Show both times for unequal runs.
+        let current = &s.bins[cursor];
+        let fps = a_fps[cursor].unwrap_or_default();
+        if let Some(other) = state.other.as_ref().filter(|o| !o.bins.is_empty()) {
+            let j = comparison_index(cursor, n, other.bins.len());
+            let other_fps = b_fps.as_ref().and_then(|v| v[j]).unwrap_or_default();
+            self.text(
+                200,
+                115,
+                210,
+                &crate::local_format!(
+                    "A  {:.2}s · {fps:.1} FPS",
+                    "A  {:.2}с · {fps:.1} FPS",
+                    current.t_s
+                ),
+                colors.gpu,
+                3,
+            );
+            self.text(
+                418,
+                115,
+                216,
+                &crate::local_format!(
+                    "B  {:.2}s · {other_fps:.1} FPS",
+                    "B  {:.2}с · {other_fps:.1} FPS",
+                    other.bins[j].t_s
+                ),
+                accent,
+                3,
+            );
+        } else {
+            self.text(
+                215,
+                115,
+                419,
+                &crate::local_format!(
+                    "{:.2}s   ·   {fps:.1} FPS   ·   {:.2} ms",
+                    "{:.2}с   ·   {fps:.1} FPS   ·   {:.2} мс",
+                    current.t_s,
+                    current.avg_ms
+                ),
+                colors.gpu,
+                3,
+            );
+        }
         let area_fill = crate::shape::mix(colors.bg, colors.gpu, 15);
         self.plot_area((68, 140, 566, 240), |dc, area| unsafe {
             let width = area.right - area.left;
@@ -2134,7 +2259,7 @@ impl Canvas {
             142,
             &state.other.as_ref().map_or_else(
                 || crate::local_format!("{} frames", "{} кадров", s.count),
-                |o| format!("B {:.1} ({:+.1})", o.avg_fps, s.avg_fps - o.avg_fps),
+                |o| format!("A−B {:+.1} FPS", s.avg_fps - o.avg_fps),
             ),
             state.other.as_ref().map_or(colors.muted, |o| {
                 if s.avg_fps >= o.avg_fps {
@@ -2358,7 +2483,7 @@ impl Canvas {
         let opt_pct = |v: Option<f64>| v.map_or("—".to_owned(), |x| format!("{x:.0}%"));
         let opt_c = |v: Option<f64>| v.map_or("—".to_owned(), |x| format!("{x:.0}°C"));
         let opt_mhz = |v: Option<f64>| v.map_or("—".to_owned(), |x| format!("{x:.0}MHz"));
-        let bin_fps = 1000.0 / bin.avg_ms.max(0.01);
+        let bin_fps = fps;
         let line0 = if bin.power_w.is_some() || bin.bat_pct.is_some() {
             let mut s0 = crate::local_format!(
                 "{bin_fps:.0} FPS · {:.1}ms",
@@ -3129,7 +3254,7 @@ impl Canvas {
                             );
                             y += 22;
                         }
-                        if s.telemetry.is_empty() {
+                        if s.telemetry.is_empty() && s.overlay_wddm.is_none() {
                             self.text(
                                 12,
                                 y,
@@ -3228,26 +3353,30 @@ impl Canvas {
                         && p.extra.sensor_fields.cpu_requested()
                     {
                         let fields = &p.extra.sensor_fields;
-                        let mut row = Vec::new();
+                        let mut cells: [Option<(String, u32)>; 3] = Default::default();
                         if fields.cpu_temp {
                             let hot = is_hot(s.package.celsius);
                             let name = if s.package.amd { "Tctl " } else { "" };
                             let temp = sensor_value(s.package.celsius, 0);
-                            row.push((
+                            cells[0] = Some((
                                 format!("{name}{temp} °C{}", if hot { " !" } else { "" }),
                                 if hot { colors.danger } else { colors.muted },
                             ));
                         }
                         if fields.cpu_power {
                             let watts = sensor_value(s.package.watts, 1);
-                            row.push((
+                            cells[1] = Some((
                                 crate::local_format!("{watts} W", "{watts} Вт"),
                                 colors.muted,
                             ));
                         }
                         if fields.cpu_throttle && s.package.throttling == Some(true) {
-                            row.push(("THROT".into(), colors.warning));
+                            cells[2] = Some(("THROT".into(), colors.warning));
                         }
+                        let row: SensorRow = fields.order[10..]
+                            .iter()
+                            .filter_map(|id| cells[id - 10].take())
+                            .collect();
                         y = self.sensor_row(&row, w, y);
                     }
                     if !clocks.is_empty() {
@@ -3449,13 +3578,20 @@ fn gpu_sensor_rows(
     warn: Option<f64>,
     colors: Palette,
 ) -> Vec<SensorRow> {
-    let t = &s.sensors;
+    let absent = crate::intel::Sensors::default();
+    let source = |id: usize| {
+        if f.wddm[id] && s.telemetry != "WDDM" {
+            s.overlay_wddm.as_ref().unwrap_or(&absent)
+        } else {
+            &s.sensors
+        }
+    };
     let hot = |v: Option<f64>| warn.zip(v).is_some_and(|(limit, val)| val >= limit);
-    let mut rows = Vec::new();
-    let mut core = Vec::new();
+    let mut cells: [Option<(String, u32)>; 10] = Default::default();
     let wddm = s.telemetry == "WDDM";
+    let t = source(0);
     if f.gpu_temp {
-        core.push((
+        cells[0] = Some((
             format!(
                 "{} °C{}",
                 sensor_value(t.core_c, 0),
@@ -3468,10 +3604,11 @@ fn gpu_sensor_rows(
             },
         ));
     }
+    let t = source(2);
     if f.gpu_clock {
         let clock = sensor_value(t.core_mhz, 0);
-        core.push((
-            if wddm {
+        cells[2] = Some((
+            if wddm || f.wddm[2] {
                 crate::local_format!("Node 0 {clock} MHz", "Узел 0 {clock} МГц")
             } else {
                 crate::local_format!("{clock} MHz", "{clock} МГц")
@@ -3479,9 +3616,10 @@ fn gpu_sensor_rows(
             colors.muted,
         ));
     }
+    let t = source(3);
     if f.gpu_power {
         let watts = sensor_value(t.gpu_watts, 0);
-        let power = if wddm {
+        let power = if wddm || f.wddm[3] {
             crate::local_format!(
                 "Power {}%",
                 "Мощность {}%",
@@ -3490,17 +3628,15 @@ fn gpu_sensor_rows(
         } else {
             crate::local_format!("{watts} W", "{watts} Вт")
         };
-        core.push((power, colors.muted));
+        cells[3] = Some((power, colors.muted));
     }
+    let t = source(9);
     if f.gpu_throttle && !t.throttle.is_empty() {
-        core.push((t.throttle.into(), colors.warning));
+        cells[9] = Some((t.throttle.into(), colors.warning));
     }
-    if !core.is_empty() {
-        rows.push(core);
-    }
-    let mut memory = Vec::new();
+    let t = source(4);
     if f.memory_temp {
-        memory.push((
+        cells[4] = Some((
             format!(
                 "VRAM {} °C{}",
                 sensor_value(t.memory_c, 0),
@@ -3513,10 +3649,11 @@ fn gpu_sensor_rows(
             },
         ));
     }
+    let t = source(5);
     if f.memory_clock {
         let clock = sensor_value(t.memory_mhz, 0);
-        memory.push((
-            if f.memory_temp {
+        cells[5] = Some((
+            if f.memory_temp && f.order.windows(2).any(|pair| pair == [4, 5]) {
                 crate::local_format!("{clock} MHz", "{clock} МГц")
             } else {
                 crate::local_format!("VRAM {clock} MHz", "VRAM {clock} МГц")
@@ -3524,12 +3661,9 @@ fn gpu_sensor_rows(
             colors.muted,
         ));
     }
-    if !memory.is_empty() {
-        rows.push(memory);
-    }
-    let mut extra = Vec::new();
+    let t = source(1);
     if f.gpu_hotspot {
-        extra.push((
+        cells[1] = Some((
             format!(
                 "Hotspot {} °C{}",
                 sensor_value(t.hotspot_c, 0),
@@ -3542,10 +3676,11 @@ fn gpu_sensor_rows(
             },
         ));
     }
+    let t = source(8);
     if f.voltage {
         let voltage = t.voltage_mv.map_or("—".into(), |v| v.to_string());
-        extra.push((
-            if wddm {
+        cells[8] = Some((
+            if wddm || f.wddm[8] {
                 crate::local_format!("Node 0 {voltage} mV", "Узел 0 {voltage} мВ")
             } else {
                 crate::local_format!("{voltage} mV", "{voltage} мВ")
@@ -3553,11 +3688,8 @@ fn gpu_sensor_rows(
             colors.muted,
         ));
     }
-    if !extra.is_empty() {
-        rows.push(extra);
-    }
-    let mut fans = Vec::new();
-    if f.fan_rpm && (!t.fans.is_empty() || !f.fan_percent || t.fan_percent.is_none()) {
+    let t = source(6);
+    if f.fan_rpm && (f.wddm[6] || !t.fans.is_empty() || !f.fan_percent || t.fan_percent.is_none()) {
         let rpm = if t.fans.is_empty() {
             "—".into()
         } else {
@@ -3567,20 +3699,34 @@ fn gpu_sensor_rows(
                 .collect::<Vec<_>>()
                 .join(" / ")
         };
-        fans.push((
+        cells[6] = Some((
             crate::local_format!("{rpm} RPM", "{rpm} об/мин"),
             colors.muted,
         ));
     }
-    if f.fan_percent && (t.fan_percent.is_some() || !f.fan_rpm) {
+    let t = source(7);
+    if f.fan_percent && (f.wddm[6] || t.fan_percent.is_some() || !f.fan_rpm) {
         let percent = t.fan_percent.map_or("—".into(), |v| v.to_string());
-        fans.push((
+        cells[7] = Some((
             crate::local_format!("Fan {percent}%", "Вент. {percent}%"),
             colors.muted,
         ));
     }
-    if !fans.is_empty() {
-        rows.push(fans);
+    // Only adjacent values of the same kind share a line.
+    let groups = [0, 2, 0, 0, 1, 1, 3, 3, 2, 0];
+    let mut rows: Vec<SensorRow> = Vec::new();
+    let mut previous = None;
+    for &id in &f.order[..10] {
+        if let Some(cell) = cells[id].take() {
+            if previous == Some(groups[id])
+                && let Some(row) = rows.last_mut()
+            {
+                row.push(cell);
+            } else {
+                rows.push(vec![cell]);
+            }
+            previous = Some(groups[id]);
+        }
     }
     rows
 }
@@ -3783,6 +3929,21 @@ pub fn is_header_drag(analyzer_active: bool, x: i32, y: i32) -> bool {
                 || (816..960).contains(&x)))
     }
 }
+fn comparison_index(cursor: usize, count: usize, other: usize) -> usize {
+    if count < 2 || other < 2 {
+        return 0;
+    }
+    ((cursor.min(count - 1) as f64 / (count - 1) as f64) * (other - 1) as f64).round() as usize
+}
+
+#[test]
+fn comparison_cursor_tracks_the_same_plot_position() {
+    assert_eq!(comparison_index(0, 1, 40), 0);
+    assert_eq!(comparison_index(3, 7, 11), 5);
+    assert_eq!(comparison_index(6, 7, 2), 1);
+    assert_eq!(comparison_index(6, 7, 1), 0);
+}
+
 pub fn benchmarks_hover(state: &mut crate::analysis::AnalyzerState, x: i32, y: i32) -> bool {
     if (68..634).contains(&x) && ((140..380).contains(&y) || (438..592).contains(&y)) {
         if let Some(n) = state
@@ -4097,6 +4258,7 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
             280..356 => {
                 c.general = false;
                 c.alerts_page = false;
+                c.edit_rows = false;
                 c.sensor_page = !c.sensor_page;
                 Action::SensorPage
             }
@@ -4215,6 +4377,33 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
         }
         let current = c.current;
         let p = &mut c.layouts[current];
+        if c.edit_rows {
+            let f = &mut p.extra.sensor_fields;
+            if (108..524).contains(&y) && (y - 108) % 32 < 26 {
+                let pos = ((y - 108) / 32) as usize;
+                let id = f.order[pos];
+                match x {
+                    294..408 if SensorFields::WDDM_IDS.contains(&id) && p.extra.driver != 1 => {
+                        f.wddm[id] = !f.wddm[id]
+                    }
+                    422..462 if pos != 0 && pos != 10 => f.order.swap(pos, pos - 1),
+                    470..510 if pos != 9 && pos != 12 => f.order.swap(pos, pos + 1),
+                    564..608 => toggle_sensor(f, id),
+                    _ => {}
+                }
+            } else if (525..559).contains(&y) {
+                match x {
+                    20..202 => c.edit_rows = false,
+                    430..612 => f.order = SensorFields::ORDER,
+                    _ => {}
+                }
+            }
+            return Action::None;
+        }
+        if (330..610).contains(&x) && (516..548).contains(&y) {
+            c.edit_rows = true;
+            return Action::None;
+        }
         if (106..146).contains(&y) {
             if (20..310).contains(&x) {
                 p.sensors = !p.sensors;
@@ -4501,6 +4690,14 @@ fn example_data() -> Snapshot {
         amd: false,
         ram_rates: vec![6400],
         adapter_key: None,
+        overlay_wddm: Some(crate::intel::Sensors {
+            core_c: Some(65.),
+            core_mhz: Some(2750.),
+            power_percent: Some(72.),
+            fans: vec![1600],
+            voltage_mv: Some(945),
+            ..Default::default()
+        }),
         telemetry: "IGCL",
         sensors: crate::intel::Sensors {
             core_c: Some(64.),
@@ -4678,7 +4875,7 @@ fn themes_and_languages_cover_profiles_and_general_settings() {
     let mut canvas = Canvas::new(null_mut()).unwrap();
     canvas.prepare(MENU, MENU).unwrap();
     let mut cfg = Config::default();
-    for i in 0..4 {
+    for i in 0..5 {
         let palette = cfg.theme.palette(0);
         for (j, lang) in [
             crate::locale::Language::English,
@@ -4702,6 +4899,56 @@ fn themes_and_languages_cover_profiles_and_general_settings() {
     assert_eq!(cfg.theme, Theme::default());
     click(&mut cfg, 100, 70);
     assert_eq!(cfg.language, crate::locale::Language::Auto);
+}
+
+#[test]
+fn sensor_editor_preserves_identity_and_source_across_reordering() {
+    let mut c = Config {
+        sensor_page: true,
+        ..Default::default()
+    };
+    let original = c.clone();
+    let click = |c: &mut Config, x, y| {
+        menu_click(c, x, y, false);
+    };
+    click(&mut c, 390, 530);
+    assert!(c.edit_rows);
+    click(&mut c, 310, 115);
+    click(&mut c, 490, 115);
+    click(&mut c, 490, 115 + 9 * 32);
+    click(&mut c, 440, 115 + 10 * 32);
+    click(&mut c, 490, 115 + 10 * 32);
+    let f = &c.layouts[0].extra.sensor_fields;
+    assert_eq!(f.order, [2, 0, 3, 9, 4, 5, 1, 8, 6, 7, 11, 10, 12]);
+    assert!(f.wddm[0]);
+    assert_eq!(c.layouts[1..], original.layouts[1..]);
+    let restored: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(c.layouts, restored.layouts);
+    assert!(!restored.edit_rows);
+    let palette = c.theme.palette(0);
+    let mut data = example_data();
+    let rows = gpu_sensor_rows(&data, f, None, palette);
+    assert!(rows[0][0].0.contains("2770"));
+    assert_eq!(rows[0][1].0, "65 °C");
+    data.overlay_wddm = None;
+    assert_eq!(gpu_sensor_rows(&data, f, None, palette)[0][1].0, "— °C");
+    let canvas = Canvas::new(null_mut()).unwrap();
+    for (i, lang) in [
+        crate::locale::Language::Russian,
+        crate::locale::Language::English,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        lang.activate();
+        canvas.settings(&c, false, "ok", &[], "");
+        save_preview(&canvas, 130 + i, MENU.0, MENU.1);
+        c.theme = Theme::Plum;
+    }
+    click(&mut c, 500, 540);
+    assert_eq!(c.layouts[0].extra.sensor_fields.order, SensorFields::ORDER);
+    click(&mut c, 50, 540);
+    assert!(!c.edit_rows);
 }
 
 #[test]

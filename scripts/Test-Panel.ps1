@@ -59,7 +59,7 @@ foreach($line in 138,194) {
     [void][PanelCheck]::PostMessageW($h,513,1,$timingX+65536*$timingY)
 }
 # Open the second page, change only this profile and apply via Alt+F7.
-foreach($pt in @(@(400,28),@(72,120),@(72,296),@(360,120),@(310,518),@(482,562),@(110,562),@(316,28),@(270,190),@(550,320),@(510,400),@(270,535))){
+foreach($pt in @(@(400,28),@(72,120),@(72,296),@(360,120),@(310,518),@(482,562),@(110,562),@(316,28),@(270,190),@(550,320),@(510,400),@(270,535),@(390,530),@(488,117),@(488,437),@(90,539))){
     $ax=[int]($pt[0]*($r.right-$r.left)/976)
     $ay=[int]($pt[1]*($r.bottom-$r.top)/646)
     [void][PanelCheck]::PostMessageW($h,513,1,$ax+65536*$ay)
@@ -78,7 +78,8 @@ if($layouts[2].readout_ms -ne 500 -or $layouts[2].graph_seconds -ne 6 -or $layou
 if($layouts[2].extra.driver -ne 1 -or !$layouts[2].extra.ram_speed -or $layouts[0].extra.driver -ne 0){throw "GPU and RAM settings were not isolated"}
 if(!$layouts[2].extra.clock -or $layouts[2].extra.stutter_ms -ne 25 -or $layouts[2].extra.gpu_rows -ne 1 -or $layouts[0].extra.clock -or $layouts[1].extra.gpu_rows){throw 'Advanced settings leaked across profiles'}
 if(!$layouts[2].extra.sensor_fields.gpu_hotspot -or $layouts[2].extra.overlay_width -ne 340 -or $layouts[2].extra.section_colors[1] -ne 1 -or !$layouts[2].extra.input_latency -or $layouts[0].extra.sensor_fields.gpu_hotspot -or $layouts[0].extra.overlay_width -ne 0 -or $layouts[0].extra.input_latency){throw 'Sensor and appearance settings leaked across profiles'}
-"Individual sensors, latency and profile appearance applied"
+if($layouts[2].extra.sensor_fields.order[0] -ne 2 -or $layouts[2].extra.sensor_fields.order[10] -ne 11 -or $layouts[0].extra.sensor_fields.order[0] -ne 0){throw 'Sensor order was not isolated'}
+"Individual sensors, order, latency and profile appearance applied"
 
 if($layouts[2].extra.cpu_sensors -ne $false -or $null -ne $layouts[0].extra.cpu_sensors){throw 'CPU sensor preference leaked across profiles'}
 'Advanced controls and Alt+F7 verified'

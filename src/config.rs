@@ -70,6 +70,8 @@ pub struct Layout {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct SensorFields {
+    pub order: [usize; 13],
+    pub wddm: [bool; 10],
     pub gpu_temp: bool,
     pub gpu_hotspot: bool,
     pub gpu_clock: bool,
@@ -87,6 +89,8 @@ pub struct SensorFields {
 impl Default for SensorFields {
     fn default() -> Self {
         Self {
+            order: Self::ORDER,
+            wddm: [false; 10],
             gpu_temp: true,
             gpu_hotspot: false,
             gpu_clock: true,
@@ -104,6 +108,28 @@ impl Default for SensorFields {
     }
 }
 impl SensorFields {
+    // Stable IDs match the sensor switches, grouped by compact overlay row.
+    pub const ORDER: [usize; 13] = [0, 2, 3, 9, 4, 5, 1, 8, 6, 7, 10, 11, 12];
+    pub const WDDM_IDS: [usize; 6] = [0, 2, 3, 5, 6, 8];
+    fn valid(&self) -> bool {
+        let mut ids = self.order;
+        ids[..10].sort_unstable();
+        ids[10..].sort_unstable();
+        ids == std::array::from_fn(|i| i)
+            && self
+                .wddm
+                .iter()
+                .enumerate()
+                .all(|(i, on)| !on || Self::WDDM_IDS.contains(&i))
+    }
+    pub fn needs_wddm(&self) -> bool {
+        (self.gpu_temp && self.wddm[0])
+            || (self.gpu_clock && self.wddm[2])
+            || (self.gpu_power && self.wddm[3])
+            || (self.memory_clock && self.wddm[5])
+            || (self.fan_rpm && self.wddm[6])
+            || (self.voltage && self.wddm[8])
+    }
     pub fn gpu_requested(&self) -> bool {
         self.gpu_temp
             || self.gpu_hotspot
@@ -212,6 +238,7 @@ impl AlertConfig {
 impl Extra {
     fn valid(&self) -> bool {
         self.driver <= 4
+            && self.sensor_fields.valid()
             && [0, 340, 400, 480].contains(&self.overlay_width)
             && self.section_colors.iter().all(|&v| v <= 5)
             && self.monitor <= 8
@@ -253,6 +280,8 @@ pub struct Config {
     pub alerts_page: bool,
     #[serde(skip)]
     pub sensor_page: bool,
+    #[serde(skip)]
+    pub edit_rows: bool,
     pub current: usize,
     pub layouts: [Layout; 3],
 }
@@ -304,6 +333,7 @@ impl Default for Config {
             general: false,
             alerts_page: false,
             sensor_page: false,
+            edit_rows: false,
             layouts: [game, strip, full],
         }
     }
@@ -461,6 +491,7 @@ impl Config {
         result.general = false;
         result.alerts_page = false;
         result.sensor_page = false;
+        result.edit_rows = false;
         result
     }
     pub fn cycle(&mut self) {
@@ -615,4 +646,22 @@ fn write_atomic_json_retries_transient_read_lock() {
     assert_eq!(Config::load(&file).unwrap().current, 2);
     fs::remove_file(&file).unwrap();
     fs::remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn sensor_order_rejects_duplicates_cross_section_moves_and_unsupported_sources() {
+    let mut f = SensorFields::default();
+    assert!(f.valid());
+    f.wddm[0] = true;
+    assert!(f.needs_wddm());
+    f.gpu_temp = false;
+    assert!(!f.needs_wddm());
+    f.order.swap(9, 10);
+    assert!(!f.valid());
+    f.order = SensorFields::ORDER;
+    f.order[0] = 2;
+    assert!(!f.valid());
+    f.order = SensorFields::ORDER;
+    f.wddm[1] = true;
+    assert!(!f.valid());
 }
