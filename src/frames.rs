@@ -750,7 +750,8 @@ pub struct Capture {
     pub console_exit: Option<i32>,
     denied_retries: u32,
     pub sdk_start_retries: u8,
-    sdk_stats: Arc<crate::service::Counters>,
+    pub(crate) sdk_stats: Arc<crate::service::Counters>,
+    warm_handoffs: u32,
     feed: Option<Receiver<Interval>>,
     last: HashMap<u64, ChainState>,
     kernel: bool,
@@ -796,6 +797,7 @@ impl Capture {
             denied_retries: 0,
             sdk_start_retries: 0,
             sdk_stats: Arc::default(),
+            warm_handoffs: 0,
             feed: None,
             last: HashMap::new(),
             kernel: false,
@@ -956,13 +958,14 @@ impl Capture {
             .map(|e| e.counts.each_ref().map(|c| c.load(Ordering::Relaxed)));
         let sdk = self.sdk_stats.diagnostics();
         format!(
-            "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={} rejected_overlap={} console_launches={} console_exit={:?} broker={broker} broker_error={:?} {sdk}",
+            "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={} rejected_overlap={} console_launches={} console_exit={:?} broker={broker} broker_error={:?} sdk_warm_handoffs={} {sdk}",
             self.etw_error,
             self.service_ready,
             self.rejected_overlap,
             self.console_launches,
             self.console_exit,
-            self.broker_error
+            self.broker_error,
+            self.warm_handoffs
         )
     }
     fn observe_present(&mut self, event: Present, frequency: f64, now: Instant) {
@@ -1105,6 +1108,7 @@ impl Capture {
             self.published_qpc = qpc_now();
             self.rejected_overlap = 0;
             self.sdk_stats = Arc::default();
+            self.warm_handoffs = 0;
             self.console_launches = 0;
             self.console_exit = None;
             self.denied_retries = 0;
@@ -1266,6 +1270,18 @@ impl Capture {
             self.external = None;
             self.console_start = None;
             self.console_failed = false;
+            // Keep the existing display query alive when a healthy SDK stream
+            // yields to ETW. Do not retain a silent/failed session.
+            if self.service_ready
+                && self
+                    .last_backup
+                    .is_some_and(|last| now.duration_since(last) < WARMUP)
+                && let Some(tracker) = tracker
+                && let Some(service) = self.service.take()
+                && let Some(rx) = self.feed.take()
+            {
+                tracker.resume_stream(pid, (service, rx));
+            }
             self.release_service();
             self.service_ready = false;
             self.service_attempted = false;
@@ -1295,16 +1311,16 @@ impl Capture {
             && (self.etw.is_none() || age >= WARMUP)
         {
             if self.prefer_sdk(crate::console::development_override().is_some()) {
-                // The auxiliary SDK client must release the PID before the
-                // primary SDK collector begins. Both timelines then share one query.
+                // Reuse the display worker for this PID rather than stopping
+                // and immediately reopening the same SDK tracking session.
                 let extended = tracker.is_some();
-                if let Some(tracker) = tracker {
-                    tracker.stop_external();
-                }
-                // Read all optional time metrics when an overlay is attached.
-                // Cycling profiles can enable latency without restarting FPS.
-                let (service, rx) =
-                    crate::service::Service::start(pid, extended, extended, self.sdk_stats.clone());
+                let (service, rx) = if let Some(stream) = tracker.and_then(|t| t.take_stream(pid)) {
+                    self.warm_handoffs = self.warm_handoffs.saturating_add(1);
+                    self.service_ready = true;
+                    stream
+                } else {
+                    crate::service::Service::start(pid, extended, extended, self.sdk_stats.clone())
+                };
                 self.service_since = now;
                 self.service = Some(service);
                 self.feed = Some(rx);
@@ -1723,6 +1739,36 @@ mod tests {
         assert_eq!(until_fallback(Duration::from_micros(100_300)), 70);
         assert_eq!(until_fallback(Duration::from_micros(169_900)), 1);
         assert_eq!(until_fallback(WARMUP + Duration::from_millis(2)), 1);
+    }
+
+    #[test]
+    fn warm_handoff_never_replays_published_etw_intervals() {
+        let mut c = Capture::new();
+        c.pid = 7;
+        c.tried_etw = true;
+        c.test_sdk = true;
+        c.published_qpc = 100;
+        c.reference = Some(Reference::default());
+        let (tx, rx) = mpsc::sync_channel(8);
+        let mut tracker = crate::service::generation::warm_tracker_for_test(7, rx);
+        for stamp in [95, 100, 102, 107, 107, 112] {
+            tx.send(Interval {
+                ms: 5.,
+                clock: Some((stamp, 1000.)),
+                chain: Some(1),
+            })
+            .unwrap();
+        }
+        let (source, _) = c.poll_with_tracker(7, &mut tracker);
+        assert_eq!(source, "PresentMon SDK");
+        assert_eq!(c.warm_handoffs, 1);
+        assert_eq!(c.rejected_overlap, 4);
+        assert_eq!(c.fresh, [5., 5.]);
+        assert_eq!(c.published_qpc, 112);
+        assert_eq!(c.reference.as_ref().unwrap().backup, [(107, 5.), (112, 5.)]);
+        c.poll_with_tracker(7, &mut tracker);
+        assert!(c.fresh.is_empty());
+        assert!(c.reference.as_ref().unwrap().backup.is_empty());
     }
 
     #[test]

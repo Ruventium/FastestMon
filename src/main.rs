@@ -340,6 +340,10 @@ fn run() -> Result<(), String> {
         capture.reference = Some(frames::Reference::default());
         comparisons.resize_with(cycles, verification::Comparison::default);
     }
+    // Exercise the normal overlay's display tracker without ever using its
+    // samples in the independent Present_Start comparison.
+    let verify_display = verify_switch && args.iter().any(|a| a == "--verify-display");
+    let mut display_batches = vec![0usize; if verify_display { 3 * cycles } else { 0 }];
     let mut phase_batches = vec![0usize; 3 * cycles];
     let mut phases = vec![0usize; 3 * cycles];
     let test_seconds = if verify_switch {
@@ -1106,10 +1110,10 @@ fn run() -> Result<(), String> {
             let fg_mode = profile.extra.frame_generation;
             let wants_latency = profile.extra.display_latency || profile.extra.input_latency;
             let collect_display = active
-                && !verify_switch
+                && (!verify_switch || verify_display)
                 && crate::console::development_override().is_none()
                 && (fg_mode == 0 || wants_latency);
-            let (source, frames) = if verify_switch {
+            let (source, frames) = if verify_switch && !verify_display {
                 capture.poll(if active { target } else { 0 })
             } else {
                 capture.poll_with_tracker(if active { target } else { 0 }, &mut generation)
@@ -1118,15 +1122,27 @@ fn run() -> Result<(), String> {
                 comparisons[phase / 3].observe(events);
             }
             let shared = capture.sdk_display_events();
+            let shared_display = shared.is_some();
             let observed_rates = if collect_display {
                 if let Some(events) = shared {
                     generation.poll_shared(target, wants_latency, events)
                 } else {
-                    generation.poll(target, wants_latency)
+                    generation.poll(target, wants_latency, &capture.sdk_stats)
                 }
             } else {
-                generation.poll(0, false)
+                generation.poll(0, false, &capture.sdk_stats)
             };
+            if verify_display
+                && collect_display
+                && !generation.fresh.is_empty()
+                && if phase % 3 == 1 {
+                    shared_display && source == "PresentMon SDK"
+                } else {
+                    !shared_display && source.ends_with(" ETW")
+                }
+            {
+                display_batches[phase] += 1;
+            }
             let rates = if fg_mode == 0 { observed_rates } else { None };
             let mut latency = generation.latency();
             if !profile.extra.display_latency {
@@ -1549,6 +1565,12 @@ fn run() -> Result<(), String> {
                         }
                     }
                     log.push_str(&format!("switch_counts={phases:?} batches={phase_batches:?} empty_graph={empty_graph}\n"));
+                    if verify_display {
+                        log.push_str(&format!("display_batches={display_batches:?}\n"));
+                        if display_batches.iter().any(|&n| n < 3) {
+                            validation = Err("Insufficient display tracker batches".into());
+                        }
+                    }
                     if phases.iter().any(|&n| n < 30)
                         || (live
                             && (empty_graph != 0

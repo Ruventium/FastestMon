@@ -1,7 +1,10 @@
 //! Optional display timeline. Independent of vendor DLL names.
 //! Only tagged display events can replace the raw frame graph.
-use super::{Duration, Instant, Session, mpsc, thread};
-use std::collections::VecDeque;
+use super::{Counters, Duration, Instant, Service, Session, mpsc};
+use crate::frames::Interval;
+use std::{collections::VecDeque, sync::Arc};
+
+type WarmStream = (Service, mpsc::Receiver<Interval>);
 const APP: u32 = 2;
 const XEFG: u32 = 50;
 const AFMF: u32 = 100;
@@ -65,9 +68,7 @@ impl LatencySamples {
 #[derive(Default)]
 pub struct Tracker {
     pid: u32,
-    rx: Option<mpsc::Receiver<Vec<DisplayEvent>>>,
-    worker: Option<thread::JoinHandle<()>>,
-    stop: Option<mpsc::Sender<()>>,
+    worker: Option<WarmStream>,
     shared: bool,
     latency_enabled: bool,
     display_latency: LatencySamples,
@@ -132,20 +133,24 @@ impl Tracker {
             input_ms: self.input_latency.median(now),
         }
     }
-    pub fn stop_external(&mut self) {
-        // Closing the receiver unblocks a producer waiting on a full queue.
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        self.rx.take();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+    // Move both queues and their single SDK owner together. Only Capture
+    // may publish intervals, and it still applies its QPC overlap guard.
+    pub(crate) fn take_stream(&mut self, pid: u32) -> Option<WarmStream> {
+        let stream = self.worker.take()?;
+        let current = self
+            .last
+            .is_some_and(|last| last.elapsed() < Duration::from_millis(350));
+        (self.pid == pid && pid != 0 && current).then_some(stream)
+    }
+
+    pub(crate) fn resume_stream(&mut self, pid: u32, stream: WarmStream) {
+        self.reset_if_changed(pid, self.latency_enabled, false);
+        self.worker = Some(stream);
+        self.retry = Some(Instant::now() + Duration::from_secs(30));
     }
 
     fn reset_if_changed(&mut self, pid: u32, latency_enabled: bool, shared: bool) {
         if self.pid != pid || self.latency_enabled != latency_enabled || self.shared != shared {
-            self.stop_external();
             *self = Self {
                 pid,
                 latency_enabled,
@@ -213,26 +218,31 @@ impl Tracker {
         self.current_rates()
     }
 
-    pub fn poll(&mut self, pid: u32, latency_enabled: bool) -> Option<(f64, f64)> {
+    pub fn poll(
+        &mut self,
+        pid: u32,
+        latency_enabled: bool,
+        stats: &Arc<Counters>,
+    ) -> Option<(f64, f64)> {
         self.reset_if_changed(pid, latency_enabled, false);
         if pid == 0 {
             return None;
         }
-        if self.rx.is_none() && self.retry.is_none_or(|t| Instant::now() >= t) {
-            let (tx, rx) = mpsc::sync_channel(16);
-            let (stop, end) = mpsc::channel();
-            self.stop = Some(stop);
-            self.rx = Some(rx);
+        if self.worker.is_none() && self.retry.is_none_or(|t| Instant::now() >= t) {
             self.retry = Some(Instant::now() + Duration::from_secs(30));
-            self.worker = Some(thread::spawn(move || {
-                let _ = collect(pid, latency_enabled, tx, end);
-            }));
+            self.worker = Some(Service::start(pid, true, true, stats.clone()));
         }
-        while let Some(rx) = &self.rx {
-            match rx.try_recv() {
+        // While ETW is primary only the display timeline is consumed here.
+        // Drain standby submissions so the bounded queue cannot accumulate
+        // history. Never pass them to the overlay, CSV or reference path.
+        if let Some((_, intervals)) = &self.worker {
+            for _ in intervals.try_iter().take(4096) {}
+        }
+        while let Some((service, _)) = &self.worker {
+            match service.display_events.try_recv() {
                 Ok(events) => self.ingest(events),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.stop_external();
+                    self.worker = None;
                     self.clear_timeline();
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -385,46 +395,6 @@ impl Decoder {
     }
 }
 
-fn collect(
-    pid: u32,
-    latency: bool,
-    tx: mpsc::SyncSender<Vec<DisplayEvent>>,
-    end: mpsc::Receiver<()>,
-) -> Option<()> {
-    let start = crate::frames::qpc_now();
-    let s = Session::open(pid, true, latency)?;
-    s.display_offsets?;
-    let mut decoder = Decoder::new(start);
-    const LIMIT: usize = 256;
-    let mut buf = vec![0u64; (s.stride * LIMIT).div_ceil(8)];
-    let mut heartbeat = Instant::now();
-    loop {
-        let mut n = LIMIT as u32;
-        // The session validated every offset and the driver receives LIMIT slots.
-        let rc = unsafe { (s.consume)(s.query, pid, buf.as_mut_ptr().cast(), &mut n) };
-        if rc != 0 || n as usize > LIMIT {
-            return None;
-        }
-        let events = decoder.decode(&s, &buf, n as usize);
-        // A heartbeat also stops an idle worker when the foreground PID changes.
-        if !events.is_empty() || heartbeat.elapsed() >= Duration::from_millis(250) {
-            tx.send(events).ok()?;
-            heartbeat = Instant::now();
-        }
-        let delay = if n as usize == LIMIT {
-            Duration::ZERO
-        } else {
-            Duration::from_millis(25)
-        };
-        if !matches!(
-            end.recv_timeout(delay),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ) {
-            return Some(());
-        }
-    }
-}
-
 #[test]
 fn tagged_display_rates_exclude_unmarked_streams_and_expire_on_disable() {
     let mut v = VecDeque::from([(APP, 10.); 50]);
@@ -459,6 +429,36 @@ fn latency_samples_expire_and_reject_missing_values() {
     }
     assert_eq!(samples.median(now), Some(18.));
     assert_eq!(samples.median(now + Duration::from_secs(3)), None);
+}
+
+#[cfg(test)]
+pub(crate) fn warm_tracker_for_test(pid: u32, rx: mpsc::Receiver<Interval>) -> Tracker {
+    let mut tracker = Tracker::default();
+    tracker.resume_stream(pid, (Service::silent_for_test(), rx));
+    tracker.last = Some(Instant::now());
+    tracker
+}
+
+#[test]
+fn transfer_requires_a_live_stream_for_the_same_target() {
+    for (target, age, expected) in [(42, 0, true), (43, 0, false), (42, 400, false)] {
+        let mut tracker = Tracker::default();
+        let (tx, rx) = mpsc::sync_channel(1);
+        tracker.resume_stream(42, (Service::silent_for_test(), rx));
+        tracker.last = Some(Instant::now() - Duration::from_millis(age));
+        let stream = tracker.take_stream(target);
+        assert_eq!(stream.is_some(), expected);
+        assert!(tracker.take_stream(target).is_none());
+        assert_eq!(
+            tx.try_send(Interval {
+                ms: 12.,
+                clock: None,
+                chain: None
+            })
+            .is_ok(),
+            expected
+        );
+    }
 }
 
 #[test]

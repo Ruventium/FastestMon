@@ -4,7 +4,8 @@ param(
     [ValidateRange(1,10)][int]$Cycles = 3,
     [ValidateSet('Auto','Sdk','Both')][string]$Backup = 'Auto',
     [switch]$ViaService,
-    [switch]$RequireDxgi
+    [switch]$RequireDxgi,
+    [switch]$VerifyDisplay
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -16,6 +17,10 @@ if ($env:FASTESTMON_PRESENTMON) { throw 'Remove the custom console override befo
 $total = if ($Backup -eq 'Both') { 2 * $Cycles } else { $Cycles }
 if ($total -gt 10) { throw 'At most five cycles per provider in Both mode.' }
 $options = "--smoke `"$report`" --pid $($game[0].Id) --cycles $total --verify-switch --show-graph --require-frames"
+if ($VerifyDisplay) {
+    if ($Backup -ne 'Sdk') { throw 'Use -Backup Sdk for the display tracker test.' }
+    $options += ' --verify-display'
+}
 if ($Backup -eq 'Sdk') { $options += ' --sdk-from-cycle 1' }
 if ($Backup -eq 'Both') { $options += " --sdk-from-cycle $($Cycles + 1)" }
 $launch = @{ FilePath = $exe; ArgumentList = $options; PassThru = $true }
@@ -35,7 +40,7 @@ $monitor = Start-Process @launch
 if (!$monitor.WaitForExit(15000 * $total + 30000)) { throw 'Game capture timed out.' }
 Write-Output $report
 $lines = Get-Content -LiteralPath $report
-$lines | Where-Object { $_ -match '^(etw_total_target_present|etw_lost_events|cycle_delivery|cycle|switch_counts|clock_source|packets|samples|delivery_gap_ms)=' }
+$lines | Where-Object { $_ -match '^(etw_total_target_present|etw_lost_events|cycle_delivery|cycle|switch_counts|display_batches|clock_source|packets|samples|delivery_gap_ms)=' }
 # A handoff includes both detecting the stall and receiving the first batch.
 # Report them separately so slow app startup isn't mistaken for a slow frame.
 $lastAt = $null
@@ -77,6 +82,15 @@ if ($RequireDxgi) {
 }
 if ($lines -match '^etw_total_target_present=.* sdk_queue_drops=[1-9]') {
     throw 'SDK queue dropped intervals during capture.'
+}
+if ($VerifyDisplay) {
+    $evidence = @($lines -match '^display_batches=\[[0-9, ]+\]$')
+    if ($evidence.Count -ne 1) { throw 'Missing display tracker evidence.' }
+    $batches = [regex]::Matches($evidence[0], '\d+')
+    if ($batches.Count -ne 3 * $total) { throw 'Incomplete display tracker evidence.' }
+    foreach ($batch in $batches) {
+        if ([int]$batch.Value -lt 3) { throw 'Too few display tracker batches.' }
+    }
 }
 if ($Backup -ne 'Auto') {
     for ($i = 0; $i -lt $total; $i++) {
