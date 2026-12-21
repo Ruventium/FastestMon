@@ -139,10 +139,18 @@ impl Tracker {
         let stream = self.worker.take()?;
         // Display events are optional. Conversely, a delayed burst can arrive
         // just now but describe old Presents. Check the actual SDK QPC clock.
-        (self.pid == pid && pid != 0 && stream.0.has_recent_submission()).then_some(stream)
+        if self.pid != pid || pid == 0 || !stream.0.has_recent_submission() {
+            return None;
+        }
+        // The decoder and clock follow this worker. Switching its owner must
+        // not discard the rolling display window or replay the previous batch.
+        self.shared = true;
+        self.fresh.clear();
+        Some(stream)
     }
 
     pub(crate) fn resume_stream(&mut self, pid: u32, stream: WarmStream) {
+        self.shared = false;
         self.reset_if_changed(pid, self.latency_enabled, false);
         self.worker = Some(stream);
         self.retry = Some(Instant::now() + Duration::from_secs(30));
@@ -484,6 +492,34 @@ fn a_display_update_alone_cannot_prove_the_submission_stream_is_live() {
     tracker.resume_stream(42, (Service::silent_for_test(), rx));
     tracker.last = Some(Instant::now());
     assert!(tracker.take_stream(42).is_none());
+}
+
+#[test]
+fn warm_round_trip_preserves_rates_and_latency_without_replaying_frames() {
+    let (_tx, rx) = mpsc::sync_channel(1);
+    let mut tracker = warm_tracker_for_test(42, rx);
+    tracker.latency_enabled = true;
+    tracker.ingest(
+        (0..50)
+            .map(|i| DisplayEvent {
+                kind: if i % 2 == 0 { APP } else { XEFG },
+                ms: 10.,
+                latency: Latency {
+                    display_ms: Some(22.),
+                    input_ms: None,
+                },
+            })
+            .collect(),
+    );
+    let stream = tracker.take_stream(42).unwrap();
+    assert_eq!(tracker.poll_shared(42, true, vec![]), Some((100., 50.)));
+    assert!(tracker.fresh.is_empty());
+    tracker.resume_stream(42, stream);
+    assert_eq!(tracker.current_rates(), Some((100., 50.)));
+    assert_eq!(tracker.latency().display_ms, Some(22.));
+    assert!(tracker.fresh.is_empty());
+    tracker.reset_if_changed(43, true, false);
+    assert_eq!(tracker.current_rates(), None);
 }
 
 #[test]

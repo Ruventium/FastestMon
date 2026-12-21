@@ -142,15 +142,17 @@ pub fn diagnose_bin(b: &Bin) -> (&'static str, &'static str) {
     }
 }
 
+fn recording_name(stem: &str) -> Option<(u64, Option<&str>)> {
+    let mut parts = stem.strip_prefix("frames-")?.splitn(3, '-');
+    let ns = parts.next()?.parse().ok()?;
+    parts.next()?.parse::<u32>().ok()?;
+    Some((ns, parts.next()))
+}
+
 pub fn session_label(path: &Path) -> (String, String) {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let parts: Vec<_> = stem.splitn(4, '-').collect();
-    if let ["frames", stamp, pid, rest @ ..] = parts.as_slice()
-        && pid.parse::<u32>().is_ok()
-        && let Ok(ns) = stamp.parse::<u64>()
-    {
-        let game = rest
-            .first()
+    if let Some((ns, name)) = recording_name(&stem) {
+        let game = name
             .filter(|n| !n.is_empty())
             .map(|n| n.to_string())
             .or_else(|| {
@@ -213,11 +215,11 @@ pub fn list_sessions(folder: &Path) -> Vec<PathBuf> {
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let started = name
-                .split('-')
-                .nth(1)
-                .and_then(|v| v.parse::<u64>().ok())
-                .and_then(|ns| {
+            let started = p
+                .file_stem()
+                .and_then(|v| v.to_str())
+                .and_then(recording_name)
+                .and_then(|(ns, _)| {
                     SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_nanos(ns))
                 })
                 .unwrap_or(modified);
@@ -877,6 +879,17 @@ mod tests {
         assert_eq!(data.bins[2].input_latency_ms, Some(30.));
         fs::remove_file(p).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn only_native_recordings_override_file_time() {
+        assert_eq!(recording_name("run-2026-12"), None);
+        assert_eq!(recording_name("frames-2026-export"), None);
+        assert_eq!(recording_name("frames-123-42"), Some((123, None)));
+        assert_eq!(
+            recording_name("frames-123-42-тест-2"),
+            Some((123, Some("тест-2")))
+        );
     }
 
     #[test]

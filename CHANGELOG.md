@@ -1,5 +1,9 @@
 # FastestMon 1.5.1 · Preview
 
+- Keep generated and application FPS and latency history when the same live SDK stream moves between collectors. Do not replay samples on handoff.
+- Sort imported CSV files by modification time unless they follow the native recording filename format.
+- Show delivery gaps separately in the DX11 test and reject missing or duplicate graph summaries.
+
 - Resume ETW on a current batch of at least two intervals when the backup has been silent for 170 ms. Keep two-batch confirmation for a live backup.
 - During recovery, keep slow ETW intervals that start on or after the last published backup QPC. Allow two separate ETW batches 170–349 ms apart to confirm recovery after a silent timestamped backup if the latest event is current. Keep conservative handling for clockless CSV.
 - Preserve SDK delivery counters across reconnects for the same target. Avoid starting new providers while the DX11 probe drains.
