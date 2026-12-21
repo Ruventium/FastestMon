@@ -157,13 +157,19 @@ impl Tracker {
     }
 
     fn reset_if_changed(&mut self, pid: u32, latency_enabled: bool, shared: bool) {
-        if self.pid != pid || self.latency_enabled != latency_enabled || self.shared != shared {
+        if self.pid != pid || self.shared != shared {
             *self = Self {
                 pid,
                 latency_enabled,
                 shared,
                 ..Self::default()
             };
+        } else if self.latency_enabled != latency_enabled {
+            // Both display paths already request latency. Changing the profile
+            // only changes which samples we retain, not the SDK subscription.
+            self.latency_enabled = latency_enabled;
+            self.display_latency.values.clear();
+            self.input_latency.values.clear();
         }
         self.fresh.clear();
     }
@@ -492,6 +498,31 @@ fn a_display_update_alone_cannot_prove_the_submission_stream_is_live() {
     tracker.resume_stream(42, (Service::silent_for_test(), rx));
     tracker.last = Some(Instant::now());
     assert!(tracker.take_stream(42).is_none());
+}
+
+#[test]
+fn changing_latency_visibility_preserves_worker_and_frame_history() {
+    let (_tx, rx) = mpsc::sync_channel(1);
+    let mut tracker = warm_tracker_for_test(42, rx);
+    let retry = tracker.retry;
+    tracker.reset_if_changed(42, true, false);
+    tracker.ingest(vec![DisplayEvent {
+        kind: APP,
+        ms: 10.,
+        latency: Latency {
+            display_ms: Some(15.),
+            input_ms: Some(25.),
+        },
+    }]);
+    assert_eq!(tracker.latency().input_ms, Some(25.));
+    for enabled in [false, true, false] {
+        tracker.reset_if_changed(42, enabled, false);
+        assert!(tracker.worker.is_some());
+        assert_eq!(tracker.retry, retry);
+        assert_eq!(tracker.recent.len(), 1);
+        assert!(tracker.fresh.is_empty());
+        assert_eq!(tracker.latency(), Latency::default());
+    }
 }
 
 #[test]
