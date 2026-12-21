@@ -1,6 +1,17 @@
 # Run with a prebuilt binary and a separate D3D11 workload. No synthetic CSV input.
 param([ValidateRange(1,4)][int]$SyncInterval = 1, [switch]$Elevated, [switch]$VerifySwitch)
 $ErrorActionPreference = 'Stop'
+function Get-TraceLossSnapshot {
+    $snapshot = @{}
+    try {
+        foreach ($row in (Get-CimInstance Win32_PerfFormattedData_Counters_EventTracingforWindowsSession -OperationTimeoutSec 3 -ErrorAction Stop)) {
+            if ($row.Name -and $row.Name -notlike 'FastestMon*' -and $row.Name -ne '_Total' -and $null -ne $row.EventsLost) {
+                $snapshot[$row.Name] = [long]$row.EventsLost
+            }
+        }
+    } catch { return @{} }
+    return $snapshot
+}
 $root = Split-Path -Parent $PSScriptRoot
 $probe = Join-Path $root 'target/release/examples/dxgi_probe.exe'
 $exe = Join-Path $root 'target/release/FastestMon.exe'
@@ -11,6 +22,7 @@ if ($env:FASTESTMON_PRESENTMON) { throw 'Use a clean environment without a custo
 $dir = New-Item -ItemType Directory -Path (Join-Path $root "target/dxgi-$([guid]::NewGuid())")
 $seconds = if ($VerifySwitch) { 15 } else { 7 }
 $gate = Join-Path $dir.FullName 'go.flag'
+$before = Get-TraceLossSnapshot
 $generator = Start-Process -FilePath $probe -ArgumentList "$SyncInterval $($seconds+3) `"$gate`"" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$dir/workload.log"
 $launch = @{FilePath=$exe; WorkingDirectory=$dir.FullName; WindowStyle='Hidden'; PassThru=$true}
 if ($Elevated) { $launch.Verb = 'RunAs' }
@@ -26,6 +38,22 @@ try {
 if (!$monitor.WaitForExit(25000)) { throw 'Monitor timed out' }
 if (!$generator.WaitForExit(6000)) { throw 'D3D11 probe timed out' }
 Write-Output "Test logs in $dir"
+# Compare existing counters only. Never export names of other applications.
+$after = Get-TraceLossSnapshot
+$deltas = @{}
+foreach ($name in $before.Keys) {
+    if ($after.ContainsKey($name) -and $after[$name] -ge $before[$name]) {
+        $deltas[$name] = $after[$name] - $before[$name]
+    }
+}
+$lossReport = [ordered]@{
+    comparable_sessions = $deltas.Count
+    sessions_with_new_losses = if ($deltas.Count) { @($deltas.Values | Where-Object { $_ -gt 0 }).Count }
+    dca_pmon_delta = $deltas['DCA_PMON']
+    pmservice_delta = $deltas['PMService']
+}
+$lossReport | ConvertTo-Json | Set-Content -LiteralPath "$dir/trace-loss.json"
+Write-Output ($lossReport | ConvertTo-Json -Compress)
 $reference = Get-Content "$dir/workload.log" -Raw
 $stats = Get-Content "$dir/monitor.log" -Tail 1
 Write-Output $reference
