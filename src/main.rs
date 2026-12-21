@@ -348,6 +348,7 @@ fn run() -> Result<(), String> {
     let verify_display = verify_switch && args.iter().any(|a| a == "--verify-display");
     let mut display_batches = vec![0usize; if verify_display { 3 * cycles } else { 0 }];
     let mut phase_batches = vec![0usize; 3 * cycles];
+    let mut focus_samples = vec![[0usize; 3]; 3 * cycles];
     let mut phases = vec![0usize; 3 * cycles];
     let test_seconds = if verify_switch {
         15 * cycles as u64
@@ -1115,6 +1116,18 @@ fn run() -> Result<(), String> {
                 0
             };
             let empty_before = empty_graph;
+            let target_foreground = if verify_switch || recording.is_some() {
+                // Sample independently of packet delivery. Do not record other app names or PIDs.
+                let mut owner = 0;
+                GetWindowThreadProcessId(GetForegroundWindow(), &mut owner);
+                (owner != 0).then_some(owner == target)
+            } else {
+                None
+            };
+            if verify_switch {
+                let state = target_foreground.map_or(2, |active| usize::from(!active));
+                focus_samples[phase][state] += 1;
+            }
             capture.pause_primary = verify_switch && phase % 3 == 1;
             capture.test_sdk = verify_switch && phase / 3 + 1 >= sdk_from_cycle;
             let fg_mode = profile.extra.frame_generation;
@@ -1222,6 +1235,7 @@ fn run() -> Result<(), String> {
             }
             if let Some(r) = &mut recording {
                 let telemetry = benchmark::TelemetryRow {
+                    target_foreground,
                     rates: rates.or(estimate),
                     fg_label: view.fg_label,
                     latency,
@@ -1567,8 +1581,13 @@ fn run() -> Result<(), String> {
                 let lost = capture.etw_lost_events();
                 log.push_str(&format!("etw_lost_events={lost:?}\n"));
                 if verify_switch {
+                    let mut raw = None;
+                    for (phase, [active, background, unknown]) in focus_samples.iter().enumerate() {
+                        log.push_str(&format!("focus_phase={phase} foreground={active} background={background} unknown={unknown}\n"));
+                    }
                     if let Some(trace) = &capture.sdk_trace {
-                        if !trace.report(&mut log) {
+                        raw = trace.report(&mut log);
+                        if raw.is_none() {
                             validation = Err("Missing or incomplete SDK poll trace".into());
                         }
                         for (i, comparison) in comparisons.iter().enumerate() {
@@ -1576,7 +1595,7 @@ fn run() -> Result<(), String> {
                         }
                     }
                     for (i, comparison) in comparisons.iter_mut().enumerate() {
-                        if !comparison.report(i + 1, &mut log) {
+                        if !comparison.report(i + 1, &mut log, raw.as_deref()) {
                             validation = Err("PresentMon / DXGI comparison failed".into());
                         }
                     }

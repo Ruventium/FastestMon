@@ -19,6 +19,7 @@ struct Match {
     aligned: usize,
     spanning: usize,
     interior: usize,
+    absent: usize,
     p95_skew_us: f64,
     p95_delta_us: f64,
     fps: f64,
@@ -73,7 +74,7 @@ impl Comparison {
         );
     }
 
-    fn compare(&mut self, frequency: f64) -> Option<Match> {
+    fn compare(&mut self, frequency: f64, raw: Option<&[u64]>) -> Option<Match> {
         let &(first, ms) = self.backup.first()?;
         let start = first.checked_sub((ms * frequency / 1000.).round() as u64)?;
         let end = self.backup.last()?.0;
@@ -94,6 +95,7 @@ impl Comparison {
             let mut aligned = 0;
             let mut spanning = 0;
             let mut interior = 0;
+            let mut absent = 0;
             let mut last_match = None;
             let mut skews = vec![];
             let mut errors = vec![];
@@ -116,6 +118,17 @@ impl Comparison {
                     if j + 1 < i && stamps[j].abs_diff(begin) <= tolerance {
                         spanning += 1;
                         interior += i - j - 1;
+                        // Raw events cover every chain. Never credit a nearby
+                        // timestamp as an extra accepted interval.
+                        if let Some(raw) = raw {
+                            for &tick in &stamps[j + 1..i] {
+                                if raw.is_empty()
+                                    || raw[nearest(raw, tick)].abs_diff(tick) > tolerance
+                                {
+                                    absent += 1;
+                                }
+                            }
+                        }
                     }
                 }
                 skews.push(skew);
@@ -134,6 +147,7 @@ impl Comparison {
                     aligned,
                     spanning,
                     interior,
+                    absent,
                     p95_skew_us: p95(skews, frequency),
                     p95_delta_us: p95(errors, frequency),
                     fps: self.backup.len() as f64 * 1000. / duration,
@@ -144,17 +158,24 @@ impl Comparison {
         best
     }
 
-    pub fn report(&mut self, cycle: usize, log: &mut String) -> bool {
+    pub fn report(&mut self, cycle: usize, log: &mut String, raw: Option<&[u64]>) -> bool {
         let _ = writeln!(
             log,
             "cycle_delivery={cycle} max_gap_ms={} gaps_500ms={} empty_graph={}",
             self.max_gap_ms, self.gaps_500ms, self.empty_graph
         );
-        let Some(m) = qpc_frequency().and_then(|frequency| self.compare(frequency)) else {
+        let Some(m) = qpc_frequency().and_then(|frequency| self.compare(frequency, raw)) else {
             let _ = writeln!(log, "cycle={cycle} dxgi_comparison=unavailable");
             // DxgKrnl-only games do not expose a corresponding DXGI stream.
             return self.chains.is_empty();
         };
+        if raw.is_some() {
+            let _ = writeln!(
+                log,
+                "sdk_coverage={cycle} interior_dxgi={} absent_from_raw_50us={}",
+                m.interior, m.absent
+            );
+        }
         let total = self.backup.len();
         let ok = total >= 30
             && m.aligned * 100 >= 99 * total.max(m.reference)
@@ -199,7 +220,7 @@ fn delivery_evidence_survives_an_unavailable_reference() {
     }
     c.empty_graph = 2;
     let mut log = String::new();
-    c.report(3, &mut log);
+    c.report(3, &mut log, None);
     assert!(log.contains("cycle_delivery=3 max_gap_ms=984 gaps_500ms=2 empty_graph=2\n"));
     assert!(log.contains("cycle=3 dxgi_comparison=unavailable"));
 }
@@ -219,17 +240,28 @@ fn compares_only_matching_swap_chain_and_time_range() {
         ],
         backup: vec![(15, 5.), (20, 5.), (25, 5.)],
     });
-    let m = comparison.compare(1000.).unwrap();
+    let m = comparison.compare(1000., None).unwrap();
     assert_eq!(
         (m.reference, m.exact, m.fps, m.reference_fps),
         (3, 3, 200., 200.)
     );
     assert_eq!((m.spanning, m.interior), (0, 0));
     comparison.backup = vec![(15, 5.), (25, 10.)];
-    let m = comparison.compare(1000.).unwrap();
+    let m = comparison.compare(1000., None).unwrap();
     assert_eq!((m.reference, m.exact), (3, 1));
     assert_eq!((m.spanning, m.interior, m.aligned), (1, 1, 1));
     assert!(m.fps < m.reference_fps);
+    assert_eq!(
+        comparison.compare(1000., Some(&[15, 25])).unwrap().absent,
+        1
+    );
+    assert_eq!(
+        comparison
+            .compare(1000., Some(&[15, 20, 25]))
+            .unwrap()
+            .absent,
+        0
+    );
 }
 
 #[test]
@@ -239,7 +271,7 @@ fn spanning_requires_two_matching_endpoints_and_does_not_repair_coverage() {
         dxgi: (1..=7).map(|n| (1, n * 5000)).collect(),
         backup: vec![(10000, 5.), (25010, 15.02), (35000, 9.90)],
     });
-    let m = c.compare(1e6).unwrap();
+    let m = c.compare(1e6, None).unwrap();
     assert_eq!((m.reference, m.aligned), (6, 1));
     assert_eq!((m.spanning, m.interior), (1, 2));
 }
@@ -251,7 +283,7 @@ fn clock_skew_does_not_mask_bad_intervals() {
         dxgi: vec![(1, 1000), (1, 6000), (1, 11000), (1, 16000), (1, 21000)],
         backup: vec![(6003, 5.002), (11008, 5.005), (16001, 4.90), (21100, 5.)],
     });
-    let m = c.compare(1e6).unwrap();
+    let m = c.compare(1e6, None).unwrap();
     assert_eq!((m.reference, m.exact, m.aligned), (4, 0, 2));
     assert_eq!((m.p95_skew_us, m.p95_delta_us), (100., 100.));
 }

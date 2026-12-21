@@ -1,17 +1,7 @@
 # Run with a prebuilt binary and a separate D3D11 workload. No synthetic CSV input.
 param([ValidateRange(1,4)][int]$SyncInterval = 1, [switch]$Elevated, [switch]$VerifySwitch)
 $ErrorActionPreference = 'Stop'
-function Get-TraceLossSnapshot {
-    $snapshot = @{}
-    try {
-        foreach ($row in (Get-CimInstance Win32_PerfFormattedData_Counters_EventTracingforWindowsSession -OperationTimeoutSec 3 -ErrorAction Stop)) {
-            if ($row.Name -and $row.Name -notlike 'FastestMon*' -and $row.Name -ne '_Total' -and $null -ne $row.EventsLost) {
-                $snapshot[$row.Name] = [long]$row.EventsLost
-            }
-        }
-    } catch { return @{} }
-    return $snapshot
-}
+. "$PSScriptRoot/TraceLoss.ps1"
 $root = Split-Path -Parent $PSScriptRoot
 $probe = Join-Path $root 'target/release/examples/dxgi_probe.exe'
 $exe = Join-Path $root 'target/release/FastestMon.exe'
@@ -38,20 +28,7 @@ try {
 if (!$monitor.WaitForExit(25000)) { throw 'Monitor timed out' }
 if (!$generator.WaitForExit(6000)) { throw 'D3D11 probe timed out' }
 Write-Output "Test logs in $dir"
-# Compare existing counters only. Never export names of other applications.
-$after = Get-TraceLossSnapshot
-$deltas = @{}
-foreach ($name in $before.Keys) {
-    if ($after.ContainsKey($name) -and $after[$name] -ge $before[$name]) {
-        $deltas[$name] = $after[$name] - $before[$name]
-    }
-}
-$lossReport = [ordered]@{
-    comparable_sessions = $deltas.Count
-    sessions_with_new_losses = if ($deltas.Count) { @($deltas.Values | Where-Object { $_ -gt 0 }).Count }
-    dca_pmon_delta = $deltas['DCA_PMON']
-    pmservice_delta = $deltas['PMService']
-}
+$lossReport = Compare-TraceLossSnapshot $before (Get-TraceLossSnapshot)
 $lossReport | ConvertTo-Json | Set-Content -LiteralPath "$dir/trace-loss.json"
 Write-Output ($lossReport | ConvertTo-Json -Compress)
 $reference = Get-Content "$dir/workload.log" -Raw

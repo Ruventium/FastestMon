@@ -6,6 +6,8 @@ Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class PanelCheck {
+[DllImport("user32.dll", SetLastError=true)] public static extern bool RegisterHotKey(IntPtr h,int id,uint modifiers,uint key);
+[DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h,int id);
 [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h,int msg,int w,int l);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect rect);
@@ -189,6 +191,13 @@ if(($r.right-$r.left) -ne ($after.right-$after.left)){throw 'Tray click did not 
 'Tray notification OK'
 # Exercise the global controls and both temporary hotkey slots on our HWND.
 foreach($binding in 1,2){
+    # Apply is transactional. A busy shortcut also prevents font changes.
+    $keyName = if ($binding -eq 1) { 'Page Up' } else { 'Page Down' }
+    if (![PanelCheck]::RegisterHotKey([IntPtr]::Zero,1901,0,(32+$binding))) {
+        $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        throw "Cannot register $keyName for the isolated panel test (Windows error $code). Check running hotkey owners."
+    }
+    [void][PanelCheck]::UnregisterHotKey([IntPtr]::Zero,1901)
     if($binding -eq 2){
         [void][PanelCheck]::PostMessageW($h,786,3,0)
         Start-Sleep -Milliseconds 300

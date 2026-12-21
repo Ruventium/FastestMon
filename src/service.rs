@@ -283,10 +283,10 @@ impl Trace {
         }
     }
     #[allow(dead_code)] // Standalone diagnostics never enable the trace.
-    pub(crate) fn report(&self, log: &mut String) -> bool {
+    pub(crate) fn report(&self, log: &mut String) -> Option<Vec<u64>> {
         use std::fmt::Write;
         let Ok(mut guard) = self.batches.lock() else {
-            return false;
+            return None;
         };
         let polls = std::mem::take(&mut *guard);
         let lost = self.lost.load(Relaxed);
@@ -299,11 +299,16 @@ impl Trace {
                 p.session, p.begin, p.end, p.rc, p.stamps
             );
         }
-        !polls.is_empty()
+        let valid = !polls.is_empty()
             && lost == 0
             && polls
                 .iter()
-                .all(|p| p.rc == 0 && p.begin != 0 && p.end >= p.begin)
+                .all(|p| p.rc == 0 && p.begin != 0 && p.end >= p.begin);
+        valid.then(|| {
+            let mut raw: Vec<_> = polls.into_iter().flat_map(|p| p.stamps).collect();
+            raw.sort_unstable();
+            raw
+        })
     }
 }
 
@@ -318,23 +323,23 @@ fn trace_retains_empty_polls_and_rejects_missing_or_failed_reads() {
         stamps: vec![],
     };
     let mut log = String::new();
-    assert!(!trace.report(&mut log));
+    assert!(trace.report(&mut log).is_none());
     trace.record(poll(0));
     trace.record(Poll {
         stamps: vec![10, 20],
         ..poll(0)
     });
-    assert!(trace.report(&mut log));
+    assert_eq!(trace.report(&mut log), Some(vec![10, 20]));
     assert!(log.contains("sdk_trace_polls=2 trace_drops=0"));
     assert!(log.contains("rc=0 present_qpc=[]"));
     assert!(log.contains("rc=0 present_qpc=[10, 20]"));
     trace.record(poll(5));
-    assert!(!trace.report(&mut log));
+    assert!(trace.report(&mut log).is_none());
     let guard = trace.batches.lock().unwrap();
     trace.record(poll(0));
     drop(guard);
     trace.record(poll(0));
-    assert!(!trace.report(&mut log));
+    assert!(trace.report(&mut log).is_none());
     assert!(log.contains("sdk_trace_polls=1 trace_drops=1"));
 }
 

@@ -47,11 +47,16 @@ if ($ViaService) {
 } else {
     $launch.Verb = 'RunAs'
 }
+. "$PSScriptRoot/TraceLoss.ps1"
+$before = Get-TraceLossSnapshot
 $monitor = Start-Process @launch
 if (!$monitor.WaitForExit(15000 * $total + 30000)) { throw 'Game capture timed out.' }
 Write-Output $report
+$lossReport = Compare-TraceLossSnapshot $before (Get-TraceLossSnapshot)
+$lossReport | ConvertTo-Json | Set-Content -LiteralPath "$report.trace-loss.json"
+Write-Output ($lossReport | ConvertTo-Json -Compress)
 $lines = Get-Content -LiteralPath $report
-$lines | Where-Object { $_ -match '^(etw_total_target_present|etw_lost_events|sdk_trace_polls|cycle_delivery|cycle|switch_counts|display_batches|clock_source|packets|samples|delivery_gap_ms)=' }
+$lines | Where-Object { $_ -match '^(focus_phase|etw_total_target_present|etw_lost_events|sdk_coverage|sdk_trace_polls|cycle_delivery|cycle|switch_counts|display_batches|clock_source|packets|samples|delivery_gap_ms)=' }
 # A handoff includes both detecting the stall and receiving the first batch.
 # Report them separately so slow app startup isn't mistaken for a slow frame.
 $lastAt = $null

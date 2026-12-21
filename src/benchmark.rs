@@ -147,6 +147,7 @@ fn gaps_are_between_packets_only() {
 }
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct TelemetryRow {
+    pub target_foreground: Option<bool>,
     pub fg_label: &'static str,
     pub latency: crate::service::generation::Latency,
     pub rates: Option<(f64, f64)>,
@@ -244,6 +245,7 @@ impl Recording {
             "fg_mode",
             "display_latency_ms",
             "input_latency_ms",
+            "foreground_at_poll",
         ])?;
         writer.flush()?;
         Ok(Self {
@@ -352,6 +354,11 @@ impl Recording {
                 t.fg_label,
                 display_latency.as_str(),
                 input_latency.as_str(),
+                match t.target_foreground {
+                    Some(true) => "1",
+                    Some(false) => "0",
+                    None => "",
+                },
             ])?;
             self.count += 1;
         }
@@ -863,6 +870,7 @@ mod tests {
             .unwrap();
         r.append("DXGI ETW", &[], TelemetryRow::default()).unwrap();
         let telemetry = TelemetryRow {
+            target_foreground: Some(false),
             rates: Some((88., 44.)),
             fg_label: "XeFG",
             latency: crate::service::generation::Latency {
@@ -906,10 +914,10 @@ mod tests {
         assert_eq!(
             text.lines().collect::<Vec<_>>(),
             [
-                "pid,source,frame,frame_ms,cpu_load,gpu_load,cpu_c,gpu_c,cpu_mhz,gpu_mhz,ram_mb,vram_mb,throttling,cpu_w,gpu_w,bat_pct,bat_w,bat_wh,bat_rem_s,gpu_shared_mib,gpu_total_mib,game_local_bytes,game_budget_bytes,game_nonlocal_bytes,game_evicted_bytes,displayed_fps,application_fps,fg_mode,display_latency_ms,input_latency_ms",
-                "42,DXGI ETW,1,5,,,,,,,,,,,,,,,,,,,,,,,,,,",
-                "42,DXGI ETW,2,5,,,,,,,,,,,,,,,,,,,,,,,,,,",
-                "42,PresentMon,3,8.25,32.5,88.0,61.2,67.4,4650,2550,12400,4200,0,28.4,64.2,74,98.6,44.40,1620,700,4900,123456,345678,800,0,88.00,44.00,XeFG,20.50,"
+                "pid,source,frame,frame_ms,cpu_load,gpu_load,cpu_c,gpu_c,cpu_mhz,gpu_mhz,ram_mb,vram_mb,throttling,cpu_w,gpu_w,bat_pct,bat_w,bat_wh,bat_rem_s,gpu_shared_mib,gpu_total_mib,game_local_bytes,game_budget_bytes,game_nonlocal_bytes,game_evicted_bytes,displayed_fps,application_fps,fg_mode,display_latency_ms,input_latency_ms,foreground_at_poll",
+                "42,DXGI ETW,1,5,,,,,,,,,,,,,,,,,,,,,,,,,,,",
+                "42,DXGI ETW,2,5,,,,,,,,,,,,,,,,,,,,,,,,,,,",
+                "42,PresentMon,3,8.25,32.5,88.0,61.2,67.4,4650,2550,12400,4200,0,28.4,64.2,74,98.6,44.40,1620,700,4900,123456,345678,800,0,88.00,44.00,XeFG,20.50,,0"
             ]
         );
         let sum = summarize_csv(&path).unwrap();

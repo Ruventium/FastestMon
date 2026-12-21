@@ -1,5 +1,9 @@
 # FastestMon 1.5.1 · Preview
 
+- Mark foreground state at packet collection in CSV. Warn in the analyzer when background SDK samples may understate FPS. Existing recordings remain readable.
+
+- Compare missing DXGI submissions against raw SDK timestamps in traced game tests. Report background ETW losses separately from the capture session.
+
 - Keep the active display SDK session and frame history when switching profiles that differ in latency visibility. Clear only the old latency samples.
 
 - Report ETW losses when a frame probe captures no intervals. Back off repeated console launches after a silent fallback on a lossy direct ETW session.
