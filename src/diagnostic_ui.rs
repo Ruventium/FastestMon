@@ -78,6 +78,10 @@ fn report() -> Result<Report, ()> {
             crate::locale::tr("switched with delay", "переключение с задержкой")
         }
         "confirmed" => crate::locale::tr("confirmed", "подтверждено"),
+        "insufficient_batches" => crate::locale::tr(
+            "too few batches or intervals",
+            "недостаточно пакетов или интервалов",
+        ),
         "no_provider" => crate::locale::tr(
             "skipped, PresentMon unavailable. ETW remained active",
             "пропущено, компоненты PresentMon не найдены. ETW оставлен включённым",
@@ -121,7 +125,7 @@ fn report() -> Result<Report, ()> {
     };
     let mut summary = crate::local_format!(
         "\u{feff}FastestMon {} • DirectX 11\r\nFrame test — {}\r\nDisplay — {}. DXGI PresentCount — {}\r\nReference FPS — {}\r\nMeasured FPS — {}\r\nMean frame time — {} ms\r\nSources — {}\r\nLargest steady delivery gap — {}\r\nDuring forced handoff — {}\r\nPacket delivery intervals do not measure game frame time.\r\nETW → PresentMon → ETW — {}\r\n\r\nPawnIO — {}\r\nCPU {} — {}\r\nCPU package power — {}\r\n\r\nMissing values are unknown. See report.json for details.\r\n",
-        "\u{feff}FastestMon {} • DirectX 11\r\nРезультат теста кадров — {}\r\nЭкран — {}. Счётчик DXGI PresentCount — {}\r\nКонтрольный FPS — {}\r\nFPS монитора — {}\r\nСреднее время кадра — {} мс\r\nИсточники — {}\r\nМакс. интервал между пакетами — {}\r\nПри принудительном переключении — {}\r\nИнтервалы доставки данных не измеряют длительность игровых кадров.\r\nETW → PresentMon → ETW — {}\r\n\r\nPawnIO — {}\r\nCPU {} — {}\r\nМощность CPU Package — {}\r\n\r\nПропуск измерения не означает нулевое значение. Подробности в report.json.\r\n",
+        "\u{feff}FastestMon {} • DirectX 11\r\nРезультат теста кадров — {}\r\nЭкран — {}. Счётчик DXGI PresentCount — {}\r\nКонтрольный FPS — {}\r\nFPS монитора — {}\r\nСреднее время кадра — {} мс\r\nИсточники — {}\r\nМакс. интервал между пакетами вне переходов — {}\r\nПри принудительном переключении — {}\r\nИнтервалы доставки данных не измеряют длительность игровых кадров.\r\nETW → PresentMon → ETW — {}\r\n\r\nPawnIO — {}\r\nCPU {} — {}\r\nМощность CPU Package — {}\r\n\r\nПропуск измерения не означает нулевое значение. Подробности в report.json.\r\n",
         env!("CARGO_PKG_VERSION"),
         match data["fps_status"]
             .as_str()
@@ -213,6 +217,15 @@ fn report() -> Result<Report, ()> {
         display("cpu_c", "°C"),
         display("cpu_w", crate::locale::tr("W", "Вт"))
     );
+    if f["etw_pause_test"] == true {
+        summary.push_str(&crate::local_format!(
+            "Max gaps (ms): ETW → backup {} · within backup {} · backup → ETW {}\r\n",
+            "Макс. паузы (мс): ETW → резерв {} · внутри резерва {} · резерв → ETW {}\r\n",
+            number("to_backup_ms"),
+            number("within_backup_ms"),
+            number("to_primary_ms")
+        ));
+    }
     let gib = |key: &str| {
         hw[key]
             .as_u64()
@@ -430,6 +443,12 @@ fn report() -> Result<Report, ()> {
             ));
         }
     }
+    if f["dca_overflow_last_hour"] == true {
+        summary.push_str(crate::locale::tr(
+            "\r\nWindows recorded a DCA_PMON trace buffer overflow in the last hour. This event alone does not establish the cause of a capture failure.\r\n",
+            "\r\nЗа последний час Windows зарегистрировала переполнение буфера DCA_PMON. По одному событию нельзя установить причину сбоя захвата.\r\n",
+        ));
+    }
     let path = report_zip::save(
         &serde_json::to_string_pretty(&data).map_err(|_| ())?,
         &summary,
@@ -462,6 +481,7 @@ fn report() -> Result<Report, ()> {
     let switch_short = match f["switch_status"].as_str().unwrap_or_default() {
         "confirmed" if delayed_switch => crate::locale::tr("delayed", "с задержкой"),
         "confirmed" => "OK",
+        "insufficient_batches" => crate::locale::tr("insufficient samples", "мало данных"),
         "no_provider" => crate::locale::tr("no PresentMon", "нет PresentMon"),
         "no_primary" => crate::locale::tr("no ETW", "нет ETW"),
         "no_backup_frames" if f["etw_resumed"] == true => {
@@ -481,6 +501,14 @@ fn report() -> Result<Report, ()> {
         crate::local_format!(
             "Reference {fps} FPS · No frames captured\nETW lost {lost} events. Check Windows tracing and the PresentMon service.\nThe ZIP includes the original counters.",
             "Контроль {fps} FPS · Кадры не получены\nETW потерял {lost} событий. Проверьте трассировку Windows и службу PresentMon.\nИсходные счётчики сохранены в ZIP."
+        )
+    } else if !denied && data["fps_status"] == "no_frames" && f["dca_overflow_last_hour"] == true {
+        // A historical overflow must not mask a current access denial.
+        // The ZIP summary above always retains the overflow evidence.
+        let fps = number("probe_fps");
+        crate::local_format!(
+            "Reference {fps} FPS · No frames captured\nWindows logged a DCA_PMON buffer overflow in the last hour.\nCheck Windows tracing. The ZIP includes capture counters.",
+            "Контроль {fps} FPS · Кадры не получены\nЗа последний час переполнился буфер DCA_PMON.\nПроверьте трассировку Windows. Счётчики сохранены в ZIP."
         )
     } else if denied && data["fps_status"] == "no_frames" {
         let fps = number("probe_fps");

@@ -653,7 +653,28 @@ fn push(history: &mut VecDeque<f64>, value: f64) {
 #[derive(Default)]
 struct Recovery(Option<Instant>);
 impl Recovery {
-    fn ready(&mut self, now: Instant, has_batch: bool, backup: Option<Instant>) -> bool {
+    // A low-FPS title may deliver just one interval per poll, with more
+    // than WARMUP between them. Require two independent post-backup batches
+    // when the current batch alone cannot establish recovery.
+    fn confirmed_slow_batch(&self, now: Instant, backup: Option<Instant>) -> bool {
+        self.0.zip(backup).is_some_and(|(first, last)| {
+            first > last
+                && (WARMUP..Duration::from_millis(350)).contains(&now.duration_since(first))
+        })
+    }
+    fn ready(
+        &mut self,
+        now: Instant,
+        has_batch: bool,
+        backup: Option<Instant>,
+        fresh_primary: bool,
+    ) -> bool {
+        // Do not discard a current ETW batch while waiting for another
+        // confirmation when the fallback has itself stopped updating.
+        if has_batch && fresh_primary && backup.is_some_and(|t| now.duration_since(t) >= WARMUP) {
+            self.0 = None;
+            return true;
+        }
         if backup.is_none_or(|t| now.duration_since(t) >= STALE) {
             self.0 = None;
             return true;
@@ -672,17 +693,46 @@ impl Recovery {
     }
 }
 #[test]
+fn slow_recovery_requires_two_post_backup_batches_and_current_data() {
+    let t = Instant::now();
+    let first = t + Duration::from_millis(200);
+    let mut recovery = Recovery::default();
+    assert!(!recovery.ready(first, true, Some(t), false));
+    let second = first + Duration::from_millis(202);
+    assert!(!recovery.confirmed_slow_batch(second, Some(first)));
+    assert!(!recovery.confirmed_slow_batch(first + Duration::from_millis(350), Some(t)));
+    assert!(recovery.confirmed_slow_batch(second, Some(t)));
+    assert!(recovery.ready(second, true, Some(t), true));
+    assert!(!recovery.confirmed_slow_batch(second, Some(t)));
+}
+#[test]
+fn current_etw_can_resume_immediately_after_a_silent_backup() {
+    let t = Instant::now();
+    for (age, current, expected) in [
+        (169, true, false),
+        (170, true, true),
+        (800, false, false),
+        (800, true, true),
+    ] {
+        let mut recovery = Recovery::default();
+        assert_eq!(
+            recovery.ready(t + Duration::from_millis(age), true, Some(t), current),
+            expected
+        );
+    }
+}
+#[test]
 fn late_primary_burst_does_not_displace_live_backup() {
     let mut r = Recovery::default();
     let t = Instant::now();
     let at = |ms| t + Duration::from_millis(ms);
-    assert!(!r.ready(t, true, Some(t)));
-    assert!(!r.ready(at(5), true, Some(t)));
-    assert!(!r.ready(at(100), false, Some(t)));
-    assert!(!r.ready(at(300), true, Some(t)));
-    assert!(r.ready(at(380), true, Some(t)));
-    assert!(r.ready(at(1900), true, Some(t)));
-    assert!(r.ready(at(2000), true, None));
+    assert!(!r.ready(t, true, Some(t), false));
+    assert!(!r.ready(at(5), true, Some(t), false));
+    assert!(!r.ready(at(100), false, Some(t), false));
+    assert!(!r.ready(at(300), true, Some(t), false));
+    assert!(r.ready(at(380), true, Some(t), false));
+    assert!(r.ready(at(1900), true, Some(t), false));
+    assert!(r.ready(at(2000), true, None, false));
 }
 #[derive(Default)]
 pub struct Reference {
@@ -703,6 +753,7 @@ pub struct Capture {
     pid: u32,
     etw: Option<Etw>,
     pub pause_primary: bool,
+    pub draining: bool,
     pub test_sdk: bool,
     tried_etw: bool,
     broker_retry: Option<(Instant, u8)>,
@@ -721,7 +772,9 @@ pub struct Capture {
     pub console_exit: Option<i32>,
     denied_retries: u32,
     pub sdk_start_retries: u8,
-    last_sdk: String,
+    pub(crate) sdk_stats: Arc<crate::service::Counters>,
+    pub(crate) sdk_trace: Option<Arc<crate::service::Trace>>,
+    warm_handoffs: u32,
     feed: Option<Receiver<Interval>>,
     last: HashMap<u64, ChainState>,
     kernel: bool,
@@ -731,6 +784,7 @@ pub struct Capture {
     backup: VecDeque<f64>,
     last_primary: Instant,
     last_backup: Option<Instant>,
+    backup_clocked: bool,
     next_retry: Instant,
 }
 
@@ -747,6 +801,7 @@ impl Capture {
             discontinuity: false,
             etw: None,
             pause_primary: false,
+            draining: false,
             test_sdk: false,
             tried_etw: false,
             broker_retry: None,
@@ -765,7 +820,9 @@ impl Capture {
             console_launches: 0,
             denied_retries: 0,
             sdk_start_retries: 0,
-            last_sdk: String::new(),
+            sdk_stats: Arc::default(),
+            sdk_trace: None,
+            warm_handoffs: 0,
             feed: None,
             last: HashMap::new(),
             kernel: false,
@@ -775,6 +832,7 @@ impl Capture {
             backup: VecDeque::new(),
             last_primary: Instant::now(),
             last_backup: None,
+            backup_clocked: false,
             next_retry: Instant::now(),
         }
     }
@@ -787,7 +845,28 @@ impl Capture {
         {
             return startup_wait(t.elapsed(), self.last_backup.is_some_and(|last| last >= t));
         }
-        if self.etw.is_some()
+        // A cold SDK worker can remain in standby briefly after ETW returns.
+        // Keep ETW's normal wake-up deadline, not the faster SDK startup timer.
+        if self.service.is_some()
+            && self.last_backup.is_none()
+            && !self.primary.is_empty()
+            && self.last_primary >= self.service_since
+            && self.last_primary.elapsed() < WARMUP
+        {
+            return until_fallback(self.last_primary.elapsed());
+        }
+        // The SDK worker can deliver its first batch between two normal
+        // 100 ms ticks. Poll briefly during startup only, not on every stall.
+        if self.service.is_some()
+            && self
+                .last_backup
+                .is_none_or(|last| last < self.service_since)
+            && self.service_since.elapsed() < STARTUP_BURST
+        {
+            return 20;
+        }
+        if !self.draining
+            && self.etw.is_some()
             && self.feed.is_none()
             && self.fresh.is_empty()
             && Instant::now() >= self.next_retry
@@ -854,8 +933,7 @@ impl Capture {
     }
 
     fn release_service(&mut self) -> bool {
-        if let Some(service) = self.service.take() {
-            self.last_sdk = service.diagnostics();
+        if self.service.take().is_some() {
             self.service_ready = false;
             return true;
         }
@@ -866,14 +944,18 @@ impl Capture {
             return;
         }
         self.console_failed = true;
-        if self.etw.is_some() {
-            self.next_retry = now;
-        } else if self.etw_error == Some(5) && self.last_backup.is_none() {
+        let loss = self.etw.as_ref().is_some_and(|e| e.lost > 0);
+        self.schedule_console_retry(now, loss);
+    }
+    fn schedule_console_retry(&mut self, now: Instant, loss: bool) {
+        if (self.needs_relay() || loss) && self.last_backup.is_none() {
             // Both paths can require ETW permissions. Don't unpack and
             // respawn the same console every few seconds for an entire game.
             let delay = (3u64 << self.denied_retries.min(4)).min(30);
             self.denied_retries = self.denied_retries.saturating_add(1);
             self.next_retry = now + Duration::from_secs(delay);
+        } else if self.etw.is_some() {
+            self.next_retry = now;
         }
     }
     pub fn diagnostics(&self) -> String {
@@ -914,19 +996,16 @@ impl Capture {
             .etw
             .as_ref()
             .map(|e| e.counts.each_ref().map(|c| c.load(Ordering::Relaxed)));
-        let sdk = self
-            .service
-            .as_ref()
-            .map(|s| s.diagnostics())
-            .unwrap_or_else(|| self.last_sdk.clone());
+        let sdk = self.sdk_stats.diagnostics();
         format!(
-            "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={} rejected_overlap={} console_launches={} console_exit={:?} broker={broker} broker_error={:?} {sdk}",
+            "etw_total_target_present={counts:?} kernel_status={kernel_status:?} ids={events:?} losses={losses:?} etw_error={:?} sdk_ready={} rejected_overlap={} console_launches={} console_exit={:?} broker={broker} broker_error={:?} sdk_warm_handoffs={} {sdk}",
             self.etw_error,
             self.service_ready,
             self.rejected_overlap,
             self.console_launches,
             self.console_exit,
-            self.broker_error
+            self.broker_error,
+            self.warm_handoffs
         )
     }
     fn observe_present(&mut self, event: Present, frequency: f64, now: Instant) {
@@ -997,9 +1076,10 @@ impl Capture {
             self.rejected_overlap += 1;
             return;
         }
-        if self.last_backup.is_some() && gap >= WARMUP {
-            // The backup already accounted for this gap. Rebase the first
-            // primary timestamp without adding a second long interval.
+        // Arrival silence alone does not mean the backup covered this
+        // interval. For a clocked backup the overlap check above is exact.
+        // Keep the conservative rebase for legacy CSV with no QPC clock.
+        if self.last_backup.is_some() && !self.backup_clocked && gap >= WARMUP {
             return;
         }
         if dominant && valid_ms(delta) {
@@ -1068,7 +1148,10 @@ impl Capture {
             self.pid = pid;
             self.published_qpc = qpc_now();
             self.rejected_overlap = 0;
-            self.last_sdk.clear();
+            let mut counters = crate::service::Counters::default();
+            counters.trace = self.sdk_trace.clone();
+            self.sdk_stats = Arc::new(counters);
+            self.warm_handoffs = 0;
             self.console_launches = 0;
             self.console_exit = None;
             self.denied_retries = 0;
@@ -1089,6 +1172,7 @@ impl Capture {
             self.backup.clear();
             self.last_primary = now;
             self.last_backup = None;
+            self.backup_clocked = false;
             self.next_retry = now;
         }
         if pid == 0 {
@@ -1208,9 +1292,18 @@ impl Capture {
         } else {
             "DXGI ETW"
         };
-        let recovered = self
-            .recovery
-            .ready(now, !self.fresh.is_empty(), self.last_backup);
+        let fresh_primary = self
+            .last_backup
+            .is_some_and(|t| now.duration_since(t) >= WARMUP)
+            && (self.fresh.len() >= 2
+                || (self.backup_clocked
+                    && self.recovery.confirmed_slow_batch(now, self.last_backup)))
+            && self
+                .latest_age_ms()
+                .is_some_and(|ms| ms < WARMUP.as_secs_f64() * 1000.);
+        let recovered =
+            self.recovery
+                .ready(now, !self.fresh.is_empty(), self.last_backup, fresh_primary);
         if !recovered {
             // These timestamps are already covered by the active backup.
             // Do not send them to graphs, statistics or CSV twice.
@@ -1219,16 +1312,42 @@ impl Capture {
             self.discontinuity = false;
         }
         if recovered && !self.primary.is_empty() && age < WARMUP {
+            self.denied_retries = 0;
             self.recovery = Recovery::default();
             self.external = None;
             self.console_start = None;
             self.console_failed = false;
-            self.release_service();
-            self.service_ready = false;
-            self.service_attempted = false;
-            self.feed = None;
-            self.next_retry = now;
+            // A slow title may submit every 200–300 ms. One late primary
+            // packet used to tear down a cold SDK worker before its first
+            // read. Retain both bounded queues only until the original startup
+            // deadline. Never extend it with each ETW packet or publish both.
+            let standby = tracker.is_none()
+                && !self.draining
+                && self.last_backup.is_none()
+                && self.service.is_some()
+                && self.feed.is_some()
+                && now.duration_since(self.service_since) < STARTUP_BURST;
+            // Keep the existing display query alive when a healthy SDK stream
+            // yields to ETW. Do not retain a silent/failed session.
+            if self.service_ready
+                && self
+                    .last_backup
+                    .is_some_and(|last| now.duration_since(last) < WARMUP)
+                && let Some(tracker) = tracker
+                && let Some(service) = self.service.take()
+                && let Some(rx) = self.feed.take()
+            {
+                tracker.resume_stream(pid, (service, rx));
+            }
+            if !standby {
+                self.release_service();
+                self.service_ready = false;
+                self.service_attempted = false;
+                self.feed = None;
+                self.next_retry = now;
+            }
             self.last_backup = None;
+            self.backup_clocked = false;
             if let Some((stamp, _)) = self.latest_qpc {
                 self.published_qpc = stamp;
             }
@@ -1246,17 +1365,22 @@ impl Capture {
             self.console_exit = exit.code();
             self.external = None;
         }
-        if self.feed.is_none() && now >= self.next_retry && (self.etw.is_none() || age >= WARMUP) {
+        if !self.draining
+            && self.feed.is_none()
+            && now >= self.next_retry
+            && (self.etw.is_none() || age >= WARMUP)
+        {
             if self.prefer_sdk(crate::console::development_override().is_some()) {
-                // The auxiliary SDK client must release the PID before the
-                // primary SDK collector begins. Both timelines then share one query.
+                // Reuse the display worker for this PID rather than stopping
+                // and immediately reopening the same SDK tracking session.
                 let extended = tracker.is_some();
-                if let Some(tracker) = tracker {
-                    tracker.stop_external();
-                }
-                // Read all optional time metrics when an overlay is attached.
-                // Cycling profiles can enable latency without restarting FPS.
-                let (service, rx) = crate::service::Service::start(pid, extended, extended);
+                let (service, rx) = if let Some(stream) = tracker.and_then(|t| t.take_stream(pid)) {
+                    self.warm_handoffs = self.warm_handoffs.saturating_add(1);
+                    self.service_ready = true;
+                    stream
+                } else {
+                    crate::service::Service::start(pid, extended, extended, self.sdk_stats.clone())
+                };
                 self.service_since = now;
                 self.service = Some(service);
                 self.feed = Some(rx);
@@ -1353,6 +1477,7 @@ impl Capture {
                 push(&mut self.backup, value);
                 self.fresh.push(value);
                 self.last_backup = Some(now);
+                self.backup_clocked = stamp.is_some();
                 self.denied_retries = 0;
             }
         }
@@ -1474,6 +1599,34 @@ mod tests {
         assert_eq!(startup_wait(STARTUP_BURST, false), 30);
     }
     #[test]
+    fn sdk_startup_polling_ends_after_one_batch_or_the_deadline() {
+        let mut c = Capture::new();
+        c.service = Some(crate::service::Service::silent_for_test());
+        c.service_since = Instant::now();
+        c.last_backup = Some(c.service_since - Duration::from_secs(1));
+        assert_eq!(c.wait_ms(), 20);
+        c.last_backup = Some(c.service_since);
+        assert_eq!(c.wait_ms(), 100);
+        c.last_backup = None;
+        c.service_since = Instant::now() - STARTUP_BURST;
+        assert_eq!(c.wait_ms(), 100);
+    }
+    #[test]
+    fn draining_reads_existing_feed_without_starting_another_provider() {
+        let mut c = Capture::new();
+        c.pid = 7;
+        c.tried_etw = true;
+        c.draining = true;
+        c.last_primary = Instant::now() - STALE;
+        c.poll(7);
+        assert!(c.service.is_none() && c.external.is_none() && c.feed.is_none());
+        let (tx, rx) = mpsc::sync_channel(4);
+        c.feed = Some(rx);
+        read_csv("Application,FrameTime\napp,8.0\n".as_bytes(), tx);
+        c.poll(7);
+        assert_eq!(c.fresh, [8.]);
+    }
+    #[test]
     fn switches_without_mixing_sources_or_processes() {
         let mut c = Capture::new();
         c.pid = 7;
@@ -1496,6 +1649,104 @@ mod tests {
         assert_eq!(c.poll(7), ("DXGI ETW".into(), vec![9.0]));
         assert!(c.poll(0).1.is_empty());
         assert!(c.primary.is_empty() && c.backup.is_empty() && c.feed.is_none());
+    }
+    #[test]
+    fn brief_etw_recovery_keeps_starting_sdk_without_publishing_overlap() {
+        let mut c = Capture::new();
+        c.pid = 8;
+        c.tried_etw = true;
+        c.service = Some(crate::service::Service::silent_for_test());
+        c.service_attempted = true;
+        let (tx, rx) = mpsc::sync_channel(4);
+        c.feed = Some(rx);
+        c.primary.push_back(8.);
+        c.service_since = Instant::now() - Duration::from_millis(50);
+        c.last_primary = Instant::now();
+        c.published_qpc = 100;
+        for stamp in [99, 104, 109] {
+            tx.send(Interval {
+                ms: 5.,
+                clock: Some((stamp, 1000.)),
+                chain: Some(1),
+            })
+            .unwrap();
+        }
+        assert_eq!(c.poll(8), ("DXGI ETW".into(), vec![8.]));
+        assert!(c.fresh.is_empty());
+        assert!(c.service.is_some() && c.feed.is_some());
+        c.last_primary = Instant::now() - WARMUP;
+        assert_eq!(c.poll(8), ("PresentMon SDK".into(), vec![5.]));
+        assert_eq!(c.published_qpc, 109);
+        assert_eq!(c.rejected_overlap, 2);
+        c.poll(0);
+        assert!(c.service.is_none() && c.feed.is_none());
+    }
+
+    #[test]
+    fn changing_target_drops_queued_standby_intervals_before_reading_them() {
+        for next_pid in [0, 9] {
+            let mut c = Capture::new();
+            c.pid = 8;
+            c.tried_etw = true;
+            c.primary.push_back(12.);
+            c.reference = Some(Reference::default());
+            c.service = Some(crate::service::Service::silent_for_test());
+            c.service_attempted = true;
+            let (tx, rx) = mpsc::sync_channel(2);
+            c.feed = Some(rx);
+            c.service_since = Instant::now();
+            c.last_primary = Instant::now();
+            let interval = || Interval {
+                ms: 5.,
+                clock: Some((qpc_now(), qpc_frequency().unwrap())),
+                chain: Some(1),
+            };
+            tx.send(interval()).unwrap();
+            assert_eq!(c.poll(8).0, "DXGI ETW");
+            assert!(c.feed.is_some() && c.service.is_some());
+            // Do not launch a real provider for the test's second target.
+            c.draining = true;
+            assert!(c.poll(next_pid).1.is_empty());
+            assert!(c.service.is_none() && c.feed.is_none());
+            assert!(matches!(
+                tx.try_send(interval()),
+                Err(mpsc::TrySendError::Disconnected(_))
+            ));
+            assert!(c.primary.is_empty() && c.backup.is_empty() && c.fresh.is_empty());
+            assert!(c.reference.as_ref().unwrap().backup.is_empty());
+            assert_eq!(c.rejected_overlap, 0);
+            assert!(!c.service_attempted && !c.service_ready);
+        }
+    }
+
+    #[test]
+    fn sdk_standby_expires_without_renewal_and_never_survives_drain() {
+        for (age, draining) in [(STARTUP_BURST, false), (Duration::ZERO, true)] {
+            let mut c = Capture::new();
+            c.pid = 8;
+            c.tried_etw = true;
+            c.primary.push_back(12.);
+            c.service = Some(crate::service::Service::silent_for_test());
+            c.service_attempted = true;
+            let (_tx, rx) = mpsc::sync_channel(4);
+            c.feed = Some(rx);
+            c.service_since = Instant::now() - age;
+            c.draining = draining;
+            c.last_primary = Instant::now();
+            assert_eq!(c.poll(8).0, "DXGI ETW");
+            assert!(c.service.is_none() && c.feed.is_none());
+            assert!(!c.service_attempted && !c.service_ready);
+        }
+    }
+
+    #[test]
+    fn lost_etw_events_and_silent_backup_limit_repeated_console_launches() {
+        let mut c = Capture::new();
+        let now = Instant::now();
+        for delay in [3, 6, 12, 24, 30] {
+            c.schedule_console_retry(now, true);
+            assert_eq!(c.next_retry, now + Duration::from_secs(delay));
+        }
     }
     #[test]
     fn repeated_access_denials_back_off_without_disabling_recovery() {
@@ -1650,6 +1901,36 @@ mod tests {
     }
 
     #[test]
+    fn warm_handoff_never_replays_published_etw_intervals() {
+        let mut c = Capture::new();
+        c.pid = 7;
+        c.tried_etw = true;
+        c.test_sdk = true;
+        c.published_qpc = 100;
+        c.reference = Some(Reference::default());
+        let (tx, rx) = mpsc::sync_channel(8);
+        let mut tracker = crate::service::generation::warm_tracker_for_test(7, rx);
+        for stamp in [95, 100, 102, 107, 107, 112] {
+            tx.send(Interval {
+                ms: 5.,
+                clock: Some((stamp, 1000.)),
+                chain: Some(1),
+            })
+            .unwrap();
+        }
+        let (source, _) = c.poll_with_tracker(7, &mut tracker);
+        assert_eq!(source, "PresentMon SDK");
+        assert_eq!(c.warm_handoffs, 1);
+        assert_eq!(c.rejected_overlap, 4);
+        assert_eq!(c.fresh, [5., 5.]);
+        assert_eq!(c.published_qpc, 112);
+        assert_eq!(c.reference.as_ref().unwrap().backup, [(107, 5.), (112, 5.)]);
+        c.poll_with_tracker(7, &mut tracker);
+        assert!(c.fresh.is_empty());
+        assert!(c.reference.as_ref().unwrap().backup.is_empty());
+    }
+
+    #[test]
     fn overlapping_sources_never_replay_a_frame() {
         let mut c = Capture::new();
         c.pid = 7;
@@ -1735,6 +2016,61 @@ app,7,0
                     chain: None
                 }]
             );
+        }
+    }
+
+    #[test]
+    fn slow_etw_after_silent_backup_preserves_uncovered_intervals() {
+        // Relative QPC from the 10 MHz DX11 trace, not packet arrival time.
+        let t = Instant::now();
+        let mut c = Capture::new();
+        c.last_backup = Some(t);
+        c.backup_label = "PresentMon SDK";
+        c.backup_clocked = true;
+        c.published_qpc = 82_010_838;
+        let present = |timestamp| Present {
+            kernel: false,
+            pid: 7,
+            chain: 1,
+            timestamp,
+        };
+        c.observe_present(
+            present(100_765_343),
+            10_000_000.,
+            t + Duration::from_millis(1400),
+        );
+        assert!(c.fresh.is_empty());
+        c.observe_present(
+            present(102_767_292),
+            10_000_000.,
+            t + Duration::from_millis(1600),
+        );
+        assert_eq!(c.fresh, [200.1949]);
+        assert_eq!(c.latest_qpc, Some((102_767_292, 10_000_000.)));
+    }
+
+    #[test]
+    fn slow_etw_still_rebases_for_clockless_or_overlapping_backup() {
+        for (clocked, boundary, expected_rejections) in [(false, 100, 0), (true, 300, 1)] {
+            let mut c = Capture::new();
+            let t = Instant::now();
+            c.last_backup = Some(t);
+            c.backup_clocked = clocked;
+            c.published_qpc = boundary;
+            for stamp in [200, 400] {
+                c.observe_present(
+                    Present {
+                        kernel: false,
+                        pid: 7,
+                        chain: 1,
+                        timestamp: stamp,
+                    },
+                    1000.,
+                    t + Duration::from_millis(stamp as u64),
+                );
+            }
+            assert!(c.fresh.is_empty());
+            assert_eq!(c.rejected_overlap, expected_rejections);
         }
     }
 

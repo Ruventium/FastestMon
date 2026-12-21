@@ -35,6 +35,7 @@ pub struct Bin {
     pub input_latency_ms: Option<f64>,
     pub stutter: bool,
     pub source_change: bool,
+    pub background_sdk: bool,
     pub throttling: bool,
     pub source: String,
 }
@@ -116,6 +117,8 @@ pub struct SessionData {
 pub fn diagnose_bin(b: &Bin) -> (&'static str, &'static str) {
     if b.throttling {
         ("CPU thermal throttling", "Тепловой троттлинг CPU")
+    } else if b.background_sdk {
+        ("Background SDK · check FPS", "SDK в фоне · проверьте FPS")
     } else if b.source_change {
         ("Capture source handoff", "Смена источника захвата")
     } else if b.gpu_c.is_some_and(|c| c >= 88.0) {
@@ -142,15 +145,17 @@ pub fn diagnose_bin(b: &Bin) -> (&'static str, &'static str) {
     }
 }
 
+fn recording_name(stem: &str) -> Option<(u64, Option<&str>)> {
+    let mut parts = stem.strip_prefix("frames-")?.splitn(3, '-');
+    let ns = parts.next()?.parse().ok()?;
+    parts.next()?.parse::<u32>().ok()?;
+    Some((ns, parts.next()))
+}
+
 pub fn session_label(path: &Path) -> (String, String) {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let parts: Vec<_> = stem.splitn(4, '-').collect();
-    if let ["frames", stamp, pid, rest @ ..] = parts.as_slice()
-        && pid.parse::<u32>().is_ok()
-        && let Ok(ns) = stamp.parse::<u64>()
-    {
-        let game = rest
-            .first()
+    if let Some((ns, name)) = recording_name(&stem) {
+        let game = name
             .filter(|n| !n.is_empty())
             .map(|n| n.to_string())
             .or_else(|| {
@@ -213,11 +218,11 @@ pub fn list_sessions(folder: &Path) -> Vec<PathBuf> {
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let started = name
-                .split('-')
-                .nth(1)
-                .and_then(|v| v.parse::<u64>().ok())
-                .and_then(|ns| {
+            let started = p
+                .file_stem()
+                .and_then(|v| v.to_str())
+                .and_then(recording_name)
+                .and_then(|(ns, _)| {
                     SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_nanos(ns))
                 })
                 .unwrap_or(modified);
@@ -233,6 +238,7 @@ struct FrameRow {
     t_s: f64,
     ms: f64,
     source_change: bool,
+    background_sdk: bool,
     source: String,
     cpu_load: Option<f64>,
     gpu_load: Option<f64>,
@@ -293,6 +299,7 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
     let ms_col =
         find(&["frame_ms", "msbetweenpresents", "frametime"]).ok_or(io::ErrorKind::InvalidData)?;
     let src_col = find(&["source"]);
+    let focus_col = find(&["foreground_at_poll"]);
     let cpu_load_col = find(&["cpu_load"]);
     let gpu_load_col = find(&["gpu_load"]);
     let cpu_c_col = find(&["cpu_c"]);
@@ -381,6 +388,8 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
             t_s: total_ms / 1000.0,
             ms,
             source_change,
+            background_sdk: src == "PresentMon SDK"
+                && focus_col.and_then(|c| rec.get(c)) == Some("0"),
             source: src,
             cpu_load: col_opt_f64(&rec, cpu_load_col),
             gpu_load: col_opt_f64(&rec, gpu_load_col),
@@ -509,6 +518,7 @@ pub fn load_session(path: &Path) -> io::Result<SessionData> {
             input_latency_ms: avg_opt(slice.iter().filter_map(|r| r.input_latency_ms)),
             stutter: max_bin_ms >= stutter_limit,
             source_change: slice.iter().any(|r| r.source_change),
+            background_sdk: slice.iter().any(|r| r.background_sdk),
             throttling: slice.iter().any(|r| r.throttling),
             source,
         });
@@ -825,6 +835,7 @@ mod tests {
     #[test]
     fn diagnose_covers_every_cause() {
         let mut b = Bin {
+            background_sdk: false,
             t_s: 1.0,
             avg_ms: 10.0,
             max_ms: 10.0,
@@ -875,8 +886,30 @@ mod tests {
         assert_eq!(data.bins[1].display_latency_ms, None);
         assert_eq!(data.bins[1].input_latency_ms, None);
         assert_eq!(data.bins[2].input_latency_ms, Some(30.));
+        assert!(data.bins.iter().all(|b| !b.background_sdk));
+        fs::write(&p,"pid,source,frame,frame_ms,foreground_at_poll\n1,DXGI ETW,1,10,0\n1,PresentMon SDK,2,10,0\n1,PresentMon SDK,3,10,1\n1,PresentMon SDK,4,10,\n").unwrap();
+        let data = load_session(&p).unwrap();
+        assert_eq!(
+            data.bins
+                .iter()
+                .map(|b| b.background_sdk)
+                .collect::<Vec<_>>(),
+            [false, true, false, false]
+        );
+        assert_eq!(diagnose_bin(&data.bins[1]).0, "Background SDK · check FPS");
         fs::remove_file(p).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn only_native_recordings_override_file_time() {
+        assert_eq!(recording_name("run-2026-12"), None);
+        assert_eq!(recording_name("frames-2026-export"), None);
+        assert_eq!(recording_name("frames-123-42"), Some((123, None)));
+        assert_eq!(
+            recording_name("frames-123-42-тест-2"),
+            Some((123, Some("тест-2")))
+        );
     }
 
     #[test]

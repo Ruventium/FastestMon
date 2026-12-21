@@ -338,9 +338,17 @@ fn run() -> Result<(), String> {
     let mut comparisons = Vec::new();
     if verify_switch {
         capture.reference = Some(frames::Reference::default());
+        if args.iter().any(|a| a == "--trace-sdk") {
+            capture.sdk_trace = Some(Default::default());
+        }
         comparisons.resize_with(cycles, verification::Comparison::default);
     }
+    // Exercise the normal overlay's display tracker without ever using its
+    // samples in the independent Present_Start comparison.
+    let verify_display = verify_switch && args.iter().any(|a| a == "--verify-display");
+    let mut display_batches = vec![0usize; if verify_display { 3 * cycles } else { 0 }];
     let mut phase_batches = vec![0usize; 3 * cycles];
+    let mut focus_samples = vec![[0usize; 3]; 3 * cycles];
     let mut phases = vec![0usize; 3 * cycles];
     let test_seconds = if verify_switch {
         15 * cycles as u64
@@ -349,6 +357,13 @@ fn run() -> Result<(), String> {
     };
     let start = Instant::now();
     let mut log = String::new();
+    if capture.sdk_trace.is_some() {
+        let frequency = frames::qpc_frequency().ok_or("QPC unavailable")?;
+        log.push_str(&format!(
+            "trace_start_qpc={} frequency={frequency}\n",
+            frames::qpc_now()
+        ));
+    }
     let mut samples = 0;
     let mut ages = std::collections::BTreeMap::<String, Vec<f64>>::new();
     let mut delivery = benchmark::Delivery::default();
@@ -1100,15 +1115,28 @@ fn run() -> Result<(), String> {
             } else {
                 0
             };
+            let empty_before = empty_graph;
+            let target_foreground = if verify_switch || recording.is_some() {
+                // Sample independently of packet delivery. Do not record other app names or PIDs.
+                let mut owner = 0;
+                GetWindowThreadProcessId(GetForegroundWindow(), &mut owner);
+                (owner != 0).then_some(owner == target)
+            } else {
+                None
+            };
+            if verify_switch {
+                let state = target_foreground.map_or(2, |active| usize::from(!active));
+                focus_samples[phase][state] += 1;
+            }
             capture.pause_primary = verify_switch && phase % 3 == 1;
             capture.test_sdk = verify_switch && phase / 3 + 1 >= sdk_from_cycle;
             let fg_mode = profile.extra.frame_generation;
             let wants_latency = profile.extra.display_latency || profile.extra.input_latency;
             let collect_display = active
-                && !verify_switch
+                && (!verify_switch || verify_display)
                 && crate::console::development_override().is_none()
                 && (fg_mode == 0 || wants_latency);
-            let (source, frames) = if verify_switch {
+            let (source, frames) = if verify_switch && !verify_display {
                 capture.poll(if active { target } else { 0 })
             } else {
                 capture.poll_with_tracker(if active { target } else { 0 }, &mut generation)
@@ -1117,15 +1145,27 @@ fn run() -> Result<(), String> {
                 comparisons[phase / 3].observe(events);
             }
             let shared = capture.sdk_display_events();
+            let shared_display = shared.is_some();
             let observed_rates = if collect_display {
                 if let Some(events) = shared {
                     generation.poll_shared(target, wants_latency, events)
                 } else {
-                    generation.poll(target, wants_latency)
+                    generation.poll(target, wants_latency, &capture.sdk_stats)
                 }
             } else {
-                generation.poll(0, false)
+                generation.poll(0, false, &capture.sdk_stats)
             };
+            if verify_display
+                && collect_display
+                && !generation.fresh.is_empty()
+                && if phase % 3 == 1 {
+                    shared_display && source == "PresentMon SDK"
+                } else {
+                    !shared_display && source.ends_with(" ETW")
+                }
+            {
+                display_batches[phase] += 1;
+            }
             let rates = if fg_mode == 0 { observed_rates } else { None };
             let mut latency = generation.latency();
             if !profile.extra.display_latency {
@@ -1195,6 +1235,7 @@ fn run() -> Result<(), String> {
             }
             if let Some(r) = &mut recording {
                 let telemetry = benchmark::TelemetryRow {
+                    target_foreground,
                     rates: rates.or(estimate),
                     fg_label: view.fg_label,
                     latency,
@@ -1295,6 +1336,10 @@ fn run() -> Result<(), String> {
                         capture.fresh.iter().sum::<f64>() / capture.fresh.len() as f64,
                         frames.len()
                     );
+                    if verify_switch && let Some(last) = last_frame {
+                        // Assign a gap crossing a cycle boundary to the receiving cycle.
+                        comparisons[phase / 3].record_gap(at.saturating_sub(last));
+                    }
                     if let Some(last) = last_frame
                         && at.saturating_sub(last) >= frame_view::WAIT_WARN_MS
                     {
@@ -1502,6 +1547,9 @@ fn run() -> Result<(), String> {
                 renders += 1;
             }
             was_editing = settings;
+            if verify_switch {
+                comparisons[phase / 3].empty_graph += empty_graph - empty_before;
+            }
             if let Some(out) = report
                 && start.elapsed().as_secs() >= test_seconds
             {
@@ -1530,13 +1578,34 @@ fn run() -> Result<(), String> {
                     .to_string());
                 }
                 log.push_str(&format!("{}\n", capture.diagnostics()));
+                let lost = capture.etw_lost_events();
+                log.push_str(&format!("etw_lost_events={lost:?}\n"));
                 if verify_switch {
+                    let mut raw = None;
+                    for (phase, [active, background, unknown]) in focus_samples.iter().enumerate() {
+                        log.push_str(&format!("focus_phase={phase} foreground={active} background={background} unknown={unknown}\n"));
+                    }
+                    if let Some(trace) = &capture.sdk_trace {
+                        raw = trace.report(&mut log);
+                        if raw.is_none() {
+                            validation = Err("Missing or incomplete SDK poll trace".into());
+                        }
+                        for (i, comparison) in comparisons.iter().enumerate() {
+                            comparison.trace(i + 1, &mut log);
+                        }
+                    }
                     for (i, comparison) in comparisons.iter_mut().enumerate() {
-                        if !comparison.report(i + 1, &mut log) {
+                        if !comparison.report(i + 1, &mut log, raw.as_deref()) {
                             validation = Err("PresentMon / DXGI comparison failed".into());
                         }
                     }
                     log.push_str(&format!("switch_counts={phases:?} batches={phase_batches:?} empty_graph={empty_graph}\n"));
+                    if verify_display {
+                        log.push_str(&format!("display_batches={display_batches:?}\n"));
+                        if display_batches.iter().any(|&n| n < 3) {
+                            validation = Err("Insufficient display tracker batches".into());
+                        }
+                    }
                     if phases.iter().any(|&n| n < 30)
                         || (live
                             && (empty_graph != 0
@@ -1551,6 +1620,16 @@ fn run() -> Result<(), String> {
                     if empty_graph > 0 || intervals == 0 {
                         validation = Err("No visible frame graph".into());
                     }
+                }
+                if intervals == 0
+                    && let Some(n @ 1..) = lost
+                    && (verify_switch || args.iter().any(|a| a == "--require-frames"))
+                {
+                    validation = Err(crate::local_format!(
+                        "No frame intervals. ETW events lost: {}",
+                        "Нет интервалов кадров. Потери событий ETW: {}",
+                        n
+                    ));
                 }
                 if display_off_seen
                     && (verify_switch || args.iter().any(|a| a == "--require-frames"))

@@ -1,3 +1,29 @@
+# FastestMon 1.5.1 · Preview
+
+- Mark foreground state at packet collection in CSV. Warn in the analyzer when background SDK samples may understate FPS. Existing recordings remain readable.
+
+- Compare missing DXGI submissions against raw SDK timestamps in traced game tests. Report background ETW losses separately from the capture session.
+
+- Keep the active display SDK session and frame history when switching profiles that differ in latency visibility. Clear only the old latency samples.
+
+- Report ETW losses when a frame probe captures no intervals. Back off repeated console launches after a silent fallback on a lossy direct ETW session.
+
+- Use event timestamps to avoid false blank sections on source changes. For fresh batches spanning over 200 ms, draw up to 120 ms of the tail over subsequent updates. FPS, recording and stall detection still use the original samples immediately.
+
+- Keep generated and application FPS and latency history when the same live SDK stream moves between collectors. Do not replay samples on handoff.
+- Sort imported CSV files by modification time unless they follow the native recording filename format.
+- Show delivery gaps separately in the DX11 test and reject missing or duplicate graph summaries.
+
+- Resume ETW on a current batch of at least two intervals when the backup has been silent for 170 ms. Keep two-batch confirmation for a live backup.
+- During recovery, keep slow ETW intervals that start on or after the last published backup QPC. Allow two separate ETW batches 170–349 ms apart to confirm recovery after a silent timestamped backup if the latest event is current. Keep conservative handling for clockless CSV.
+- Preserve SDK delivery counters across reconnects for the same target. Avoid starting new providers while the DX11 probe drains.
+- Report recent DCA_PMON buffer overflow as a boolean when Windows permits reading the event log. No event text is exported.
+- Reuse the overlay's SDK stream for the same game during failover only if the latest queued Present is less than 350 ms old by QPC. Do not require optional display metadata or mistake a late display update for a recent submission. Keep overlap checks and the cold-start fallback. Add `Test-Game.ps1 -VerifyDisplay` to exercise this path.
+- Poll the SDK queue more frequently during startup only, until the first batch or 350 ms. The normal update cadence and the 500 ms delivery limit are unchanged.
+- Report delivery gaps and empty graphs per verification cycle, ETW loss and empty SDK reads immediately preceding late replies. Distinguish the most recent SDK flush result from past errors.
+- Keep current ETW access-denied guidance visible when an earlier DCA_PMON overflow is also present.
+- Known issues — capture can still return no frames during severe ETW event loss. SDK delivery gaps above one second and reference mismatches in DX11 and Megabonk remain release blockers.
+
 # FastestMon 1.5.0
 
 - Known limitation — SDK fallback may deliver frames in bursts about a second apart.

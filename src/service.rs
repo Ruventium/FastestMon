@@ -7,7 +7,7 @@ use std::{
     ptr::null_mut,
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
@@ -239,29 +239,141 @@ impl Stream {
 // Measure the SDK before the window queue, so a delayed producer and a
 // slow repaint can be distinguished using an ordinary diagnostic report.
 #[derive(Default)]
-struct Counters {
+pub(crate) struct Counters {
+    pub(crate) trace: Option<Arc<Trace>>,
+    sessions: AtomicU32,
     raw_events: AtomicU32,
     intervals: AtomicU32,
     max_batch: AtomicU32,
     skipped_history: AtomicU32,
     flush_status: AtomicU32,
+    last_flush_error: AtomicU32,
+    flush_requests: AtomicU32,
+    delayed_packets: AtomicU32,
+    delayed_empty_polls: AtomicU32,
     longest_call_us: AtomicU32,
     longest_gap_ms: AtomicU32,
+    longest_poll_ms: AtomicU32,
+    most_empty_polls: AtomicU32,
     dropped: AtomicU32,
 }
 
+// Optional smoke-test evidence. No disk I/O on the SDK worker, no process
+// names, pointers or chain addresses. Keep bounded even on a full-buffer loop.
+#[derive(Default)]
+pub(crate) struct Trace {
+    batches: std::sync::Mutex<Vec<Poll>>,
+    lost: AtomicU32,
+}
+struct Poll {
+    session: u32,
+    begin: u64,
+    end: u64,
+    rc: u32,
+    stamps: Vec<u64>,
+}
+impl Trace {
+    fn record(&self, poll: Poll) {
+        if let Ok(mut batches) = self.batches.try_lock()
+            && batches.len() < 16384
+        {
+            batches.push(poll);
+        } else {
+            self.lost.fetch_add(1, Relaxed);
+        }
+    }
+    #[allow(dead_code)] // Standalone diagnostics never enable the trace.
+    pub(crate) fn report(&self, log: &mut String) -> Option<Vec<u64>> {
+        use std::fmt::Write;
+        let Ok(mut guard) = self.batches.lock() else {
+            return None;
+        };
+        let polls = std::mem::take(&mut *guard);
+        let lost = self.lost.load(Relaxed);
+        drop(guard);
+        let _ = writeln!(log, "sdk_trace_polls={} trace_drops={lost}", polls.len());
+        for p in &polls {
+            let _ = writeln!(
+                log,
+                "sdk_poll={} begin_qpc={} end_qpc={} rc={} present_qpc={:?}",
+                p.session, p.begin, p.end, p.rc, p.stamps
+            );
+        }
+        let valid = !polls.is_empty()
+            && lost == 0
+            && polls
+                .iter()
+                .all(|p| p.rc == 0 && p.begin != 0 && p.end >= p.begin);
+        valid.then(|| {
+            let mut raw: Vec<_> = polls.into_iter().flat_map(|p| p.stamps).collect();
+            raw.sort_unstable();
+            raw
+        })
+    }
+}
+
+#[test]
+fn trace_retains_empty_polls_and_rejects_missing_or_failed_reads() {
+    let trace = Trace::default();
+    let poll = |rc| Poll {
+        session: 1,
+        begin: 50,
+        end: 51,
+        rc,
+        stamps: vec![],
+    };
+    let mut log = String::new();
+    assert!(trace.report(&mut log).is_none());
+    trace.record(poll(0));
+    trace.record(Poll {
+        stamps: vec![10, 20],
+        ..poll(0)
+    });
+    assert_eq!(trace.report(&mut log), Some(vec![10, 20]));
+    assert!(log.contains("sdk_trace_polls=2 trace_drops=0"));
+    assert!(log.contains("rc=0 present_qpc=[]"));
+    assert!(log.contains("rc=0 present_qpc=[10, 20]"));
+    trace.record(poll(5));
+    assert!(trace.report(&mut log).is_none());
+    let guard = trace.batches.lock().unwrap();
+    trace.record(poll(0));
+    drop(guard);
+    trace.record(poll(0));
+    assert!(trace.report(&mut log).is_none());
+    assert!(log.contains("sdk_trace_polls=1 trace_drops=1"));
+}
+
 pub struct Service {
-    counters: Arc<Counters>,
+    // Session-local: cumulative counters survive reconnects, liveness must not.
+    latest_submission: Arc<AtomicU64>,
     stop: Sender<()>,
     worker: Option<JoinHandle<()>>,
     pub ready: Receiver<bool>,
     pub display_events: Receiver<Vec<generation::DisplayEvent>>,
 }
-impl Service {
-    pub fn diagnostics(&self) -> String {
-        let c = &self.counters;
+impl Counters {
+    fn record_flush(&self, status: u32) {
+        self.flush_requests.fetch_add(1, Relaxed);
+        self.flush_status.store(status, Relaxed);
+        if status != 0 {
+            self.last_flush_error.store(status, Relaxed);
+        }
+    }
+    fn record_gap(&self, elapsed: Duration, empty_polls: u32) {
+        let ms = elapsed.as_millis().min(u32::MAX as u128) as u32;
+        self.longest_gap_ms.fetch_max(ms, Relaxed);
+        if ms >= 500 {
+            self.delayed_packets.fetch_add(1, Relaxed);
+            self.delayed_empty_polls.fetch_max(empty_polls, Relaxed);
+        }
+    }
+    pub(crate) fn diagnostics(&self) -> String {
+        let c = self;
+        if c.sessions.load(Relaxed) == 0 {
+            return String::new();
+        }
         format!(
-            "sdk_prestart={} sdk_flush_rc={} sdk_max_call_us={} sdk_max_gap_ms={} sdk_queue_drops={} sdk_raw={} sdk_intervals={} sdk_max_batch={}",
+            "sdk_prestart={} sdk_flush_rc={} sdk_max_call_us={} sdk_max_gap_ms={} sdk_queue_drops={} sdk_raw={} sdk_intervals={} sdk_max_batch={} sdk_sessions={} sdk_max_poll_ms={} sdk_max_empty_polls={} sdk_flush_requests={} sdk_last_flush_error={} sdk_gaps_500ms={} sdk_max_empty_before_gap={}",
             c.skipped_history.load(Relaxed),
             c.flush_status.load(Relaxed),
             c.longest_call_us.load(Relaxed),
@@ -269,8 +381,77 @@ impl Service {
             c.dropped.load(Relaxed),
             c.raw_events.load(Relaxed),
             c.intervals.load(Relaxed),
-            c.max_batch.load(Relaxed)
+            c.max_batch.load(Relaxed),
+            c.sessions.load(Relaxed),
+            c.longest_poll_ms.load(Relaxed),
+            c.most_empty_polls.load(Relaxed),
+            c.flush_requests.load(Relaxed),
+            c.last_flush_error.load(Relaxed),
+            c.delayed_packets.load(Relaxed),
+            c.delayed_empty_polls.load(Relaxed)
         )
+    }
+}
+#[test]
+fn empty_reconnect_keeps_the_previous_delivery_gap() {
+    let stats = Counters::default();
+    assert!(stats.diagnostics().is_empty());
+    stats.sessions.fetch_add(1, Relaxed);
+    stats.raw_events.fetch_add(42, Relaxed);
+    stats.record_gap(Duration::from_millis(1007), 31);
+    stats.sessions.fetch_add(1, Relaxed);
+    let report = stats.diagnostics();
+    assert!(report.contains("sdk_max_gap_ms=1007 "));
+    assert!(report.contains("sdk_raw=42 "));
+    assert!(report.contains("sdk_sessions=2"));
+}
+#[test]
+fn successful_reconnect_preserves_errors_and_only_counts_late_streaks() {
+    let stats = Counters::default();
+    stats.sessions.fetch_add(1, Relaxed);
+    stats.record_flush(5);
+    stats.record_gap(Duration::from_millis(1007), 31);
+    stats.sessions.fetch_add(1, Relaxed);
+    stats.record_flush(0);
+    stats.record_gap(Duration::from_millis(499), 40);
+    stats.record_gap(Duration::from_millis(500), 15);
+    let report = stats.diagnostics();
+    assert!(report.contains("sdk_flush_rc=0 "));
+    assert!(report.contains("sdk_flush_requests=2 sdk_last_flush_error=5 "));
+    assert!(report.contains("sdk_gaps_500ms=2 sdk_max_empty_before_gap=31"));
+}
+fn recent_submission(now: u64, stamp: u64, frequency: f64) -> bool {
+    stamp != 0
+        && now
+            .checked_sub(stamp)
+            .is_some_and(|age| age as f64 * 1000. < frequency * 350.)
+}
+
+#[test]
+fn submission_age_rejects_missing_future_and_expired_timestamps() {
+    for (stamp, expected) in [
+        (0, false),
+        (1001, false),
+        (1000, true),
+        (651, true),
+        (650, false),
+    ] {
+        assert_eq!(recent_submission(1000, stamp, 1000.), expected);
+    }
+}
+
+impl Service {
+    pub(super) fn has_recent_submission(&self) -> bool {
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.is_finished())
+        {
+            return false;
+        }
+        let stamp = self.latest_submission.load(Relaxed);
+        crate::frames::qpc_frequency()
+            .is_some_and(|frequency| recent_submission(crate::frames::qpc_now(), stamp, frequency))
     }
     #[cfg(test)]
     pub fn silent_for_test() -> Self {
@@ -278,8 +459,8 @@ impl Service {
         let (signal, ready) = mpsc::channel();
         signal.send(true).unwrap();
         Self {
+            latest_submission: Arc::default(),
             stop,
-            counters: Arc::default(),
             worker: None,
             ready,
             display_events: mpsc::sync_channel(1).1,
@@ -289,22 +470,26 @@ impl Service {
         pid: u32,
         display: bool,
         latency: bool,
+        stats: Arc<Counters>,
     ) -> (Self, Receiver<crate::frames::Interval>) {
         let (sender, receiver) = mpsc::sync_channel(4096);
         let (display_sender, display_events) = mpsc::sync_channel(16);
         let (stop, end) = mpsc::channel();
         let (signal, ready) = mpsc::channel();
-        let counters = Arc::<Counters>::default();
-        let stats = counters.clone();
+        // One set of counters per capture target. A fresh SDK session during
+        // the probe drain must not overwrite the previous delivery history.
+        let session_id = stats.sessions.fetch_add(1, Relaxed).wrapping_add(1);
         // A second client can already own a shared ring containing several
         // seconds of this PID's frames. Start at this request, never at ring 0.
         let start = crate::frames::qpc_now();
+        let latest_submission = Arc::new(AtomicU64::new(0));
+        let published = latest_submission.clone();
         let worker = thread::spawn(move || {
             let Some(s) = Session::open(pid, display, latency) else {
                 let _ = signal.send(false);
                 return;
             };
-            stats.flush_status.store(s.flush_status, Relaxed);
+            stats.record_flush(s.flush_status);
             let _ = signal.send(true);
             const LIMIT: usize = 256;
             let mut buf = vec![0u64; (LIMIT * s.stride).div_ceil(8)];
@@ -316,17 +501,54 @@ impl Service {
             let mut display_discontinuity = false;
             let mut received = false;
             let mut last_packet = Instant::now();
+            let mut last_poll = last_packet;
+            let mut empty_polls = 0u32;
             loop {
                 let mut count = LIMIT as u32;
                 // pmConsumeFrames fills at most count records of the registered stride.
+                let begin = stats.trace.as_ref().map(|_| crate::frames::qpc_now());
                 let call = Instant::now();
+                // Separate a stalled worker from repeated successful reads with no data.
+                stats.longest_poll_ms.fetch_max(
+                    call.duration_since(last_poll)
+                        .as_millis()
+                        .min(u32::MAX as u128) as u32,
+                    Relaxed,
+                );
+                last_poll = call;
                 let rc = unsafe { (s.consume)(s.query, pid, buf.as_mut_ptr().cast(), &mut count) };
                 stats.longest_call_us.fetch_max(
                     call.elapsed().as_micros().min(u32::MAX as u128) as u32,
                     Relaxed,
                 );
+                let mut poll = begin.map(|begin| Poll {
+                    session: session_id,
+                    begin,
+                    end: crate::frames::qpc_now(),
+                    rc,
+                    stamps: Vec::new(),
+                });
                 if rc != 0 || count as usize > LIMIT {
+                    if let (Some(trace), Some(poll)) = (&stats.trace, poll) {
+                        trace.record(poll);
+                    }
                     break;
+                }
+                // Associate a late nonempty reply with its own preceding empty
+                // streak, before resetting it or decoding a potentially large batch.
+                if count > 0 {
+                    let now = Instant::now();
+                    if received {
+                        stats.record_gap(now.duration_since(last_packet), empty_polls);
+                    }
+                    last_packet = now;
+                    received = true;
+                }
+                if count == 0 && received {
+                    empty_polls = empty_polls.saturating_add(1);
+                    stats.most_empty_polls.fetch_max(empty_polls, Relaxed);
+                } else {
+                    empty_polls = 0;
                 }
                 if count > 0 {
                     stats.raw_events.fetch_add(count, Relaxed);
@@ -350,6 +572,9 @@ impl Service {
                             .read_unaligned()
                     };
                     let stamp = read(s.stamp);
+                    if let Some(poll) = &mut poll {
+                        poll.stamps.push(stamp);
+                    }
                     if stamp < start {
                         stats.skipped_history.fetch_add(1, Relaxed);
                     }
@@ -361,7 +586,7 @@ impl Service {
                             clock: Some((stamp, s.frequency)),
                             chain: Some(chain),
                         }) {
-                            Ok(_) => (),
+                            Ok(_) => published.store(stamp, Relaxed),
                             Err(mpsc::TrySendError::Disconnected(_)) => return,
                             Err(mpsc::TrySendError::Full(_)) => {
                                 stats.dropped.fetch_add(1, Relaxed);
@@ -369,19 +594,12 @@ impl Service {
                         }
                     }
                 }
+                if let (Some(trace), Some(poll)) = (&stats.trace, poll) {
+                    trace.record(poll);
+                }
                 // The window drains this queue on its normal refresh timer.
                 // Waking it for every SDK packet makes the graph cadence depend
                 // on the selected capture backend.
-                if count > 0 {
-                    if received {
-                        stats.longest_gap_ms.fetch_max(
-                            last_packet.elapsed().as_millis().min(u32::MAX as u128) as u32,
-                            Relaxed,
-                        );
-                    }
-                    last_packet = Instant::now();
-                    received = true;
-                }
                 // A full buffer may have more events waiting. Drain immediately,
                 // but still check the stop signal. Back off on a static desktop.
                 let delay = if count as usize == LIMIT {
@@ -401,8 +619,8 @@ impl Service {
         });
         (
             Self {
+                latest_submission,
                 stop,
-                counters,
                 worker: Some(worker),
                 ready,
                 display_events,

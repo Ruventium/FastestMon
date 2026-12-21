@@ -12,7 +12,7 @@ $inputs = @(
     'README.md','README.ru.md','docs/GUIDE.md','docs/TESTING.md','docs/RESULTS.md','docs/DEVELOPMENT.md','docs/index.html', 'THIRD-PARTY-NOTICES.txt', 'packaging/New-WizardBanner.ps1',
     'packaging/FastestMon.iss', 'packaging/winget/Ruventium.FastestMon.yaml', 'packaging/winget/Ruventium.FastestMon.installer.yaml', 'packaging/winget/Ruventium.FastestMon.locale.en-US.yaml', 'packaging/winget/Ruventium.FastestMon.locale.ru-RU.yaml',
     'scripts/Build-Installer.ps1', 'scripts/Package-Portable.ps1', 'scripts/Generate-WingetManifest.ps1',
-    'scripts/Test-Distribution.ps1', 'scripts/Test-Docs.ps1', 'scripts/Test-Cpu.ps1', 'scripts/Prepare-PresentMon.ps1', 'scripts/Package-Source.ps1', 'scripts/Test-Panel.ps1','scripts/Test-Diagnostics.ps1', 'scripts/fixture.rs','examples/dxgi_probe.rs','scripts/Test-Dxgi.ps1','scripts/Test-Game.ps1','scripts/Test-Release.ps1','scripts/Finalize-Release.ps1','CHANGELOG.md'
+    'scripts/Test-Distribution.ps1', 'scripts/Test-Docs.ps1', 'scripts/Test-Cpu.ps1', 'scripts/Prepare-PresentMon.ps1', 'scripts/Package-Source.ps1', 'scripts/Test-Panel.ps1','scripts/Test-Diagnostics.ps1', 'scripts/fixture.rs','examples/dxgi_probe.rs','scripts/Test-Dxgi.ps1','scripts/Test-Game.ps1','scripts/TraceLoss.ps1','scripts/Test-Release.ps1','scripts/Finalize-Release.ps1','CHANGELOG.md'
 )
 $inputs += Get-ChildItem (Join-Path $root 'src') -Filter '*.rs' -Recurse -File |
     ForEach-Object { $_.FullName.Substring($root.Length).TrimStart('\','/').Replace('\','/') }

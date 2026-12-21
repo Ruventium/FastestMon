@@ -1892,7 +1892,21 @@ impl Canvas {
             s.source_changes,
             s.throttle_frames
         );
-        self.text(24, 79, 686, &insight, colors.muted, 0);
+        if s.bins.iter().any(|b| b.background_sdk) {
+            self.text(
+                24,
+                79,
+                686,
+                crate::locale::tr(
+                    "Background SDK samples · FPS may be understated",
+                    "Есть замеры SDK в фоне · FPS может быть занижен",
+                ),
+                colors.warning,
+                0,
+            );
+        } else {
+            self.text(24, 79, 686, &insight, colors.muted, 0);
+        }
         if let Some(o) = &state.other {
             self.text(
                 726,
@@ -2624,7 +2638,7 @@ impl Canvas {
             || bin.cpu_c.is_some_and(|v| v >= 90.0)
         {
             colors.danger
-        } else if bin.source_change {
+        } else if bin.source_change || bin.background_sdk {
             colors.warning
         } else {
             colors.gpu
@@ -5513,6 +5527,7 @@ fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
                 input_latency_ms: telemetry.then_some(30. + i as f64 * 0.3),
                 stutter: i == 10 || i == 25,
                 source_change: i == 20,
+                background_sdk: false,
                 throttling: telemetry && i == 25,
                 source: if i >= 20 { "PresentMon" } else { "DXGI ETW" }.into(),
             })
