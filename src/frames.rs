@@ -944,7 +944,11 @@ impl Capture {
             return;
         }
         self.console_failed = true;
-        if self.needs_relay() && self.last_backup.is_none() {
+        let loss = self.etw.as_ref().is_some_and(|e| e.lost > 0);
+        self.schedule_console_retry(now, loss);
+    }
+    fn schedule_console_retry(&mut self, now: Instant, loss: bool) {
+        if (self.needs_relay() || loss) && self.last_backup.is_none() {
             // Both paths can require ETW permissions. Don't unpack and
             // respawn the same console every few seconds for an entire game.
             let delay = (3u64 << self.denied_retries.min(4)).min(30);
@@ -1308,6 +1312,7 @@ impl Capture {
             self.discontinuity = false;
         }
         if recovered && !self.primary.is_empty() && age < WARMUP {
+            self.denied_retries = 0;
             self.recovery = Recovery::default();
             self.external = None;
             self.console_start = None;
@@ -1734,6 +1739,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn lost_etw_events_and_silent_backup_limit_repeated_console_launches() {
+        let mut c = Capture::new();
+        let now = Instant::now();
+        for delay in [3, 6, 12, 24, 30] {
+            c.schedule_console_retry(now, true);
+            assert_eq!(c.next_retry, now + Duration::from_secs(delay));
+        }
+    }
     #[test]
     fn repeated_access_denials_back_off_without_disabling_recovery() {
         let mut c = Capture::new();

@@ -1564,11 +1564,9 @@ fn run() -> Result<(), String> {
                     .to_string());
                 }
                 log.push_str(&format!("{}\n", capture.diagnostics()));
+                let lost = capture.etw_lost_events();
+                log.push_str(&format!("etw_lost_events={lost:?}\n"));
                 if verify_switch {
-                    log.push_str(&format!(
-                        "etw_lost_events={:?}\n",
-                        capture.etw_lost_events()
-                    ));
                     if let Some(trace) = &capture.sdk_trace {
                         if !trace.report(&mut log) {
                             validation = Err("Missing or incomplete SDK poll trace".into());
@@ -1603,6 +1601,16 @@ fn run() -> Result<(), String> {
                     if empty_graph > 0 || intervals == 0 {
                         validation = Err("No visible frame graph".into());
                     }
+                }
+                if intervals == 0
+                    && let Some(n @ 1..) = lost
+                    && (verify_switch || args.iter().any(|a| a == "--require-frames"))
+                {
+                    validation = Err(crate::local_format!(
+                        "No frame intervals. ETW events lost: {}",
+                        "Нет интервалов кадров. Потери событий ETW: {}",
+                        n
+                    ));
                 }
                 if display_off_seen
                     && (verify_switch || args.iter().any(|a| a == "--require-frames"))

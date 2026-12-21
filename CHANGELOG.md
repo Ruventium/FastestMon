@@ -1,5 +1,7 @@
 # FastestMon 1.5.1 · Preview
 
+- Report ETW losses when a frame probe captures no intervals. Back off repeated console launches after a silent fallback on a lossy direct ETW session.
+
 - Use event timestamps to avoid false blank sections on source changes. For fresh batches spanning over 200 ms, draw up to 120 ms of the tail over subsequent updates. FPS, recording and stall detection still use the original samples immediately.
 
 - Keep generated and application FPS and latency history when the same live SDK stream moves between collectors. Do not replay samples on handoff.
