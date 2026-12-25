@@ -44,8 +44,7 @@ use std::{
 };
 use ui::{Action, Canvas};
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT, RECT},
-    Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint},
+    Foundation::{HWND, RECT},
     System::LibraryLoader::GetModuleHandleW,
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
@@ -153,16 +152,17 @@ fn run() -> Result<(), String> {
     let fixed = number("--pid");
     let path = config::file().map_err(|e| e.to_string())?;
     let admin = unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 };
-    let startup_launch = args.iter().any(|v| v == "--startup");
+    let startup_launch = args.iter().any(|v| v == "--startup" || v == "--scheduled");
     let handoff = admin && args.iter().any(|v| v == "--consented");
     let owner = if smoke {
         None
     } else {
-        let claim = if handoff {
-            tray::Instance::claim_after(&path, Duration::from_secs(8))
+        let timeout = if handoff {
+            Duration::from_secs(8)
         } else {
-            tray::Instance::claim(&path)
+            Duration::ZERO
         };
+        let claim = tray::Instance::claim(&path, startup_launch || handoff, timeout);
         let Some(instance) = claim.map_err(|e| e.to_string())? else {
             return Ok(());
         };
@@ -179,7 +179,11 @@ fn run() -> Result<(), String> {
     let mut limiter = limiter::Limiter::new(path.parent().unwrap());
     if !smoke {
         if cfg.elevate && (args.len() == 1 || startup_launch) && !admin {
-            match startup::request_admin(startup_launch) {
+            match startup::request_admin(if startup_launch {
+                startup::Launch::Background
+            } else {
+                startup::Launch::Interactive
+            }) {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(e) if error.is_empty() => error = startup::consent_message(Err(e)),
@@ -420,18 +424,16 @@ fn run() -> Result<(), String> {
         } else {
             hotkeys::Shortcuts::start(window, &cfg)
         };
-        let mut settings =
-            (!startup_launch && !error.is_empty()) || args.iter().any(|v| v == "--settings");
-        if conflict {
-            if error.is_empty() {
-                error = locale::tr(
-                    "Some shortcuts were busy. Select a row to change the active shortcut.",
-                    "Часть клавиш занята. Нажмите на строку, чтобы изменить сочетание.",
-                )
-                .to_owned();
-            }
-            settings = !startup_launch;
+        if conflict && error.is_empty() {
+            error = locale::tr(
+                "Some shortcuts were busy. Select a row to change the active shortcut.",
+                "Часть клавиш занята. Нажмите на строку, чтобы изменить сочетание.",
+            )
+            .to_owned();
         }
+        let mut settings =
+            !startup_launch && (!error.is_empty() || args.iter().any(|v| v == "--settings"));
+        let mut applied_at: Option<Instant> = None;
         let mut last_mode = None;
         let mut previous = None;
         let mut size = ui::MENU;
@@ -439,6 +441,7 @@ fn run() -> Result<(), String> {
         let mut anchor = GetForegroundWindow();
         let mut was_editing = false;
         let mut settings_pos: Option<(i32, i32)> = None;
+        let mut resize: Option<(viewport::Resize, viewport::Viewport)> = None;
         let mut analyzer = analysis::AnalyzerState::default();
         let mut update_rx: Option<std::sync::mpsc::Receiver<update::UpdateStatus>> = None;
         let mut renders: usize = 0;
@@ -506,7 +509,10 @@ fn run() -> Result<(), String> {
             }
             let mut action = Action::None;
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                if draft.dragging.is_some()
+                if matches!(msg.message, WM_LBUTTONDOWN | WM_HOTKEY | WM_KEYDOWN) {
+                    applied_at = None;
+                }
+                if (resize.is_some() || draft.dragging.is_some())
                     && (matches!(
                         msg.message,
                         WM_LBUTTONUP
@@ -517,9 +523,42 @@ fn run() -> Result<(), String> {
                             | tray::COMMAND
                     ) || GetCapture() != window)
                 {
+                    resize = None;
                     draft.dragging = None;
                     if GetCapture() == window {
                         ReleaseCapture();
+                    }
+                }
+                if settings
+                    && draft.dragging.is_none()
+                    && matches!(msg.message, WM_MOUSEMOVE | WM_LBUTTONDOWN)
+                {
+                    let point = (msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
+                    if let Some((drag, view)) = resize {
+                        if msg.wParam & 1 == 0 {
+                            resize = None;
+                            ReleaseCapture();
+                        } else if let Some((sx, sy)) = settings_pos {
+                            let mut rect = RECT::default();
+                            if GetWindowRect(window, &mut rect) != 0 {
+                                let relative = (point.0 + rect.left - sx, point.1 + rect.top - sy);
+                                draft.panel_width = drag.width(relative, view);
+                            }
+                            SetCursor(LoadCursorW(null_mut(), drag.cursor()));
+                        }
+                        continue;
+                    }
+                    if let Some(grip) = viewport::Resize::hit(point, size) {
+                        SetCursor(LoadCursorW(null_mut(), grip.cursor()));
+                        if msg.message == WM_LBUTTONDOWN {
+                            let mut rect = RECT::default();
+                            if GetWindowRect(window, &mut rect) != 0 {
+                                settings_pos = Some((rect.left, rect.top));
+                                resize = Some((grip, viewport::Viewport::for_window(window)));
+                                SetCapture(window);
+                            }
+                        }
+                        continue;
                     }
                 }
                 match msg.message {
@@ -611,7 +650,7 @@ fn run() -> Result<(), String> {
                                 }
                             }
                             tray::ADMIN if !admin && !settings && recording.is_none() => {
-                                match startup::request_admin(false) {
+                                match startup::request_admin(startup::Launch::Interactive) {
                                     Ok(true) => break 'main,
                                     result => {
                                         draft = cfg.edit_for(&focus.recent);
@@ -887,11 +926,12 @@ fn run() -> Result<(), String> {
                                 alert_monitor.reset();
                             }
                             cfg = candidate;
-                            settings = false;
-                            visible = true;
+                            // Keep the draft's open page and per-game context. Esc now
+                            // discards only changes since the last successful commit.
+                            applied_at = settings.then(Instant::now);
                             error.clear();
                             if prompt {
-                                match startup::request_admin(false) {
+                                match startup::request_admin(startup::Launch::Settings) {
                                     Ok(true) => break 'main,
                                     result => {
                                         draft = cfg.edit_for(&focus.recent);
@@ -1407,15 +1447,25 @@ fn run() -> Result<(), String> {
                 advanced = false;
                 analyzer.active = false;
             }
-            let viewport = viewport::Viewport::for_preference(anchor, profile.extra.monitor);
+            let viewport = if settings && let Some((x, y)) = settings_pos {
+                viewport::Viewport::at((x + 24, y + 24)).unwrap_or_else(|| {
+                    settings_pos = None;
+                    viewport::Viewport::for_preference(anchor, profile.extra.monitor)
+                })
+            } else {
+                viewport::Viewport::for_preference(anchor, profile.extra.monitor)
+            };
             if diagnostic
                 .as_mut()
                 .is_some_and(|child| !matches!(child.try_wait(), Ok(None)))
             {
                 diagnostic = None;
             }
+            let applied = settings
+                && error.is_empty()
+                && applied_at.is_some_and(|at| at.elapsed() < Duration::from_millis(1400));
             let state = (
-                settings,
+                (settings, applied, settings_pos),
                 visible,
                 mode,
                 target,
@@ -1464,6 +1514,7 @@ fn run() -> Result<(), String> {
                                 advanced,
                                 package_status,
                                 &keys.labels(&cfg, &draft),
+                                applied,
                                 if error.is_empty() && recording.is_some() {
                                     &summary
                                 } else {
@@ -1483,20 +1534,11 @@ fn run() -> Result<(), String> {
                     }
                 };
                 let dims = draw(&canvas);
-                let (mut x, mut y, fit) =
-                    viewport.place(&effective.layouts[effective.current], settings, dims);
-                if settings && let Some((sx, sy)) = settings_pos {
-                    let mid = POINT {
-                        x: sx + fit.0 / 2,
-                        y: sy + 24,
-                    };
-                    if !MonitorFromPoint(mid, MONITOR_DEFAULTTONULL).is_null() {
-                        x = sx;
-                        y = sy;
-                    } else {
-                        settings_pos = None;
-                    }
-                }
+                let (x, y, fit) = if settings {
+                    viewport.panel(settings_pos, draft.panel_width, dims)
+                } else {
+                    viewport.overlay(&effective.layouts[effective.current], dims)
+                };
                 size = fit;
                 if canvas.prepare(dims, fit)? {
                     draw(&canvas);

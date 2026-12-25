@@ -285,6 +285,8 @@ impl Extra {
 pub struct Config {
     pub language: crate::locale::Language,
     pub theme: crate::theme::Theme,
+    /// Preferred settings width in 96-DPI units. Zero uses the default size.
+    pub panel_width: u16,
     pub everywhere: bool,
     pub system_font: bool,
     pub font_family: String,
@@ -347,6 +349,7 @@ impl Default for Config {
         Self {
             language: Default::default(),
             theme: Default::default(),
+            panel_width: 0,
             current: 0,
             everywhere: false,
             system_font: false,
@@ -434,7 +437,7 @@ impl Config {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e),
         };
-        let c: Self =
+        let mut c: Self =
             serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         if !crate::hotkeys::valid(&c)
@@ -457,6 +460,13 @@ impl Config {
             })
         {
             return Err(io::ErrorKind::InvalidData.into());
+        }
+        // Old profiles could have an enabled statistics row with every field hidden.
+        for layout in &mut c.layouts {
+            let e = &layout.extra;
+            if e.hide_avg && e.hide_one && e.hide_tenth {
+                layout.lows = false;
+            }
         }
         Ok(c)
     }

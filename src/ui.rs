@@ -258,6 +258,7 @@ impl Canvas {
         advanced: bool,
         package_status: &str,
         keys: &[String],
+        applied: bool,
         error: &str,
     ) -> (i32, i32) {
         let colors = c.theme.palette(c.accent);
@@ -600,10 +601,7 @@ impl Canvas {
                 }
                 for (id, (x, y)) in CONTROLS.iter().copied().enumerate() {
                     let (name, active) = match id {
-                        14 => (
-                            crate::locale::tr("FPS statistics", "Статистика FPS"),
-                            p.lows,
-                        ),
+                        14 => ("AVG FPS", p.lows && !p.extra.hide_avg),
                         15 => (crate::locale::tr("GPU sensors", "Датчики GPU"), p.sensors),
                         _ => (features()[id], p.enabled[id]),
                     };
@@ -905,7 +903,11 @@ impl Canvas {
         for (i, label) in [
             crate::locale::tr("Exit", "Выход"),
             crate::locale::tr("Cancel", "Отмена"),
-            crate::locale::tr("Apply", "Применить"),
+            if applied {
+                crate::locale::tr("Applied", "Применено")
+            } else {
+                crate::locale::tr("Apply", "Применить")
+            },
         ]
         .iter()
         .enumerate()
@@ -929,6 +931,16 @@ impl Canvas {
             );
         }
         self.preview(c);
+        self.resize_grip()
+    }
+
+    fn resize_grip(&self) -> (i32, i32) {
+        let color = self.palette.get().muted;
+        for row in 0..3 {
+            for col in 0..=row {
+                self.rect(MENU.0 - 8 - col * 4, MENU.1 - 16 + row * 4, 2, 2, color);
+            }
+        }
         MENU
     }
 
@@ -1515,7 +1527,11 @@ impl Canvas {
             660,
             32,
             148,
-            crate::locale::tr("Sample data", "Пример данных"),
+            &format!(
+                "{}  ·  v{}",
+                crate::locale::tr("Sample", "Пример"),
+                env!("CARGO_PKG_VERSION")
+            ),
             colors.muted,
             0,
         );
@@ -1862,7 +1878,7 @@ impl Canvas {
                 colors.muted,
                 6,
             );
-            return MENU;
+            return self.resize_grip();
         };
 
         // Hero Title Strip
@@ -2750,7 +2766,7 @@ impl Canvas {
             if state.pinned { accent } else { colors.muted },
             6,
         );
-        MENU
+        self.resize_grip()
     }
     pub fn overlay(
         &self,
@@ -4370,13 +4386,10 @@ fn options(p: &Layout, full: bool) -> [(&'static str, String); 16] {
             crate::locale::tr("RAM share", "Доля RAM"),
             flag(e.ram_percent.unwrap_or(full)),
         ),
-        (
-            crate::locale::tr("Average FPS", "Средний FPS"),
-            flag(!e.hide_avg),
-        ),
+        ("AVG FPS", flag(p.lows && !e.hide_avg)),
         (
             crate::locale::tr("FPS lows", "Низкие FPS"),
-            match (e.hide_one, e.hide_tenth) {
+            match (!p.lows || e.hide_one, !p.lows || e.hide_tenth) {
                 (false, false) => crate::locale::tr("Both", "Оба"),
                 (true, false) => crate::locale::tr("0.1%", "0,1%"),
                 (false, true) => "1%",
@@ -4402,23 +4415,33 @@ fn adjust(p: &mut Layout, id: usize, full: bool) {
         4 => e.stutter_ms = next_value(&THRESHOLDS, e.stutter_ms),
         5 => e.graph_max = next_value(&LIMITS, e.graph_max),
         6 => e.graph_height = next_value(&HEIGHTS, e.graph_height),
-        7 => p.lows = !p.lows,
+        7 => {
+            p.lows = !p.lows;
+            if p.lows && e.hide_avg && e.hide_one && e.hide_tenth {
+                (e.hide_avg, e.hide_one, e.hide_tenth) = (false, false, false);
+            }
+        }
         8 => e.gpu_rows = (e.gpu_rows + 1) % 11,
         9 => flip(&mut e.shared),
         10 => flip(&mut e.gpu_percent),
         11 => e.ram_rows = (e.ram_rows + 1) % 11,
         12 => flip(&mut e.commit),
         13 => flip(&mut e.ram_percent),
-        14 => {
-            e.hide_avg = !e.hide_avg;
-            p.lows = true;
-        }
-        15 => {
-            (e.hide_one, e.hide_tenth) = next_value(
-                &[(false, false), (false, true), (true, false), (true, true)],
-                (e.hide_one, e.hide_tenth),
-            );
-            p.lows = true;
+        14 | 15 => {
+            // The legacy master switch masks all three values. Start from what
+            // the user actually sees so enabling AVG cannot also enable lows.
+            if !p.lows {
+                (e.hide_avg, e.hide_one, e.hide_tenth) = (true, true, true);
+            }
+            if id == 14 {
+                e.hide_avg = !e.hide_avg;
+            } else {
+                (e.hide_one, e.hide_tenth) = next_value(
+                    &[(false, false), (false, true), (true, false), (true, true)],
+                    (e.hide_one, e.hide_tenth),
+                );
+            }
+            p.lows = !(e.hide_avg && e.hide_one && e.hide_tenth);
         }
         _ => {}
     }
@@ -4754,7 +4777,7 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
                     p.extra.frame_generation,
                 )
             }
-            14 => p.lows = !p.lows,
+            14 => adjust(p, 14, c.current == 2),
             15 => p.sensors = !p.sensors,
             _ => p.enabled[id] = !p.enabled[id],
         }
@@ -4817,6 +4840,33 @@ fn profile_speed_buttons_are_independent_from_switches() {
     assert_eq!(c, old);
 }
 #[test]
+fn average_fps_is_independent_of_lows_and_profile() {
+    let mut c = Config::default();
+    let mut stats = crate::benchmark::Statistics::default();
+    stats.update(&[5., 15.], true);
+    for i in 0..3 {
+        c.current = i;
+        let originally_on = c.layouts[i].lows;
+        click(&mut c, 290, 224);
+        let p = &c.layouts[i];
+        assert!(p.lows);
+        let label = stats.selected(&p.extra);
+        if originally_on {
+            assert!(label.starts_with("1%") && !label.contains("AVG"));
+        } else {
+            assert_eq!(label, "AVG 100");
+        }
+        menu_click(&mut c, 380, 385, true);
+        assert_eq!(c.layouts[i].lows, originally_on);
+        if !originally_on {
+            menu_click(&mut c, 380, 428, true);
+            assert!(c.layouts[i].lows);
+            assert!(!stats.selected(&c.layouts[i].extra).contains("AVG"));
+        }
+    }
+}
+
+#[test]
 fn click_targets_match_every_profile() {
     let mut c = Config::default();
     for i in 0..3 {
@@ -4826,7 +4876,12 @@ fn click_targets_match_every_profile() {
             let mut expected = c.clone();
             let p = &mut expected.layouts[i as usize];
             match id {
-                14 => p.lows = !p.lows,
+                14 if p.lows => p.extra.hide_avg = true,
+                14 => {
+                    p.lows = true;
+                    p.extra.hide_one = true;
+                    p.extra.hide_tenth = true;
+                }
                 15 => p.sensors = !p.sensors,
                 _ => p.enabled[id] = !p.enabled[id],
             }
@@ -4869,7 +4924,7 @@ fn monitor_scale_reuses_buffer_and_maps_device_pixels() {
         assert_eq!((end.x, end.y), size);
         assert!(panel.extent.0 >= size.0 && panel.extent.1 >= size.1);
         assert_eq!(
-            panel.settings(&Config::default(), false, "", &[], ""),
+            panel.settings(&Config::default(), false, "", &[], false, ""),
             logical
         );
     }
@@ -5003,7 +5058,7 @@ fn render_profiles() {
     for i in [0, 1, 2, 3, 5, 4] {
         c.general = i == 5;
         let (w, h) = if i == 5 {
-            canvas.settings(&c, false, "ok", &[], "")
+            canvas.settings(&c, false, "ok", &[], false, "")
         } else if i == 4 {
             c.current = 0;
             view.update(1, 750, &frames, &[], false);
@@ -5018,7 +5073,7 @@ fn render_profiles() {
             physical
         } else if i == 3 {
             c.current = 0;
-            canvas.settings(&c, false, "", &[], "")
+            canvas.settings(&c, false, "", &[], false, "")
         } else {
             c.current = i;
             canvas.overlay(
@@ -5090,7 +5145,7 @@ fn switches_and_themed_frame_graph_at_display_dpi() {
             cfg.accent = accent;
             let colors = cfg.theme.palette(accent);
             let color = colors.accent;
-            canvas.settings(&cfg, false, "ok", &[], "");
+            canvas.settings(&cfg, false, "ok", &[], false, "");
             if accent == 0 {
                 save_preview(&canvas, 10 + i, w, h);
             }
@@ -5110,10 +5165,10 @@ fn switches_and_themed_frame_graph_at_display_dpi() {
             }
         }
         cfg.accent = 0;
-        canvas.settings(&cfg, true, "ok", &[], "");
+        canvas.settings(&cfg, true, "ok", &[], false, "");
         save_preview(&canvas, 20 + i, w, h);
         cfg.general = true;
-        canvas.settings(&cfg, false, "ok", &[], "");
+        canvas.settings(&cfg, false, "ok", &[], false, "");
         save_preview(&canvas, 30 + i, w, h);
         cfg.general = false;
     }
@@ -5137,7 +5192,7 @@ fn themes_and_languages_cover_profiles_and_general_settings() {
             lang.activate();
             for (page, general) in [false, true].into_iter().enumerate() {
                 cfg.general = general;
-                let (w, h) = canvas.settings(&cfg, false, "ok", &[], "");
+                let (w, h) = canvas.settings(&cfg, false, "ok", &[], false, "");
                 assert_eq!(unsafe { GetPixel(canvas.dc, 1, 1) }, rgb(palette.bg));
                 assert_eq!(unsafe { GetPixel(canvas.dc, 650, 5) }, rgb(palette.panel));
                 save_preview(&canvas, 40 + i * 4 + j * 2 + page, w, h);
@@ -5190,7 +5245,7 @@ fn sensor_editor_preserves_identity_and_source_across_reordering() {
     .enumerate()
     {
         lang.activate();
-        canvas.settings(&c, false, "ok", &[], "");
+        canvas.settings(&c, false, "ok", &[], false, "");
         save_preview(&canvas, 130 + i, MENU.0, MENU.1);
         c.theme = Theme::Plum;
     }
@@ -5240,7 +5295,7 @@ fn hardware_options_are_profile_specific_and_render_selected_metrics() {
     .enumerate()
     {
         lang.activate();
-        assert_eq!(canvas.settings(&c, false, "ok", &[], ""), MENU);
+        assert_eq!(canvas.settings(&c, false, "ok", &[], false, ""), MENU);
         save_preview(&canvas, 100 + index, MENU.0, MENU.1);
     }
     let restored: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
@@ -5277,7 +5332,7 @@ fn advanced_controls_are_local_to_current_profile() {
     let restored: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
     assert_eq!(restored, c);
     let canvas = Canvas::new(null_mut()).unwrap();
-    assert_eq!(canvas.settings(&restored, true, "ok", &[], ""), MENU);
+    assert_eq!(canvas.settings(&restored, true, "ok", &[], false, ""), MENU);
     if let Some(dir) = std::env::var_os("FASTESTMON_PREVIEW") {
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -5772,13 +5827,13 @@ fn alerts_page_controls_and_font_order_persist() {
     {
         lang.activate();
         c.theme = theme;
-        assert_eq!(canvas.settings(&c, false, "ok", &[], ""), MENU);
+        assert_eq!(canvas.settings(&c, false, "ok", &[], false, ""), MENU);
         save_preview(&canvas, 103 + idx, MENU.0, MENU.1);
     }
 
     // Exercise custom font rendering cleanly in preview/overlay.
     c.font_family = "Consolas".to_owned();
-    assert_eq!(canvas.settings(&c, false, "ok", &[], ""), MENU);
+    assert_eq!(canvas.settings(&c, false, "ok", &[], false, ""), MENU);
 
     // Navigate back cleanly.
     menu_click(&mut c, 60, 72, false);
@@ -5824,7 +5879,7 @@ fn layout_editor_drag_arrows_and_inheritance() {
     assert_eq!(saved.layouts, c.layouts);
     let canvas = Canvas::new(null_mut()).unwrap();
     crate::locale::Language::Russian.activate();
-    canvas.settings(&c, false, "ok", &[], "");
+    canvas.settings(&c, false, "ok", &[], false, "");
     save_preview(&canvas, 140, MENU.0, MENU.1);
     click(&mut c, 440, 531);
     assert_eq!(c.layouts, old.layouts);

@@ -4,7 +4,7 @@ use crate::config::Layout;
 use std::ptr::{null, null_mut};
 use windows_sys::{
     Win32::{
-        Foundation::{HWND, LPARAM, RECT},
+        Foundation::{HWND, LPARAM, POINT, RECT},
         Graphics::Gdi::*,
         UI::{HiDpi::*, WindowsAndMessaging::*},
     },
@@ -76,7 +76,78 @@ pub fn monitor_count() -> u8 {
     monitors().len().clamp(1, 8) as u8
 }
 
+/// The settings canvas has a fixed aspect ratio. Keep labels and hit targets
+/// at the same scale even when only one edge is dragged.
+#[derive(Clone, Copy)]
+pub struct Resize {
+    origin: (i32, i32),
+    size: (i32, i32),
+    right: bool,
+    bottom: bool,
+}
+
+impl Resize {
+    pub fn hit((x, y): (i32, i32), (w, h): (i32, i32)) -> Option<Self> {
+        let corner = x >= w - 24 && y >= h - 24;
+        let right = corner || x >= w - 6;
+        let bottom = corner || y >= h - 6;
+        (right || bottom).then_some(Self {
+            origin: (x, y),
+            size: (w, h),
+            right,
+            bottom,
+        })
+    }
+    pub fn cursor(self) -> *const u16 {
+        match (self.right, self.bottom) {
+            (true, true) => IDC_SIZENWSE,
+            (true, false) => IDC_SIZEWE,
+            _ => IDC_SIZENS,
+        }
+    }
+    pub fn width(self, (x, y): (i32, i32), view: Viewport) -> u16 {
+        let (w, h) = self.size;
+        let dx = if self.right { x - self.origin.0 } else { 0 };
+        let dy = if self.bottom {
+            (y - self.origin.1) * w / h
+        } else {
+            0
+        };
+        let delta = if dx.abs() >= dy.abs() { dx } else { dy };
+        let logical = (f64::from(w + delta) * 96. / f64::from(view.dpi.max(1))).round();
+        (logical as u16).max(MIN_WIDTH)
+    }
+}
+const MIN_WIDTH: u16 = 720;
+
 impl Viewport {
+    pub fn at((x, y): (i32, i32)) -> Option<Self> {
+        unsafe { from_monitor(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL)) }
+    }
+
+    pub fn panel(
+        &self,
+        pos: Option<(i32, i32)>,
+        width: u16,
+        dims: (i32, i32),
+    ) -> (i32, i32, (i32, i32)) {
+        let scale = if width == 0 {
+            1.
+        } else {
+            f64::from(width.max(MIN_WIDTH)) / f64::from(dims.0)
+        };
+        let (w, h) = self.fit(scale, dims);
+        let (x, y) = pos.unwrap_or((
+            self.left + (self.width - w) / 2,
+            self.top + (self.height - h) / 2,
+        ));
+        (
+            x.clamp(self.left, self.left + (self.width - w).max(0)),
+            y.clamp(self.top, self.top + (self.height - h).max(0)),
+            (w, h),
+        )
+    }
+
     pub fn for_preference(window: HWND, pref: u8) -> Self {
         if let Some(index) = pref.checked_sub(1)
             && let Some(&monitor) = monitors().get(index as usize)
@@ -103,25 +174,27 @@ impl Viewport {
         }
     }
 
-    pub fn place(&self, p: &Layout, settings: bool, (w, h): (i32, i32)) -> (i32, i32, (i32, i32)) {
-        let scale =
-            if settings { 1. } else { p.scale as f64 / 100. } * (self.dpi.max(1) as f64 / 96.);
-        let margin = 10.min(self.width.min(self.height).max(0) / 4);
+    fn fit(&self, scale: f64, (w, h): (i32, i32)) -> (i32, i32) {
+        let scale = scale * f64::from(self.dpi.max(1)) / 96.;
+        let margin = self.margin();
         let scale = scale
             .min((self.width - 2 * margin) as f64 / w as f64)
             .min((self.height - 2 * margin) as f64 / h as f64);
-        let size = (
-            ((w as f64 * scale) as i32).max(1),
-            ((h as f64 * scale) as i32).max(1),
-        );
+        (
+            ((w as f64 * scale).round() as i32).max(1),
+            ((h as f64 * scale).round() as i32).max(1),
+        )
+    }
+
+    fn margin(&self) -> i32 {
+        10.min(self.width.min(self.height).max(0) / 4)
+    }
+
+    pub fn overlay(&self, p: &Layout, dims: (i32, i32)) -> (i32, i32, (i32, i32)) {
+        let margin = self.margin();
+        let size = self.fit(p.scale as f64 / 100., dims);
         let offset = |free: i32, end: bool| {
-            if settings {
-                free / 2
-            } else if end {
-                free - margin
-            } else {
-                margin
-            }
+            if end { free - margin } else { margin }
         };
         (
             self.left + offset(self.width - size.0, p.right),
@@ -142,19 +215,13 @@ fn negative_origin_and_dpi() {
         dpi: 144,
     };
     assert_eq!(
-        bounds.place(&layout, false, (300, 400)),
+        bounds.overlay(&layout, (300, 400)),
         (-1910, -190, (450, 600))
     );
     layout.bottom = true;
     layout.right = true;
-    assert_eq!(
-        bounds.place(&layout, false, (300, 400)),
-        (-460, 230, (450, 600))
-    );
-    assert_eq!(
-        bounds.place(&layout, true, (640, 646)),
-        (-1440, -165, (960, 969))
-    );
+    assert_eq!(bounds.overlay(&layout, (300, 400)), (-460, 230, (450, 600)));
+    assert_eq!(bounds.panel(None, 0, (640, 646)), (-1440, -165, (960, 969)));
 }
 #[test]
 fn fit_in_small_work_area() {
@@ -166,7 +233,7 @@ fn fit_in_small_work_area() {
         dpi: 192,
     };
     let layout = crate::config::Config::default().layouts[2].clone();
-    let (x, y, (w, h)) = bounds.place(&layout, false, (400, 1080));
+    let (x, y, (w, h)) = bounds.overlay(&layout, (400, 1080));
     assert_eq!(h, 500);
     assert!(x >= 15 && y >= 50 && x + w <= 795 && y + h <= 550);
 }
@@ -195,7 +262,11 @@ fn all_target_resolutions_and_dpis_fit_without_clipping() {
                 (false, (738, 38), &layouts[1]),
                 (false, (400, 932), &layouts[2]),
             ] {
-                let (x, y, (w, h)) = bounds.place(layout, settings, dims);
+                let (x, y, (w, h)) = if settings {
+                    bounds.panel(None, 0, dims)
+                } else {
+                    bounds.overlay(layout, dims)
+                };
                 assert!(w > 0 && h > 0, "{rw}x{rh}@{dpi}");
                 assert!(
                     x >= bounds.left
@@ -207,4 +278,27 @@ fn all_target_resolutions_and_dpis_fit_without_clipping() {
             }
         }
     }
+}
+
+#[test]
+fn resizing_keeps_aspect_and_fits_the_current_monitor() {
+    let v = Viewport {
+        left: -2560,
+        top: 0,
+        width: 2560,
+        height: 1440,
+        dpi: 144,
+    };
+    let dims = crate::ui::MENU;
+    let (_, _, size) = v.panel(None, 0, dims);
+    let drag = Resize::hit((size.0 - 8, size.1 - 8), size).unwrap();
+    let width = drag.width((size.0 + 142, size.1), v);
+    assert_eq!(width, 1076);
+    let (x, y, (w, h)) = v.panel(Some((-2500, 30)), width, dims);
+    assert_eq!((x, y, w), (-2500, 30, 1614));
+    assert!((h * dims.0 - w * dims.1).abs() <= dims.0);
+    assert_eq!(drag.width((0, 0), v), MIN_WIDTH);
+    assert!(Resize::hit((300, 100), size).is_none());
+    let (x, y, (w, h)) = v.panel(Some((-50, 1400)), u16::MAX, dims);
+    assert!(x >= v.left && x + w <= 0 && y >= 0 && y + h <= v.height);
 }

@@ -906,7 +906,11 @@ pub fn run() -> Value {
         .map(|v| String::from_utf8_lossy(&v.stdout))
         .unwrap_or_default();
     let reference = field(&text, "fps=");
-    let fps = (sum > 0.).then(|| 1000. * count as f64 / sum);
+    let fps = if sum > 0. {
+        Some(1000. * count as f64 / sum)
+    } else {
+        None
+    };
     let span = (last - first.unwrap_or(last)) as f64 / 1000.;
     ages.sort_by(f64::total_cmp);
     let pct = |p: usize| ages.get(ages.len() * p / 100).copied();

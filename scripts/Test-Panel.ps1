@@ -10,6 +10,7 @@ public static class PanelCheck {
 [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h,int id);
 [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h,int msg,int w,int l);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h,int index);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect rect);
 [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
 [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
@@ -34,6 +35,73 @@ if($LocalBuild) {
 } else {
     Expand-Archive -LiteralPath "dist/FastestMon-$version-windows-x64-portable.zip" -DestinationPath $dir.FullName
 }
+function Test-SettingsVisible([IntPtr] $Window) {
+    # The overlay shares the HWND but has WS_EX_NOACTIVATE.
+    [PanelCheck]::IsWindowVisible($Window) -and !([PanelCheck]::GetWindowLongW($Window,-20) -band 0x08000000)
+}
+function Close-AppliedSettings([IntPtr] $Window) {
+    if (!(Test-SettingsVisible $Window)) {throw 'Apply dismissed the settings panel'}
+    [void][PanelCheck]::PostMessageW($Window,256,27,0)
+    Start-Sleep -Milliseconds 250
+    if (Test-SettingsVisible $Window) {throw 'Escape did not close the settings panel'}
+}
+
+# A separate configuration keeps this scenario independent of global hotkeys.
+$probe=New-Item -ItemType Directory -Path "$dir/launch"
+Copy-Item "$dir/FastestMon.exe","$dir/portable.flag" -Destination $probe.FullName
+$exe="$probe/FastestMon.exe"
+foreach ($launch in '--startup --scheduled','--settings') {
+    $app=Start-Process $exe -ArgumentList $launch -PassThru
+    $panel=[IntPtr]::Zero
+    try {
+        for($try=0;$try -lt 50 -and ($panel -eq [IntPtr]::Zero);$try++) {
+            Start-Sleep -Milliseconds 100
+            $panel=[PanelCheck]::FindOwned("FastestMon-panel",$app.Id)
+        }
+        if (($panel -eq [IntPtr]::Zero)) {throw 'Missing launch probe window'}
+        Start-Sleep -Milliseconds 500
+        if ($launch -eq '--settings') {
+            $restored=New-Object PanelCheck+Rect
+            [void][PanelCheck]::GetWindowRect($panel,[ref]$restored)
+            if (!(Test-SettingsVisible $panel) -or ($restored.right-$restored.left) -ne $newWidth) {throw 'Saved panel width did not survive restart'}
+            continue
+        }
+        if (Test-SettingsVisible $panel) {throw 'Scheduled launch opened settings'}
+        foreach ($arg in '--startup','--startup --scheduled','--settings') {
+            $second=Start-Process $exe -ArgumentList $arg -PassThru
+            if (!$second.WaitForExit(3000)) {Stop-Process -InputObject $second; throw 'Duplicate launch did not exit'}
+            Start-Sleep -Milliseconds 650
+            if ($second.ExitCode -or (Test-SettingsVisible $panel) -ne ($arg -eq '--settings')) {throw "Unexpected panel on relaunch $arg"}
+        }
+        $r=New-Object PanelCheck+Rect
+        [void][PanelCheck]::GetWindowRect($panel,[ref]$r)
+        $w=$r.right-$r.left
+        $height=$r.bottom-$r.top
+        [void][PanelCheck]::PostMessageW($panel,513,1,($w-4)+65536*($height-4))
+        [void][PanelCheck]::PostMessageW($panel,512,1,($w-84)+65536*($height-54))
+        [void][PanelCheck]::PostMessageW($panel,514,0,($w-84)+65536*($height-54))
+        Start-Sleep -Milliseconds 350
+        [void][PanelCheck]::GetWindowRect($panel,[ref]$r)
+        $newWidth=$r.right-$r.left
+        $newHeight=$r.bottom-$r.top
+        if ($newWidth -ge $w -or $newHeight -ge $height -or [Math]::Abs($newHeight-$newWidth*646/976) -gt 2) {throw "Resize failed $w x $height to $newWidth x $newHeight"}
+        $avgPoint=[int](290*$newWidth/976)+65536*[int](224*$newHeight/646)
+        [void][PanelCheck]::PostMessageW($panel,513,1,$avgPoint)
+        [void][PanelCheck]::PostMessageW($panel,256,13,0)
+        Start-Sleep -Milliseconds 400
+        if (!(Test-SettingsVisible $panel)) {throw 'Enter dismissed settings'}
+        [void][PanelCheck]::PostMessageW($panel,513,1,$avgPoint)
+        Close-AppliedSettings $panel
+        $saved=Get-Content "$probe/profiles.json" -Raw | ConvertFrom-Json
+        $game=$saved.layouts[0]
+        if (!$saved.panel_width -or !$game.lows -or $game.extra.hide_avg -or !$game.extra.hide_one -or !$game.extra.hide_tenth) {throw 'AVG or size lost after Apply, edit and Escape'}
+    } finally {
+        if ($panel -ne [IntPtr]::Zero) {[void][PanelCheck]::PostMessageW($panel,16,0,0)}
+        if (!$app.WaitForExit(3000)) {Stop-Process -InputObject $app; throw 'Launch probe did not close'}
+    }
+}
+'Silent scheduled and duplicate launch, interactive relaunch, resize, AVG, Enter, Escape and saved size OK'
+
 rustc scripts/fixture.rs -o "$dir/fixture.exe"
 if($LASTEXITCODE){throw 'Could not build CSV fixture'}
 $isElevated=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -74,11 +142,16 @@ foreach ($event in @(@(513,1,420,569),@(513,1,82,156),@(512,1,82,262),@(514,0,82
 }
 Start-Sleep -Milliseconds 150
 if(Test-Path "$dir/profiles.json"){throw 'Draft was saved too early'}
+$editing=$true
 foreach($expected in 2,0,1,2){
 [void][PanelCheck]::PostMessageW($h,786,1,0)
 Start-Sleep -Milliseconds 240
 $got=(Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json).current
 if($got -ne $expected){throw "profile $got expected $expected"}
+if ($editing) {
+    Close-AppliedSettings $h
+    $editing=$false
+}
 "Profile $got OK"
 }
 $layouts=(Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json).layouts
@@ -181,6 +254,8 @@ foreach($attempt in 1,2){
 Start-Sleep -Milliseconds 350
 $profile=Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json
 if($profile.layouts[2].enabled[7]){throw 'Relaunch discarded pending edits'}
+Close-AppliedSettings $h
+if ([PanelCheck]::IsWindowVisible($h)){throw 'Apply changed hidden overlay visibility'}
 'One instance per profile location and draft retention OK'
 # Send the notification used for a left click by Explorer to this test window.
 [void][PanelCheck]::PostMessageW($h,32819,1,514)
@@ -217,7 +292,14 @@ foreach($binding in 1,2){
     if (!$saved.system_font -or (($binding -eq 1) -and ![string]::IsNullOrEmpty($saved.font_family)) -or (($binding -eq 2) -and $saved.font_family -ne 'Consolas')) { throw "Font preference mismatch $binding" }
     if ($binding -eq 1 -and $saved.alerts.repeat_min -ne 30) { throw "Alert settings mismatch $($saved.alerts.repeat_min)" }
     if($saved.hide_key -ne $binding -or $saved.everywhere){throw "Visibility preference mismatch $binding"}
+    Close-AppliedSettings $h
     $slot=if($binding -eq 1){7}else{2}
+    if ($binding -eq 1) {
+        # The overlay was explicitly hidden before the interactive relaunch.
+        [void][PanelCheck]::PostMessageW($h,786,$slot,0)
+        Start-Sleep -Milliseconds 300
+        if (![PanelCheck]::IsWindowVisible($h)) {throw 'Rebound key did not restore the hidden overlay'}
+    }
     foreach($expected in $false,$true){
         [void][PanelCheck]::PostMessageW($h,786,$slot,0)
         $matched=$false
@@ -248,6 +330,7 @@ foreach($commit in $false,$true) {
     Start-Sleep -Milliseconds 450
     $profile=Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json
     if($commit){
+        Close-AppliedSettings $h
         if($profile.language -ne 'english' -or $profile.theme -ne 'graphite' -or $profile.bindings[5].key -ne 135) {throw 'Theme, language or shortcut did not apply'}
     } elseif ($profile.language -ne 'auto' -or $profile.theme -ne 'midnight' -or $null -ne $profile.bindings[5]) {throw 'Cancelled edits persisted'}
 }

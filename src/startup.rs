@@ -102,7 +102,13 @@ fn link(path: &Path, exe: &Path, request: Option<bool>) -> io::Result<bool> {
 // Keep the current instance alive during consent so cancellation never
 // drops a tray icon or a shortcut. The replacement waits for the old owner
 // to finish. Only a fixed argument is accepted across the privilege boundary.
-pub fn request_admin(startup: bool) -> io::Result<bool> {
+pub enum Launch {
+    Background,
+    Interactive,
+    Settings,
+}
+
+pub fn request_admin(launch: Launch) -> io::Result<bool> {
     use crate::metrics::wide;
     use std::os::windows::ffi::OsStrExt;
     if unsafe { IsUserAnAdmin() != 0 } {
@@ -119,10 +125,10 @@ pub fn request_admin(startup: bool) -> io::Result<bool> {
             std::ptr::null_mut(),
             wide("runas").as_ptr(),
             exe.as_ptr(),
-            wide(if startup {
-                "--consented --startup"
-            } else {
-                "--consented"
+            wide(match launch {
+                Launch::Background => "--consented --startup",
+                Launch::Interactive => "--consented",
+                Launch::Settings => "--consented --settings",
             })
             .as_ptr(),
             std::ptr::null(),

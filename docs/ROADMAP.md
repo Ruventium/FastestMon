@@ -1,6 +1,13 @@
 # FastestMon · 1.x
 
-[1.5.0](https://github.com/Ruventium/FastestMon/releases/tag/v1.5.0) · Windows x64
+[1.5.1](https://github.com/Ruventium/FastestMon/releases/tag/v1.5.1) · Windows x64
+
+## 1.5.2 · Preview
+
+- [x] Изменение размера настроек и замеров с сохранением по «Применить».
+- [x] Версия приложения в настройках, сохранение без закрытия и отдельный AVG FPS.
+- [x] Тихий повторный запуск из автозагрузки.
+- [ ] Проверка после следующего входа в Windows на реальном ПК.
 
 ## 1.5.1 · Preview
 
