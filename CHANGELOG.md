@@ -1,3 +1,9 @@
+# FastestMon 1.6.2 · Preview
+
+- Keep the UI responsive if the frame SDK hangs while closing a stale stream. New workers stop waiting for SDK ownership after 250 ms.
+- Allow up to two seconds for SDK cleanup at process exit, after UI and recording cleanup. A stuck SDK no longer leaves a monitor or diagnostic worker behind during DLL teardown.
+- Store the latest observed SDK close stall in last-sdk-stall.json beside the active profile. No process identities or memory dumps are collected.
+
 # FastestMon 1.6.1 · Preview
 
 - Show dedicated usage as a percentage, free VRAM and estimated evictions since the last sample. Flag budget overruns and rising evictions near the local budget.

@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     ptr::null_mut,
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
         mpsc::{self, Receiver, Sender},
     },
@@ -50,6 +50,71 @@ impl Drop for Library {
 #[allow(dead_code)] // The standalone diagnostic has no overlay.
 pub mod generation;
 
+// Closing a session can block inside the vendor DLL. Only SDK workers may
+// wait for ownership. Keep the permit through Session::drop and FreeLibrary
+// so a stuck shutdown cannot accumulate new sessions on every focus change.
+static SDK_OWNER: Mutex<()> = Mutex::new(());
+static CLOSING: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn acquire_session<'a>(
+    owner: &'a Mutex<()>,
+    stop: &Receiver<()>,
+    timeout: Duration,
+) -> Option<MutexGuard<'a, ()>> {
+    let start = Instant::now();
+    loop {
+        if !matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            return None;
+        }
+        match owner.try_lock() {
+            // Cancellation can race the previous owner's release. Once the
+            // exit barrier sees an idle SDK no queued worker may reopen it.
+            Ok(guard) => {
+                return matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)).then_some(guard);
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => return None,
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
+        let delay = timeout
+            .checked_sub(start.elapsed())?
+            .min(Duration::from_millis(10));
+        if !matches!(
+            stop.recv_timeout(delay),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            return None;
+        }
+    }
+}
+
+// Only call after the last capture/tracker has been dropped, all files
+// flushed and the UI destroyed. Windows kills other threads before DLL
+// detach. If the SDK is still active, its detach can then wait forever on
+// a completion port whose producer no longer exists.
+pub fn finish_process(exit_code: u32) {
+    let (_keep_alive, stop) = mpsc::channel();
+    if acquire_session(&SDK_OWNER, &stop, Duration::from_secs(2)).is_none() {
+        // Last resort for this process only. Skip DLL detach if the SDK
+        // never returned ownership. Keep the original command exit status.
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        unsafe {
+            TerminateProcess(GetCurrentProcess(), exit_code);
+        }
+    }
+}
+
+// Report once per slow close. Never hold this lock across a DLL call.
+#[allow(dead_code)] // Only the interactive monitor writes the local warning.
+pub fn take_slow_close() -> Option<Duration> {
+    let mut started = CLOSING.try_lock().ok()?;
+    let elapsed = started.as_ref()?.elapsed();
+    if elapsed < Duration::from_secs(2) {
+        return None;
+    }
+    *started = None;
+    Some(elapsed)
+}
+
 struct Session {
     display_offsets: Option<(usize, usize)>,
     latency_offsets: [Option<usize>; 2],
@@ -76,7 +141,13 @@ impl Drop for Session {
             if !self.query.is_null() {
                 (self.free)(self.query);
             }
+            if let Ok(mut at) = CLOSING.lock() {
+                *at = Some(Instant::now());
+            }
             (self.close)(self.session);
+            if let Ok(mut at) = CLOSING.lock() {
+                *at = None;
+            }
         }
     }
 }
@@ -485,6 +556,10 @@ impl Service {
         let latest_submission = Arc::new(AtomicU64::new(0));
         let published = latest_submission.clone();
         let worker = thread::spawn(move || {
+            let Some(_owner) = acquire_session(&SDK_OWNER, &end, Duration::from_millis(250)) else {
+                let _ = signal.send(false);
+                return;
+            };
             let Some(s) = Session::open(pid, display, latency) else {
                 let _ = signal.send(false);
                 return;
@@ -631,12 +706,24 @@ impl Service {
 }
 impl Drop for Service {
     fn drop(&mut self) {
+        // Tracker::take_stream and Capture::poll_inner run on the UI thread.
+        // Signal cancellation and let JoinHandle detach on drop. The worker
+        // owns all native resources and releases them on its own thread.
         let _ = self.stop.send(());
-        if let Some(t) = self.worker.take() {
-            let _ = t.join();
-        }
     }
 }
+#[test]
+fn sdk_owner_is_bounded_cancellable_and_reusable() {
+    let owner = Mutex::new(());
+    let (stop, end) = mpsc::channel();
+    let lease = acquire_session(&owner, &end, Duration::ZERO).unwrap();
+    assert!(acquire_session(&owner, &end, Duration::from_millis(10)).is_none());
+    drop(lease);
+    assert!(acquire_session(&owner, &end, Duration::ZERO).is_some());
+    stop.send(()).unwrap();
+    assert!(acquire_session(&owner, &end, Duration::ZERO).is_none());
+}
+
 #[test]
 fn qpc_intervals_do_not_mix_swap_chains() {
     let mut s = Stream::default();

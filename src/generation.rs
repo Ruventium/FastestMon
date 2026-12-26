@@ -456,6 +456,37 @@ pub(crate) fn warm_tracker_for_test(pid: u32, rx: mpsc::Receiver<Interval>) -> T
 }
 
 #[test]
+fn rejecting_a_stale_stream_never_waits_for_native_cleanup() {
+    // Keep simulated pmCloseSession blocked until the window has returned
+    // from take_stream. A synchronous join would time out this test.
+    let (release, blocked) = mpsc::channel();
+    let (done, completed) = mpsc::channel();
+    let (stopped, cancelled) = mpsc::channel();
+    let (returned, result) = mpsc::channel();
+    let ui = std::thread::spawn(move || {
+        let mut tracker = Tracker::default();
+        let mut service = Service::silent_for_test();
+        let (stop, end) = mpsc::channel();
+        service.stop = stop;
+        service.worker = Some(std::thread::spawn(move || {
+            end.recv().unwrap();
+            stopped.send(()).unwrap();
+            blocked.recv().unwrap();
+            done.send(()).unwrap();
+        }));
+        tracker.resume_stream(42, (service, mpsc::sync_channel(1).1));
+        assert!(tracker.take_stream(42).is_none());
+        returned.send(()).unwrap();
+    });
+    cancelled.recv_timeout(Duration::from_secs(3)).unwrap();
+    let responsive = result.recv_timeout(Duration::from_secs(1));
+    release.send(()).unwrap();
+    completed.recv_timeout(Duration::from_secs(3)).unwrap();
+    ui.join().unwrap();
+    responsive.expect("UI waited for SDK shutdown");
+}
+
+#[test]
 fn transfer_requires_a_live_stream_for_the_same_target() {
     for (target, age, expected) in [(42, 0, true), (43, 0, false), (42, 400, false)] {
         let mut tracker = Tracker::default();

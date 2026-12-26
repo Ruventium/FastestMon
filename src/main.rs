@@ -100,7 +100,9 @@ fn main() {
     if diagnostic_ui::dispatch(false) {
         return;
     }
-    if let Err(e) = run() {
+    let result = run();
+    service::finish_process(u32::from(result.is_err()));
+    if let Err(e) = result {
         if std::env::args_os().any(|a| a == "--smoke" || a == "--compare") {
             eprintln!("{e}");
             std::process::exit(1)
@@ -1021,6 +1023,23 @@ fn run() -> Result<(), String> {
                 if let Some(t) = tray.as_mut() {
                     t.refresh();
                 }
+            }
+            if !smoke && let Some(elapsed) = service::take_slow_close() {
+                // Bound disk use to the most recent stall. No process names,
+                // command lines or profile contents belong in this report.
+                let file = path.with_file_name("last-sdk-stall.json");
+                let _ = thread::Builder::new().spawn(move || {
+                    let _ = config::write_atomic_json(
+                        &file,
+                        &serde_json::json!({
+                            "version": env!("CARGO_PKG_VERSION"),
+                            "operation": "pmCloseSession",
+                            "observed_ms": elapsed.as_millis(),
+                            "unix_seconds": std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+                        }),
+                    );
+                });
             }
             if let Ok((origin, result)) = rx.try_recv()
                 && last_request.as_ref() == Some(&origin)

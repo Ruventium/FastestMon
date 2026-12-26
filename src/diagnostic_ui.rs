@@ -569,7 +569,12 @@ pub fn dispatch(standalone: bool) -> bool {
                 std::process::exit(1)
             }
         }
-        Some("--worker") => println!("{}", checks::run()),
+        Some("--worker") => {
+            use std::io::Write;
+            println!("{}", checks::run());
+            let _ = std::io::stdout().flush();
+            crate::service::finish_process(0);
+        }
         Some("--diagnostics") => window(false),
         Some("--diagnostics-run") => window(true),
         _ if standalone => window(false),
