@@ -1,4 +1,4 @@
-# FastestMon 1.6.3 · Preview
+# FastestMon 1.6.3
 
 - Detect sustained pairs of short and long Present intervals even when a short interval exceeds 0.85 ms. Keep raw timing and total submission FPS intact.
 - Show the estimated multiplier in the overlay and CSV. If simulation markers are available without a display timeline, the paired estimate must also agree with the simulation rate.

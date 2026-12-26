@@ -1,8 +1,8 @@
 # FastestMon · 1.x
 
-[1.6.3 Preview](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.3) · Windows x64
+[1.6.3](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.3) · Windows x64
 
-## 1.6.3 · Preview
+## 1.6.3
 
 - [x] Расширить оценку ×2 для чередующихся интервалов и выводить расчётный множитель в оверлее и CSV.
 - [x] Проверить отключение ×2 в одном замере и отдельный прогон без генерации. Результаты приведены в [журнале](RESULTS.md).
