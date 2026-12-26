@@ -35,6 +35,16 @@ if($LocalBuild) {
 } else {
     Expand-Archive -LiteralPath "dist/FastestMon-$version-windows-x64-portable.zip" -DestinationPath $dir.FullName
 }
+# The settings sidebar collapses at smaller widths. Derive the logical
+# body origin from the rendered height so the same clicks work at any DPI.
+function Get-PanelX([int]$XPosition, $Rect) {
+    $scale=($Rect.bottom-$Rect.top)/646
+    $width=[int](($Rect.right-$Rect.left)/$scale)
+    $nav=if ($width -ge 1120 -or ($width -ge 832 -and $width -lt 976)) {192} else {64}
+    $left=if ($width -ge 976) {$nav} else {[int](($width+$nav-640)/2)}
+    if ($XPosition -lt 0) {return [int](32*$scale)}
+    return [int](($left+$XPosition)*$scale)
+}
 function Test-SettingsVisible([IntPtr] $Window) {
     # The overlay shares the HWND but has WS_EX_NOACTIVATE.
     [PanelCheck]::IsWindowVisible($Window) -and !([PanelCheck]::GetWindowLongW($Window,-20) -band 0x08000000)
@@ -84,8 +94,13 @@ foreach ($launch in '--startup --scheduled','--settings') {
         [void][PanelCheck]::GetWindowRect($panel,[ref]$r)
         $newWidth=$r.right-$r.left
         $newHeight=$r.bottom-$r.top
-        if ($newWidth -ge $w -or $newHeight -ge $height -or [Math]::Abs($newHeight-$newWidth*646/976) -gt 2) {throw "Resize failed $w x $height to $newWidth x $newHeight"}
-        $avgPoint=[int](290*$newWidth/976)+65536*[int](224*$newHeight/646)
+        if ($newWidth -ge $w -or $newHeight -ge $height -or $newHeight -lt $height*0.75) {throw "Resize failed $w x $height to $newWidth x $newHeight"}
+        $avgPoint=(Get-PanelX 290 $r)+65536*[int](224*$newHeight/646)
+        # Navigate to Overview and back, then toggle both low counters twice.
+        foreach($pt in @(@(-1,78),@(-1,118),@(100,500),@(300,500),@(100,500),@(300,500))){
+            $xx=Get-PanelX $pt[0] $r
+            [void][PanelCheck]::PostMessageW($panel,513,1,$xx+65536*[int]($pt[1]*$newHeight/646))
+        }
         [void][PanelCheck]::PostMessageW($panel,513,1,$avgPoint)
         [void][PanelCheck]::PostMessageW($panel,256,13,0)
         Start-Sleep -Milliseconds 400
@@ -119,24 +134,24 @@ $h=$p.MainWindowHandle
 if($h -eq [IntPtr]::Zero){throw 'missing panel'}
 $r=New-Object PanelCheck+Rect
 [void][PanelCheck]::GetWindowRect($h,[ref]$r)
-$x=[int](520*($r.right-$r.left)/976)
+$x=Get-PanelX 520 $r
 $y=[int](72*($r.bottom-$r.top)/646)
 [void][PanelCheck]::PostMessageW($h,513,1,$x+65536*$y)
 Start-Sleep -Milliseconds 120
-$timingX=[int](208*($r.right-$r.left)/976)
+$timingX=Get-PanelX 208 $r
 foreach($line in 138,194) {
     $timingY=[int]($line*($r.bottom-$r.top)/646)
     [void][PanelCheck]::PostMessageW($h,513,1,$timingX+65536*$timingY)
 }
 # Open the second page, change only this profile and apply via Alt+F7.
-foreach($pt in @(@(400,28),@(72,120),@(72,296),@(360,120),@(310,518),@(482,562),@(110,562),@(316,28),@(270,190),@(550,320),@(510,400),@(270,535),@(390,530),@(488,117),@(488,437),@(90,539))){
-    $ax=[int]($pt[0]*($r.right-$r.left)/976)
+foreach($pt in @(@(-1,160),@(72,120),@(72,296),@(360,120),@(310,518),@(482,562),@(110,562),@(-1,200),@(270,190),@(550,320),@(510,400),@(270,535),@(390,530),@(488,117),@(488,437),@(90,539))){
+    $ax=Get-PanelX $pt[0] $r
     $ay=[int]($pt[1]*($r.bottom-$r.top)/646)
     [void][PanelCheck]::PostMessageW($h,513,1,$ax+65536*$ay)
 }
 # Enter the block editor and drag the graph below GPU and VRAM.
 foreach ($event in @(@(513,1,420,569),@(513,1,82,156),@(512,1,82,262),@(514,0,82,262),@(513,1,80,534))) {
-    $ax=[int]($event[2]*($r.right-$r.left)/976)
+    $ax=Get-PanelX $event[2] $r
     $ay=[int]($event[3]*($r.bottom-$r.top)/646)
     [void][PanelCheck]::PostMessageW($h,$event[0],$event[1],$ax+65536*$ay)
 }
@@ -278,12 +293,12 @@ foreach($binding in 1,2){
         Start-Sleep -Milliseconds 300
     }
     $clicks = if($binding -eq 1) {
-        @(@(212,26),@(504,74),@(470,215),@(320,545),@(560,72),@(60,72),@(480,608))
+        @(@(-1,516),@(504,74),@(470,215),@(320,545),@(560,72),@(60,72),@(480,608))
     } else {
-        @(@(212,26),@(504,74),@(470,215),@(480,608))
+        @(@(-1,516),@(504,74),@(470,215),@(480,608))
     }
     foreach($pt in $clicks){
-        $ax=[int]($pt[0]*($r.right-$r.left)/976)
+        $ax=Get-PanelX $pt[0] $r
         $ay=[int]($pt[1]*($r.bottom-$r.top)/646)
         [void][PanelCheck]::PostMessageW($h,513,1,$ax+65536*$ay)
     }
@@ -312,7 +327,7 @@ foreach($binding in 1,2){
 }
 'Both typefaces and Page Up / Page Down bindings applied'
 function Send-PanelClick([int]$XPosition, [int]$YPosition) {
-    $dx=[int]($XPosition*($r.right-$r.left)/976)
+    $dx=Get-PanelX $XPosition $r
     $dy=[int]($YPosition*($r.bottom-$r.top)/646)
     [void][PanelCheck]::PostMessageW($h,513,1,$dx+65536*$dy)
 }
@@ -320,11 +335,11 @@ function Send-PanelClick([int]$XPosition, [int]$YPosition) {
 foreach($commit in $false,$true) {
     [void][PanelCheck]::PostMessageW($h,786,3,0)
     Start-Sleep -Milliseconds 300
-    Send-PanelClick 212 26
+    Send-PanelClick -1 516
     Send-PanelClick 122 76
     Send-PanelClick 264 76
-    Send-PanelClick 212 26
-    Send-PanelClick 559 534
+    Send-PanelClick -1 338
+    Send-PanelClick 500 477
     [void][PanelCheck]::PostMessageW($h,256,135,0) # F24 for reset statistics
     if ($commit) {Send-PanelClick 504 603} else {Send-PanelClick 294 603}
     Start-Sleep -Milliseconds 450

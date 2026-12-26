@@ -125,6 +125,26 @@ impl Viewport {
         unsafe { from_monitor(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL)) }
     }
 
+    // Collapse the navigation or move the preview to its own page before
+    // resorting to uniform scaling on small displays.
+    pub fn editor_width(&self, preferred: u16) -> i32 {
+        let available =
+            ((self.width - 2 * self.margin()) as f64 * 96. / self.dpi.max(1) as f64) as i32;
+        let width = if preferred == 0 {
+            1168
+        } else {
+            i32::from(preferred)
+        };
+        let wanted = width.min(available).clamp(i32::from(MIN_WIDTH), 1168);
+        // Share a smaller drag between reflow and scaling so a vertical drag
+        // changes the height as well, without shrinking every label at once.
+        if preferred == 0 {
+            wanted
+        } else {
+            wanted + (1168 - wanted) / 4
+        }
+    }
+
     pub fn panel(
         &self,
         pos: Option<(i32, i32)>,

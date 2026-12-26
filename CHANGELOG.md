@@ -1,3 +1,11 @@
+# FastestMon 1.6.0 · Preview
+
+- Navigate settings using a sidebar that collapses to icons. Narrow windows can show the preview on its own page.
+- See actual GPU, VRAM, CPU and RAM readings in Overview. Switch the overlay preview between sample data and the existing hardware sampler.
+- Edit per-app visibility and profile assignments, remap shortcuts, and open the layout editor directly from the sidebar.
+- Use separate AVG, 1% Low, 0.1% Low and frame generation controls. Hover over metrics for explanations.
+- Check for updates or open the recordings folder from About. Existing profiles remain compatible.
+
 # FastestMon 1.5.2 · Preview
 
 - Drag the right edge, bottom edge or corner to resize Settings and Benchmarks together. Apply saves the size and leaves the current page open. The preview header shows the running version.

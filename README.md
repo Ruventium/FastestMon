@@ -10,9 +10,9 @@ Lightweight native Windows x64 gaming performance overlay written in Rust with z
 
 **1.5.0** · Switch between FPS, mean and peak frame time. Click to pin a point on both charts and use the arrow keys to inspect adjacent samples.
 
-**Settings** · Drag the right or bottom edge to resize. Apply keeps the editor open. Toggle AVG FPS in the Frames section and configure lows under Details.
+**Settings** · Open Overview for live hardware readings. Switch the preview between Sample and Live. Use App profiles to assign layouts and visibility per game. Apply saves your edits without closing the window.
 
-**Layout editor** · Open F10 → Sensors → Layout editor. Drag the seven blocks, use arrows for fine adjustments, then apply.
+**Layout editor** · Open F10 → Layout. Drag the seven blocks, use arrows for fine adjustments, then apply.
 
 ## Highlights
 
