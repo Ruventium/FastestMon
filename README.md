@@ -6,7 +6,7 @@
 
 Lightweight native Windows x64 gaming performance overlay written in Rust with zero game DLL injection.
 
-**1.6.3 Preview** · Auto mode can detect repeated pairs of frame submissions even when the short interval exceeds 0.85 ms. In `55 (27) FPS · ≈FG ×2`, 55 is the submission rate and 27 is the estimated base FPS. The overlay and CSV label estimates. [See the test results](docs/RESULTS.md).
+**1.6.3** · Auto mode can detect repeated pairs of frame submissions even when the short interval exceeds 0.85 ms. In `55 (27) FPS · ≈FG ×2`, 55 is the submission rate and 27 is the estimated base FPS. The overlay and CSV label estimates. [See the test results](docs/RESULTS.md).
 
 **Capture** · The optional FastestMon Capture service enables ETW for standard accounts. The backup SDK can delay updates and undercount FPS in the background. Keep the game focused during benchmarks. PawnIO may require administrator rights.
 
@@ -31,7 +31,7 @@ Lightweight native Windows x64 gaming performance overlay written in Rust with z
 
 Verified across Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` Zen 2, `Ryzen 5 7500F` Zen 4), and NVIDIA (`RTX 3060`). [Measurements log](docs/RESULTS.md).
 
-## Download [1.6.3 Preview](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.3)
+## Download [1.6.3](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.3)
 
 | Purpose | File |
 |---|---|
