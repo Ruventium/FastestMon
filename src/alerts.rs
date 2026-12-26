@@ -201,19 +201,17 @@ impl Monitor {
             .zip(s.capacity)
             .filter(|&(_, cap)| cap > 0)
             .map(|(used, cap)| used as f64 * 100. / cap as f64);
-        let over_budget = s
-            .game_memory
-            .local_bytes
-            .zip(s.game_memory.budget_bytes)
-            .is_some_and(|(local, budget)| budget > 0 && local > budget);
+        let over_budget = s.over_budget();
+        let pressure = s.budget_pressure();
         let mem_limit = f64::from(cfg.memory_pct);
-        let vram_hit = cfg.memory && (vram_pct.is_some_and(|p| p >= mem_limit) || over_budget);
+        let vram_hit =
+            cfg.memory && (vram_pct.is_some_and(|p| p >= mem_limit) || over_budget || pressure);
         if let Some(alert) = self.evaluate(
             Check {
                 kind: Kind::VramPressure,
                 triggered: vram_hit,
                 cleared: !cfg.memory
-                    || (!over_budget && vram_pct.is_none_or(|p| p < mem_limit - 5.)),
+                    || (!over_budget && !pressure && vram_pct.is_none_or(|p| p < mem_limit - 5.)),
                 critical: over_budget || vram_pct.is_some_and(|p| p >= 98.),
             },
             cooldown,
@@ -223,6 +221,12 @@ impl Monitor {
                     tr(
                         "Game video memory exceeds Windows VRAM budget",
                         "Память игры превышает выделенный бюджет VRAM",
+                    )
+                    .into()
+                } else if pressure {
+                    tr(
+                        "App budget at 95% or higher with rising evictions",
+                        "Занято от 95% бюджета игры, растёт счётчик вытеснений",
                     )
                     .into()
                 } else {
@@ -498,6 +502,28 @@ mod tests {
         assert_eq!(budget.len(), 1);
         assert_eq!(budget[0].kind, Kind::VramPressure);
         assert!(budget[0].critical);
+    }
+
+    #[test]
+    fn eviction_pressure_needs_a_tight_budget_and_sustained_samples() {
+        let mut s = Snapshot {
+            eviction_delta: Some(1),
+            ..Default::default()
+        };
+        let mut m = Monitor::default();
+        let cfg = AlertConfig::default();
+        let t = Instant::now();
+        s.game_memory.local_bytes = Some(94);
+        s.game_memory.budget_bytes = Some(100);
+        assert!(!s.budget_pressure());
+        s.game_memory.local_bytes = Some(95);
+        s.eviction_delta = None;
+        assert!(!s.budget_pressure());
+        s.eviction_delta = Some(1);
+        for i in 0..3 {
+            let alerts = m.observe(&cfg, &s, t + Duration::from_secs(i));
+            assert_eq!(alerts.len(), usize::from(i == 2));
+        }
     }
 
     #[test]

@@ -176,6 +176,7 @@ pub struct Extra {
     pub frame_generation: i8,
     // The adapter summary is independent of the per-process shared column.
     pub gpu_memory_breakdown: Option<bool>,
+    pub show_compositors: bool,
     pub shared: Option<bool>,
     pub commit: Option<bool>,
     pub gpu_percent: Option<bool>,

@@ -202,6 +202,14 @@ fn hardware(sampler: Option<&mut Sampler>, drivers: &mut Drivers, target: &mut T
     report["gpu_hotspot_c"] = json!(d.hotspot_c);
     report["gpu_shared_bytes"] = json!(s.gpu_shared);
     report["gpu_total_used_bytes"] = json!(s.gpu_memory_total());
+    // Same PID and adapter as the local budget above, sampled sequentially.
+    // Do not expose the process list or interpret their difference as private VRAM.
+    let probe = s
+        .gpu_rows
+        .iter()
+        .find(|r| r.pid == target.probe_pid && r.pid != 0);
+    report["probe_gpu_dedicated_bytes"] = json!(probe.and_then(|r| r.bytes));
+    report["probe_gpu_shared_bytes"] = json!(probe.and_then(|r| r.extra));
     report["probe_gpu_memory"] = json!(s.game_memory);
     report
 }

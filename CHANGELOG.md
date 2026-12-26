@@ -1,3 +1,20 @@
+# FastestMon 1.6.3 · Preview
+
+- Detect sustained pairs of short and long Present intervals even when a short interval exceeds 0.85 ms. Keep raw timing and total submission FPS intact.
+- Show the estimated multiplier in the overlay and CSV. If simulation markers are available without a display timeline, the paired estimate must also agree with the simulation rate.
+
+# FastestMon 1.6.2 · Preview
+
+- Keep the UI responsive if the frame SDK hangs while closing a stale stream. New workers stop waiting for SDK ownership after 250 ms.
+- Allow up to two seconds for SDK cleanup at process exit, after UI and recording cleanup. A stuck SDK no longer leaves a monitor or diagnostic worker behind during DLL teardown.
+- Store the latest observed SDK close stall in last-sdk-stall.json beside the active profile. No process identities or memory dumps are collected.
+
+# FastestMon 1.6.1 · Preview
+
+- Show dedicated usage as a percentage, free VRAM and estimated evictions since the last sample. Flag budget overruns and rising evictions near the local budget.
+- Hide DWM and CSRSS from the VRAM list by default. Use + DWM to include them per profile.
+- Label process readings as PDH and record both PDH and WDDM readings for the same DX11 probe in diagnostics.
+
 # FastestMon 1.6.0 · Preview
 
 - Navigate settings using a sidebar that collapses to icons. Narrow windows can show the preview on its own page.

@@ -33,6 +33,7 @@ mod update;
 mod verification;
 mod viewport;
 mod visibility;
+mod vram;
 mod wddm;
 use config::Config;
 use metrics::{Sampler, Snapshot, wide};
@@ -99,7 +100,9 @@ fn main() {
     if diagnostic_ui::dispatch(false) {
         return;
     }
-    if let Err(e) = run() {
+    let result = run();
+    service::finish_process(u32::from(result.is_err()));
+    if let Err(e) = result {
         if std::env::args_os().any(|a| a == "--smoke" || a == "--compare") {
             eprintln!("{e}");
             std::process::exit(1)
@@ -219,6 +222,7 @@ fn run() -> Result<(), String> {
     let (control, requests) = mpsc::channel::<Option<Request>>();
     let mut last_request = None;
     let worker = thread::spawn(move || {
+        let mut history = vram::History::default();
         let mut drivers = metrics::Drivers::default();
         let mut sampler: Option<Result<Sampler, String>> = None;
         let mut idle_since: Option<std::time::Instant> = None;
@@ -267,6 +271,11 @@ fn run() -> Result<(), String> {
                 {
                     s.game_memory = wddm::process_memory(key, game_pid).unwrap_or_default();
                 }
+                if let Ok(s) = &mut result {
+                    history.observe(s, game_pid, Instant::now());
+                } else {
+                    history = vram::History::default();
+                }
                 if sensors && let Ok(s) = &mut result {
                     s.read_sensors(&mut drivers, driver.0);
                     // One extra adapter query at most, only for mixed-source overlays.
@@ -311,6 +320,7 @@ fn run() -> Result<(), String> {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
             } else {
+                history = vram::History::default();
                 idle_since.get_or_insert_with(std::time::Instant::now);
                 let Ok(next) = requests.recv() else { break };
                 request = next;
@@ -1014,6 +1024,23 @@ fn run() -> Result<(), String> {
                     t.refresh();
                 }
             }
+            if !smoke && let Some(elapsed) = service::take_slow_close() {
+                // Bound disk use to the most recent stall. No process names,
+                // command lines or profile contents belong in this report.
+                let file = path.with_file_name("last-sdk-stall.json");
+                let _ = thread::Builder::new().spawn(move || {
+                    let _ = config::write_atomic_json(
+                        &file,
+                        &serde_json::json!({
+                            "version": env!("CARGO_PKG_VERSION"),
+                            "operation": "pmCloseSession",
+                            "observed_ms": elapsed.as_millis(),
+                            "unix_seconds": std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+                        }),
+                    );
+                });
+            }
             if let Ok((origin, result)) = rx.try_recv()
                 && last_request.as_ref() == Some(&origin)
             {
@@ -1167,6 +1194,7 @@ fn run() -> Result<(), String> {
                             smoke || profile.enabled[5],
                             smoke || profile.enabled[13],
                             if smoke
+                                || (cfg.alerts.enabled && cfg.alerts.memory)
                                 || recording.is_some()
                                 || (profile.enabled[4]
                                     && profile
@@ -1310,7 +1338,7 @@ fn run() -> Result<(), String> {
                     if fg_mode == 0
                         && let Some(base) = capture.simulation_fps()
                     {
-                        return generation.corroborate(base, ms);
+                        return generation.corroborate(base, ms, &frames);
                     }
                     service::generation::estimate(fg_mode, &frames, ms)
                 })
@@ -1323,9 +1351,9 @@ fn run() -> Result<(), String> {
                 input_ms: rounded(latency.input_ms),
             };
             view.estimated_display = estimate.map(|pair| pair.0);
-            if let Some((_, base)) = estimate {
+            if let Some((total, base)) = estimate {
                 view.app_fps = Some(base);
-                view.fg_label = frame_view::estimate_label(fg_mode);
+                view.fg_label = frame_view::rate_label(fg_mode, total, base);
             }
 
             stats.configure(profile.extra.stutter_ms);

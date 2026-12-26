@@ -199,8 +199,20 @@ pub fn estimate_label(mode: i8) -> &'static str {
     }
 }
 
+pub fn rate_label(mode: i8, total: f64, base: f64) -> &'static str {
+    if mode == 0 && base > 0. {
+        // Automatic estimates already require an integral ratio. Label the
+        // inferred multiplier without claiming a particular vendor or API.
+        return estimate_label((total / base).round() as i8);
+    }
+    estimate_label(mode)
+}
+
 #[test]
-fn manual_ratios_are_distinct_from_automatic_estimates() {
+fn automatic_and_manual_estimates_show_the_multiplier() {
+    assert_eq!(rate_label(0, 44., 22.), "≈FG ×2");
+    assert_eq!(rate_label(0, 44., 0.), "≈FG");
+    assert_eq!(rate_label(3, 44., 22.), "≈FG ×3");
     assert_eq!(estimate_label(0), "≈FG");
     for mode in 2..=6 {
         assert_eq!(estimate_label(mode), estimate_label(-mode));

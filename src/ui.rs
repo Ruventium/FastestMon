@@ -574,14 +574,24 @@ impl Canvas {
                     self.text(
                         x,
                         y,
-                        if matches!(id, 0 | 2 | 4) { 145 } else { 244 },
+                        if matches!(id, 0 | 2 | 4 | 5) {
+                            145
+                        } else {
+                            244
+                        },
                         name,
                         if active { colors.ink } else { colors.muted },
                         0,
                     );
-                    if matches!(id, 0 | 2 | 4) {
+                    if matches!(id, 0 | 2 | 4 | 5) {
                         let value = if id == 0 {
                             crate::local_format!("{} ms", "{} мс", p.readout_ms)
+                        } else if id == 5 {
+                            if p.extra.show_compositors {
+                                "+ DWM".to_owned()
+                            } else {
+                                crate::locale::tr("Apps", "Без ОС").to_owned()
+                            }
                         } else if id == 4 {
                             if p.extra.gpu_memory_breakdown.unwrap_or(c.current != 1) {
                                 crate::locale::tr("+ RAM", "+ ОЗУ").to_owned()
@@ -3128,7 +3138,7 @@ impl Canvas {
                 (
                     5,
                     &s.gpu_rows,
-                    "VRAM",
+                    "VRAM · PDH",
                     crate::locale::tr("Shared", "Из ОЗУ"),
                     colors.gpu,
                 ),
@@ -3153,7 +3163,13 @@ impl Canvas {
                 let column = column.unwrap_or(full);
                 let percent = percent.unwrap_or(full);
                 let right = w - if column { 108 } else { 12 };
-                if full || strip || column || !e[i - 1] || p.extra.blocks.is_some() {
+                if full
+                    || strip
+                    || column
+                    || !e[i - 1]
+                    || p.extra.blocks.is_some()
+                    || (i == 5 && p.extra.gpu_memory_breakdown.unwrap_or(true))
+                {
                     self.rect(12, y, w - 24, 1, colors.tile);
                     self.text(
                         12,
@@ -3167,7 +3183,7 @@ impl Canvas {
                         colors.muted,
                         0,
                     );
-                    self.text(right - 90, y + 1, 90, label, col, 4);
+                    self.text(right - 124, y + 1, 124, label, col, 4);
                     if column {
                         self.text(right, y + 1, 96, extra, colors.muted, 3);
                     }
@@ -3261,7 +3277,7 @@ impl Canvas {
                     }
                     y += if full { 22 } else { 19 };
                 }
-                if i == 5 {
+                if i == 5 && p.extra.show_compositors {
                     for r in rows.iter().filter(|r| r.compositor()) {
                         let label = if r.name.eq_ignore_ascii_case("csrss.exe")
                             || r.name.eq_ignore_ascii_case("csrss")
@@ -3437,12 +3453,14 @@ impl Canvas {
                     let before = y;
                     if !strip && e[4] {
                         y += 4;
-                        let vram_over = s
-                            .game_memory
-                            .local_bytes
-                            .zip(s.game_memory.budget_bytes)
-                            .is_some_and(|(used, limit)| limit > 0 && used > limit);
-                        self.text(12, y, 90, "VRAM", colors.gpu, 1);
+                        let vram_over = s.over_budget();
+                        let label = match (s.video, s.capacity) {
+                            (Some(v), Some(cap)) if cap > 0 && v <= cap => {
+                                format!("VRAM  {:.0}%", v as f64 * 100. / cap as f64)
+                            }
+                            _ => "VRAM".to_owned(),
+                        };
+                        self.text(12, y, 104, &label, colors.gpu, 1);
                         self.text(
                             104,
                             y,
@@ -3459,11 +3477,39 @@ impl Canvas {
                             self.text(12, y, w / 2 - 12, &shared, colors.muted, 0);
                             self.text(w / 2, y, w / 2 - 12, &total, colors.gpu, 3);
                             y += 20;
+                            let free = s.free_vram().map_or_else(|| "—".into(), size);
+                            let delta = match s.eviction_delta {
+                                None => "—".to_owned(),
+                                Some(0) => "0".to_owned(),
+                                Some(n) if n < 1 << 20 => {
+                                    crate::locale::tr("<1 MiB", "<1 МиБ").to_owned()
+                                }
+                                Some(n) => size(n),
+                            };
+                            let pressure = s.budget_pressure();
+                            self.text(
+                                12,
+                                y,
+                                w / 2 - 12,
+                                &crate::local_format!("Free {}", "Своб. {}", free),
+                                colors.ink,
+                                0,
+                            );
+                            self.text(
+                                w / 2,
+                                y,
+                                w / 2 - 12,
+                                &crate::local_format!("Evict Δ {}", "Вытесн. {}", delta),
+                                if pressure {
+                                    colors.warning
+                                } else {
+                                    colors.muted
+                                },
+                                3,
+                            );
+                            y += 20;
                             let game = s.game_memory;
-                            let over = game
-                                .local_bytes
-                                .zip(game.budget_bytes)
-                                .is_some_and(|(used, limit)| used > limit);
+                            let over = vram_over || pressure;
                             let usage = match (game.local_bytes, game.budget_bytes) {
                                 (Some(used), Some(limit)) => crate::local_format!(
                                     "{:.2} / {:.2} GiB",
@@ -3490,6 +3536,27 @@ impl Canvas {
                                 3,
                             );
                             y += 22;
+                            if over {
+                                self.text(
+                                    12,
+                                    y,
+                                    w - 24,
+                                    if vram_over {
+                                        crate::locale::tr(
+                                            "Game over VRAM budget",
+                                            "Бюджет VRAM игры превышен",
+                                        )
+                                    } else {
+                                        crate::locale::tr(
+                                            "Near budget · evictions rising",
+                                            "Мало запаса · растут вытеснения",
+                                        )
+                                    },
+                                    colors.warning,
+                                    0,
+                                );
+                                y += 20;
+                            }
                         }
                     }
                     drew_section |= y > before;
@@ -4741,6 +4808,7 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
                 p.extra.gpu_memory_breakdown =
                     Some(!p.extra.gpu_memory_breakdown.unwrap_or(c.current != 1));
             }
+            5 if (170..262).contains(&x) => p.extra.show_compositors = !p.extra.show_compositors,
             14 => adjust(p, 14, c.current == 2),
             15 => p.sensors = !p.sensors,
             _ => p.enabled[id] = !p.enabled[id],
@@ -4930,6 +4998,7 @@ fn example_data() -> Snapshot {
         gpu_busy: Some(93.),
         video: Some(3 << 30),
         gpu_shared: Some(512 << 20),
+        eviction_delta: Some(0),
         game_memory: crate::wddm::ProcessMemory {
             local_bytes: Some(2 << 30),
             budget_bytes: Some(10 << 30),
@@ -4990,6 +5059,51 @@ fn example_data() -> Snapshot {
     }
     data
 }
+#[test]
+fn vram_panel_respects_compositor_filter_and_pressure_in_both_languages() {
+    let canvas = Canvas::new(null_mut()).unwrap();
+    let mut c = Config::default();
+    c.layouts[0].enabled[5] = true;
+    c.layouts[0].enabled[4] = true;
+    let mut s = example_data();
+    s.video = Some(11136 << 20);
+    s.capacity = Some(12096 << 20);
+    s.gpu_shared = Some(788 << 20);
+    s.game_memory.local_bytes = Some(5386 << 20);
+    s.game_memory.budget_bytes = Some(11346 << 20);
+    s.eviction_delta = Some(0);
+    let mut view = FrameView::new();
+    let frames: Vec<_> = (0..150).map(|k| 8.0 + (k % 7) as f64 / 10.).collect();
+    view.update(1, 0, &frames, &frames, true);
+    for (i, lang) in [
+        crate::locale::Language::Russian,
+        crate::locale::Language::English,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        c.language = lang;
+        lang.activate();
+        c.layouts[0].extra.show_compositors = false;
+        s.gpu_rows[0].bytes = Some(8612 << 20);
+        s.game_memory.local_bytes = Some(5386 << 20);
+        s.eviction_delta = Some(0);
+        let (w, h) = canvas.overlay(&c, &s, 1, "DXGI ETW", &view, "");
+        save_preview(&canvas, 600 + i, w, h);
+        let (sw, sh) = canvas.settings(&c, false, "", &[], false, "");
+        save_preview(&canvas, 620 + i, sw, sh);
+        c.layouts[0].extra.show_compositors = true;
+        let (_, with_dwm) = canvas.overlay(&c, &s, 1, "DXGI ETW", &view, "");
+        assert_eq!(with_dwm, h + 19);
+        s.gpu_rows[0].bytes = Some(11000 << 20);
+        s.eviction_delta = Some(987 << 20);
+        s.game_memory.local_bytes = Some(11000 << 20);
+        let (w, h2) = canvas.overlay(&c, &s, 1, "DXGI ETW", &view, "");
+        assert_eq!(h2, with_dwm + 20);
+        save_preview(&canvas, 610 + i, w, h2);
+    }
+}
+
 #[test]
 fn render_profiles() {
     let mut canvas = Canvas::new(null_mut()).unwrap();
@@ -5703,6 +5817,20 @@ fn overlay_waiting_warning_keeps_stable_height() {
         assert_eq!(wait, ok);
         assert!(ok.1 > 0);
     }
+}
+
+#[test]
+fn compositor_toggle_is_persistent_and_per_profile() {
+    let mut cfg = Config::default();
+    let original = cfg.clone();
+    assert!(!cfg.layouts[0].extra.show_compositors);
+    click(&mut cfg, 205, 338);
+    let copy: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+    assert!(copy.layouts[0].extra.show_compositors);
+    assert_eq!(copy.layouts[0].enabled, original.layouts[0].enabled);
+    assert!(!copy.layouts[2].extra.show_compositors);
+    click(&mut cfg, 205, 338);
+    assert_eq!(cfg, original);
 }
 
 #[test]
