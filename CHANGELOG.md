@@ -1,3 +1,19 @@
+# FastestMon 1.6.0 · Preview
+
+- Navigate settings using a sidebar that collapses to icons. Narrow windows can show the preview on its own page.
+- See actual GPU, VRAM, CPU and RAM readings in Overview. Switch the overlay preview between sample data and the existing hardware sampler.
+- Edit per-app visibility and profile assignments, remap shortcuts, and open the layout editor directly from the sidebar.
+- Use separate AVG, 1% Low, 0.1% Low and frame generation controls. Hover over metrics for explanations.
+- Check for updates or open the recordings folder from About. Existing profiles remain compatible.
+
+- Background SDK capture may still undercount FPS or delay updates. Keep the game focused when recording.
+
+## Also included from the 1.5.2 preview
+
+- Drag the right edge, bottom edge or corner to resize Settings and Benchmarks together. Apply saves the size and leaves the current page open. The preview header shows the running version.
+- Toggle AVG FPS directly in each profile. The low FPS selections stay independent and reflect what the overlay actually shows.
+- Keep sign-in launches in the tray even when another copy already owns the profile. A manual relaunch still opens Settings.
+
 # FastestMon 1.5.1 · Preview
 
 - Mark foreground state at packet collection in CSV. Warn in the analyzer when background SDK samples may understate FPS. Existing recordings remain readable.

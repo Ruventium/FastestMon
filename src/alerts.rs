@@ -242,7 +242,11 @@ impl Monitor {
             out.push(alert);
         }
 
-        let ram_pct = (s.total > 0).then(|| s.used as f64 * 100. / s.total as f64);
+        let ram_pct = if s.total > 0 {
+            Some(s.used as f64 * 100. / s.total as f64)
+        } else {
+            None
+        };
         if let Some(alert) = self.evaluate(
             Check {
                 kind: Kind::RamPressure,

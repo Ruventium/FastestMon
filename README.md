@@ -2,15 +2,17 @@
 
 # FastestMon
 
-[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.5.0) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
+[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=release&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.0) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
 
 Lightweight native Windows x64 gaming performance overlay written in Rust with zero game DLL injection.
 
-**Capture** · The optional FastestMon Capture service enables ETW for standard accounts. The backup SDK can delay graph updates by about a second. PawnIO may require administrator rights.
+**Capture** · The optional FastestMon Capture service enables ETW for standard accounts. The backup SDK can delay updates and undercount FPS in the background. Keep the game focused during benchmarks. PawnIO may require administrator rights.
 
-**1.5.0** · Switch between FPS, mean and peak frame time. Click to pin a point on both charts and use the arrow keys to inspect adjacent samples.
+**Charts** · Switch between FPS, mean and peak frame time. Click to pin a point on both charts and use the arrow keys to inspect adjacent samples.
 
-**Layout editor** · Open F10 → Sensors → Layout editor. Drag the seven blocks, use arrows for fine adjustments, then apply.
+**1.6.0 · Settings** · Open Overview for live hardware readings. Switch the preview between Sample and Live. Use App profiles to assign layouts and visibility per game. Apply saves your edits without closing the window.
+
+**Layout editor** · Open F10 → Layout. Drag the seven blocks, use arrows for fine adjustments, then apply.
 
 ## Highlights
 
@@ -27,16 +29,16 @@ Lightweight native Windows x64 gaming performance overlay written in Rust with z
 
 Verified across Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` Zen 2, `Ryzen 5 7500F` Zen 4), and NVIDIA (`RTX 3060`). [Measurements log](docs/RESULTS.md).
 
-## Download [1.5.0](https://github.com/Ruventium/FastestMon/releases/tag/v1.5.0)
+## Download [1.6.0 Preview](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.0)
 
 | Purpose | File |
 |---|---|
-| Per-user or all-users installer | [Installer](https://github.com/Ruventium/FastestMon/releases/download/v1.5.0/FastestMon-1.5.0-windows-x64-setup.exe) |
-| Run without installation | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.5.0/FastestMon-1.5.0-windows-x64-portable.zip) |
-| Single-file PC diagnostics | [Diagnostics](https://github.com/Ruventium/FastestMon/releases/download/v1.5.0/FastestMon-Diagnostics.exe) |
-| Verify downloads (`Get-FileHash`) | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.5.0/SHA256SUMS.txt) |
+| Per-user or all-users installer | [Installer](https://github.com/Ruventium/FastestMon/releases/download/v1.6.0/FastestMon-1.6.0-windows-x64-setup.exe) |
+| Run without installation | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.6.0/FastestMon-1.6.0-windows-x64-portable.zip) |
+| Single-file PC diagnostics | [Diagnostics](https://github.com/Ruventium/FastestMon/releases/download/v1.6.0/FastestMon-Diagnostics.exe) |
+| Verify downloads (`Get-FileHash`) | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.6.0/SHA256SUMS.txt) |
 
-> Current builds are unsigned. The code signing status is documented in [SECURITY.md](SECURITY.md) (verify `v1.5.0` against `SHA256SUMS.txt`). Windowed or borderless fullscreen is recommended; exclusive fullscreen may hide desktop overlays.
+> Current builds are unsigned. The code signing status is documented in [SECURITY.md](SECURITY.md) (verify `v1.6.0` against `SHA256SUMS.txt`). Windowed or borderless fullscreen is recommended; exclusive fullscreen may hide desktop overlays.
 
 ## Quick Start
 

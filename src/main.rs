@@ -44,8 +44,7 @@ use std::{
 };
 use ui::{Action, Canvas};
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT, RECT},
-    Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint},
+    Foundation::{HWND, RECT},
     System::LibraryLoader::GetModuleHandleW,
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
@@ -153,16 +152,17 @@ fn run() -> Result<(), String> {
     let fixed = number("--pid");
     let path = config::file().map_err(|e| e.to_string())?;
     let admin = unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 };
-    let startup_launch = args.iter().any(|v| v == "--startup");
+    let startup_launch = args.iter().any(|v| v == "--startup" || v == "--scheduled");
     let handoff = admin && args.iter().any(|v| v == "--consented");
     let owner = if smoke {
         None
     } else {
-        let claim = if handoff {
-            tray::Instance::claim_after(&path, Duration::from_secs(8))
+        let timeout = if handoff {
+            Duration::from_secs(8)
         } else {
-            tray::Instance::claim(&path)
+            Duration::ZERO
         };
+        let claim = tray::Instance::claim(&path, startup_launch || handoff, timeout);
         let Some(instance) = claim.map_err(|e| e.to_string())? else {
             return Ok(());
         };
@@ -179,7 +179,11 @@ fn run() -> Result<(), String> {
     let mut limiter = limiter::Limiter::new(path.parent().unwrap());
     if !smoke {
         if cfg.elevate && (args.len() == 1 || startup_launch) && !admin {
-            match startup::request_admin(startup_launch) {
+            match startup::request_admin(if startup_launch {
+                startup::Launch::Background
+            } else {
+                startup::Launch::Interactive
+            }) {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(e) if error.is_empty() => error = startup::consent_message(Err(e)),
@@ -201,9 +205,10 @@ fn run() -> Result<(), String> {
         cfg.startup = startup::enabled(&mut cfg.elevate).unwrap_or(false);
     }
     let mut focus = visibility::Focus::default();
-    let mut eligible = false;
+    let mut eligible = fixed.is_some();
     let mut draft = cfg.clone();
-    let mut advanced = false;
+    let mut editor = ui::editor::Editor::default();
+    let mut shell = ui::editor::Shell::new(1168);
     let mut diagnostic: Option<std::process::Child> = None;
     let mut data = Snapshot::default();
     let mut alert_monitor = alerts::Monitor::default();
@@ -420,25 +425,26 @@ fn run() -> Result<(), String> {
         } else {
             hotkeys::Shortcuts::start(window, &cfg)
         };
-        let mut settings =
-            (!startup_launch && !error.is_empty()) || args.iter().any(|v| v == "--settings");
-        if conflict {
-            if error.is_empty() {
-                error = locale::tr(
-                    "Some shortcuts were busy. Select a row to change the active shortcut.",
-                    "Часть клавиш занята. Нажмите на строку, чтобы изменить сочетание.",
-                )
-                .to_owned();
-            }
-            settings = !startup_launch;
+        if conflict && error.is_empty() {
+            error = locale::tr(
+                "Some shortcuts were busy. Select a row to change the active shortcut.",
+                "Часть клавиш занята. Нажмите на строку, чтобы изменить сочетание.",
+            )
+            .to_owned();
         }
+        let mut settings =
+            !startup_launch && (!error.is_empty() || args.iter().any(|v| v == "--settings"));
+        let mut applied_at: Option<Instant> = None;
+        let mut tracking_leave = false;
+        let mut last_panel_frame = None::<Instant>;
         let mut last_mode = None;
         let mut previous = None;
         let mut size = ui::MENU;
-        let mut target = 0;
+        let mut target = fixed.unwrap_or_default();
         let mut anchor = GetForegroundWindow();
         let mut was_editing = false;
         let mut settings_pos: Option<(i32, i32)> = None;
+        let mut resize: Option<(viewport::Resize, viewport::Viewport)> = None;
         let mut analyzer = analysis::AnalyzerState::default();
         let mut update_rx: Option<std::sync::mpsc::Receiver<update::UpdateStatus>> = None;
         let mut renders: usize = 0;
@@ -505,8 +511,25 @@ fn run() -> Result<(), String> {
                 SetForegroundWindow(window);
             }
             let mut action = Action::None;
+            let mut interaction = false;
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                if draft.dragging.is_some()
+                if settings
+                    && matches!(
+                        msg.message,
+                        WM_MOUSEMOVE
+                            | WM_LBUTTONUP
+                            | WM_LBUTTONDOWN
+                            | WM_HOTKEY
+                            | WM_KEYDOWN
+                            | tray::COMMAND
+                    )
+                {
+                    interaction = true;
+                }
+                if matches!(msg.message, WM_LBUTTONDOWN | WM_HOTKEY | WM_KEYDOWN) {
+                    applied_at = None;
+                }
+                if (resize.is_some() || draft.dragging.is_some())
                     && (matches!(
                         msg.message,
                         WM_LBUTTONUP
@@ -517,9 +540,42 @@ fn run() -> Result<(), String> {
                             | tray::COMMAND
                     ) || GetCapture() != window)
                 {
+                    resize = None;
                     draft.dragging = None;
                     if GetCapture() == window {
                         ReleaseCapture();
+                    }
+                }
+                if settings
+                    && draft.dragging.is_none()
+                    && matches!(msg.message, WM_MOUSEMOVE | WM_LBUTTONDOWN)
+                {
+                    let point = (msg.lParam as i16 as i32, (msg.lParam >> 16) as i16 as i32);
+                    if let Some((drag, view)) = resize {
+                        if msg.wParam & 1 == 0 {
+                            resize = None;
+                            ReleaseCapture();
+                        } else if let Some((sx, sy)) = settings_pos {
+                            let mut rect = RECT::default();
+                            if GetWindowRect(window, &mut rect) != 0 {
+                                let relative = (point.0 + rect.left - sx, point.1 + rect.top - sy);
+                                draft.panel_width = drag.width(relative, view);
+                            }
+                            SetCursor(LoadCursorW(null_mut(), drag.cursor()));
+                        }
+                        continue;
+                    }
+                    if let Some(grip) = viewport::Resize::hit(point, size) {
+                        SetCursor(LoadCursorW(null_mut(), grip.cursor()));
+                        if msg.message == WM_LBUTTONDOWN {
+                            let mut rect = RECT::default();
+                            if GetWindowRect(window, &mut rect) != 0 {
+                                settings_pos = Some((rect.left, rect.top));
+                                resize = Some((grip, viewport::Viewport::for_window(window)));
+                                SetCapture(window);
+                            }
+                        }
+                        continue;
                     }
                 }
                 match msg.message {
@@ -575,32 +631,11 @@ fn run() -> Result<(), String> {
                                 }
                                 match next.save(&path) {
                                     Ok(()) => {
-                                        draft.rules.clone_from(&next.rules);
-                                        cfg = next;
-                                    }
-                                    Err(e) => {
-                                        error = e.to_string();
-                                        settings = true;
-                                    }
-                                }
-                            }
-                            tray::APP_PROFILE_AUTO | 112..=114 if !app.is_empty() => {
-                                let mut next = cfg.clone();
-                                if choice == tray::APP_PROFILE_AUTO {
-                                    next.app_profiles.remove(app);
-                                } else {
-                                    next.app_profiles
-                                        .insert(app.clone(), choice - tray::APP_PROFILE_BASE);
-                                }
-                                match next.save(&path) {
-                                    Ok(()) => {
-                                        draft.app_profiles.clone_from(&next.app_profiles);
-                                        if settings && app == &focus.recent {
-                                            draft.editing_app = next
-                                                .app_profiles
-                                                .contains_key(app)
-                                                .then(|| app.clone());
-                                            draft.current = next.profile_for(app);
+                                        // Keep unsaved changes for unrelated games.
+                                        if let Some(&v) = next.rules.get(app) {
+                                            draft.rules.insert(app.clone(), v);
+                                        } else {
+                                            draft.rules.remove(app);
                                         }
                                         cfg = next;
                                     }
@@ -610,8 +645,26 @@ fn run() -> Result<(), String> {
                                     }
                                 }
                             }
+                            tray::APP_PROFILE_AUTO | 112..=114 if !settings && !app.is_empty() => {
+                                let mut next = cfg.clone();
+                                if choice == tray::APP_PROFILE_AUTO {
+                                    next.app_profiles.remove(app);
+                                } else {
+                                    next.app_profiles
+                                        .insert(app.clone(), choice - tray::APP_PROFILE_BASE);
+                                }
+                                match next.save(&path) {
+                                    Ok(()) => {
+                                        cfg = next;
+                                    }
+                                    Err(e) => {
+                                        error = e.to_string();
+                                        settings = true;
+                                    }
+                                }
+                            }
                             tray::ADMIN if !admin && !settings && recording.is_none() => {
-                                match startup::request_admin(false) {
+                                match startup::request_admin(startup::Launch::Interactive) {
                                     Ok(true) => break 'main,
                                     result => {
                                         draft = cfg.edit_for(&focus.recent);
@@ -705,7 +758,7 @@ fn run() -> Result<(), String> {
                     WM_KEYDOWN if settings && msg.wParam == VK_ESCAPE as usize => {
                         if analyzer.active {
                             analyzer.active = false;
-                        } else {
+                        } else if !editor.leave_preview() {
                             action = Action::Cancel;
                         }
                     }
@@ -742,10 +795,40 @@ fn run() -> Result<(), String> {
                         let y = (msg.lParam >> 16) as i16 as i32 * ui::MENU.1 / size.1;
                         ui::benchmarks_hover(&mut analyzer, x, y);
                     }
+                    windows_sys::Win32::UI::Controls::WM_MOUSELEAVE => {
+                        tracking_leave = false;
+                        editor.hover(shell, -1, -1);
+                    }
+                    WM_MOUSEMOVE if settings => {
+                        if !tracking_leave {
+                            tracking_leave = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: window,
+                                dwHoverTime: 0,
+                            }) != 0;
+                        }
+                        editor.hover(
+                            shell,
+                            msg.lParam as i16 as i32 * shell.width / size.0,
+                            (msg.lParam >> 16) as i16 as i32 * ui::MENU.1 / size.1,
+                        );
+                    }
                     WM_LBUTTONDOWN if settings => {
-                        let x = msg.lParam as i16 as i32 * ui::MENU.0 / size.0;
+                        let width = if analyzer.active {
+                            ui::MENU.0
+                        } else {
+                            shell.width
+                        };
+                        let x = msg.lParam as i16 as i32 * width / size.0;
                         let y = (msg.lParam >> 16) as i16 as i32 * ui::MENU.1 / size.1;
-                        if ui::is_header_drag(analyzer.active, x, y)
+                        let drag = if analyzer.active {
+                            ui::benchmark_drag(x, y)
+                        } else {
+                            shell.draggable(x, y)
+                        };
+                        if drag
+                            && !(shell.preview == 0 && editor.full_preview() && !analyzer.active)
                             && GetKeyState(VK_LBUTTON as i32) < 0
                         {
                             ReleaseCapture();
@@ -759,14 +842,8 @@ fn run() -> Result<(), String> {
                         if analyzer.active {
                             action = ui::benchmarks_click(&mut analyzer, x, y);
                         } else {
-                            if (draft.general || draft.sensor_page)
-                                && (366..464).contains(&x)
-                                && (12..44).contains(&y)
-                            {
-                                advanced = false;
-                            }
                             let editing_key = draft.listening.is_some();
-                            action = ui::menu_click(&mut draft, x, y, advanced);
+                            action = editor.click(shell, &mut draft, &focus.history, x, y);
                             if draft.dragging.is_some() {
                                 SetCapture(window);
                             }
@@ -786,8 +863,10 @@ fn run() -> Result<(), String> {
             }
             match action {
                 Action::Exit => break,
-                Action::Page => advanced = !advanced,
-                Action::SensorPage => advanced = false,
+                Action::Update => {
+                    PostMessageW(window, tray::COMMAND, tray::UPDATE, 0);
+                }
+                Action::SensorPage => editor.advanced = false,
                 Action::Benchmarks => {
                     analyzer.active = true;
                     analyzer.refresh(path.parent().unwrap());
@@ -887,11 +966,20 @@ fn run() -> Result<(), String> {
                                 alert_monitor.reset();
                             }
                             cfg = candidate;
-                            settings = false;
-                            visible = true;
+                            if draft
+                                .editing_app
+                                .as_ref()
+                                .is_some_and(|app| !cfg.app_profiles.contains_key(app))
+                            {
+                                draft.editing_app = None;
+                                draft.current = cfg.current;
+                            }
+                            // Keep the draft's open page and per-game context. Esc now
+                            // discards only changes since the last successful commit.
+                            applied_at = settings.then(Instant::now);
                             error.clear();
                             if prompt {
-                                match startup::request_admin(false) {
+                                match startup::request_admin(startup::Launch::Settings) {
                                     Ok(true) => break 'main,
                                     result => {
                                         draft = cfg.edit_for(&focus.recent);
@@ -1043,41 +1131,55 @@ fn run() -> Result<(), String> {
             } else {
                 cfg.profile_for(&focus.recent)
             };
-            let profile = &cfg.layouts[mode];
-            let request = (smoke || recording.is_some() || visible && !settings && !display_off)
-                .then(|| {
-                    (
-                        allowed
-                            && (smoke
-                                || recording.is_some()
-                                || (profile.sensors
-                                    && profile.extra.sensor_fields.gpu_requested())),
-                        profile.extra.gpu.clone(),
+            // The preview borrows the ordinary sampler. A recording always owns
+            // the capture profile, even while the user edits another layout.
+            let sampling =
+                settings && !analyzer.active && editor.sampling(shell) && !display_off && !smoke;
+            let preview = sampling && recording.is_none();
+            let profile = if preview {
+                &draft.layouts[draft.current]
+            } else {
+                &cfg.layouts[mode]
+            };
+            let sensor_mode = if preview { draft.current } else { mode };
+            let request =
+                (smoke || recording.is_some() || sampling || visible && !settings && !display_off)
+                    .then(|| {
                         (
-                            profile.extra.driver,
-                            profile.sensors
-                                && profile.extra.driver != 1
-                                && profile.extra.sensor_fields.needs_wddm(),
-                        ),
-                        allowed
-                            && (smoke
+                            allowed
+                                && (smoke
+                                    || recording.is_some()
+                                    || (profile.sensors
+                                        && profile.extra.sensor_fields.gpu_requested())),
+                            profile.extra.gpu.clone(),
+                            (
+                                profile.extra.driver,
+                                profile.sensors
+                                    && profile.extra.driver != 1
+                                    && profile.extra.sensor_fields.needs_wddm(),
+                            ),
+                            allowed
+                                && (smoke
+                                    || recording.is_some()
+                                    || (profile.enabled[6]
+                                        && profile.extra.cpu_sensors.unwrap_or(sensor_mode != 1)
+                                        && profile.extra.sensor_fields.cpu_requested())),
+                            smoke || profile.enabled[5],
+                            smoke || profile.enabled[13],
+                            if smoke
                                 || recording.is_some()
-                                || (profile.enabled[6]
-                                    && profile.extra.cpu_sensors.unwrap_or(mode != 1)
-                                    && profile.extra.sensor_fields.cpu_requested())),
-                        smoke || profile.enabled[5],
-                        smoke || profile.enabled[13],
-                        if smoke
-                            || recording.is_some()
-                            || (profile.enabled[4]
-                                && profile.extra.gpu_memory_breakdown.unwrap_or(mode != 1))
-                        {
-                            target
-                        } else {
-                            0
-                        },
-                    )
-                });
+                                || (profile.enabled[4]
+                                    && profile
+                                        .extra
+                                        .gpu_memory_breakdown
+                                        .unwrap_or(sensor_mode != 1))
+                            {
+                                target
+                            } else {
+                                0
+                            },
+                        )
+                    });
             if last_request != request {
                 let _ = control.send(request.clone());
                 // A previous game's readings must never appear in the new game's CSV.
@@ -1085,7 +1187,7 @@ fn run() -> Result<(), String> {
                     || last_request
                         .as_ref()
                         .zip(request.as_ref())
-                        .is_some_and(|(a, b)| a.6 != b.6 || a.1 != b.1)
+                        .is_some_and(|(a, b)| a.6 != b.6 || a.1 != b.1 || a.2 != b.2)
                 {
                     data = Snapshot::default();
                 }
@@ -1093,9 +1195,8 @@ fn run() -> Result<(), String> {
             }
             let active = smoke
                 || recording.is_some()
-                || visible
-                    && !display_off
-                    && !settings
+                || ((visible && !settings && !display_off)
+                    || (sampling && editor.showing_live(shell) && eligible && target != 0))
                     && (profile.lows
                         || profile.extra.stutter_ms > 0
                         || profile.extra.display_latency
@@ -1404,18 +1505,30 @@ fn run() -> Result<(), String> {
                 last_mode = Some((settings, visible, alpha));
             }
             if !settings {
-                advanced = false;
+                if was_editing {
+                    editor = ui::editor::Editor::default();
+                }
                 analyzer.active = false;
             }
-            let viewport = viewport::Viewport::for_preference(anchor, profile.extra.monitor);
+            let viewport = if settings && let Some((x, y)) = settings_pos {
+                viewport::Viewport::at((x + 24, y + 24)).unwrap_or_else(|| {
+                    settings_pos = None;
+                    viewport::Viewport::for_preference(anchor, profile.extra.monitor)
+                })
+            } else {
+                viewport::Viewport::for_preference(anchor, profile.extra.monitor)
+            };
             if diagnostic
                 .as_mut()
                 .is_some_and(|child| !matches!(child.try_wait(), Ok(None)))
             {
                 diagnostic = None;
             }
+            let applied = settings
+                && error.is_empty()
+                && applied_at.is_some_and(|at| at.elapsed() < Duration::from_millis(1400));
             let state = (
-                settings,
+                (settings, applied, settings_pos),
                 visible,
                 mode,
                 target,
@@ -1432,7 +1545,8 @@ fn run() -> Result<(), String> {
                 ),
                 (
                     settings.then(|| draft.clone()),
-                    advanced,
+                    settings.then(|| editor.clone()),
+                    update_rx.is_some(),
                     analyzer.active,
                     analyzer.revision,
                     diagnostic.is_some(),
@@ -1444,8 +1558,17 @@ fn run() -> Result<(), String> {
             if display_off && !smoke {
                 previous = None;
             }
-            if (settings || visible) && (smoke || !display_off && previous.as_ref() != Some(&state))
+            // Sample and record every packet. Limit only the heavy settings
+            // redraw, and never postpone clicks, navigation or resizing.
+            let throttle = sampling
+                && was_editing
+                && !interaction
+                && previous.is_some()
+                && last_panel_frame.is_some_and(|at| at.elapsed() < Duration::from_millis(100));
+            if (settings || visible)
+                && (smoke || !display_off && !throttle && previous.as_ref() != Some(&state))
             {
+                last_panel_frame = settings.then(Instant::now);
                 previous = Some(state);
                 let effective = if mode == cfg.current {
                     std::borrow::Cow::Borrowed(&cfg)
@@ -1454,20 +1577,38 @@ fn run() -> Result<(), String> {
                     c.current = mode;
                     std::borrow::Cow::Owned(c)
                 };
+                if settings && !analyzer.active {
+                    shell = ui::editor::Shell::new(viewport.editor_width(draft.panel_width));
+                    if shell.preview > 0 {
+                        editor.leave_preview();
+                    }
+                }
                 let draw = |canvas: &Canvas| {
                     if settings {
                         if analyzer.active {
                             canvas.benchmarks(&draft, &analyzer)
                         } else {
-                            canvas.settings(
+                            canvas.panel(
                                 &draft,
-                                advanced,
-                                package_status,
-                                &keys.labels(&cfg, &draft),
-                                if error.is_empty() && recording.is_some() {
-                                    &summary
-                                } else {
-                                    &error
+                                &ui::editor::Panel {
+                                    shell,
+                                    editor: &editor,
+                                    package: package_status,
+                                    keys: &keys.labels(&cfg, &draft),
+                                    applied,
+                                    updating: update_rx.is_some(),
+                                    error: if error.is_empty() && recording.is_some() {
+                                        &summary
+                                    } else {
+                                        &error
+                                    },
+                                    feed: sampling.then_some(ui::editor::Feed {
+                                        data: &data,
+                                        target,
+                                        source: &source,
+                                        view: &view,
+                                        summary: &summary,
+                                    }),
                                 },
                             )
                         }
@@ -1482,23 +1623,22 @@ fn run() -> Result<(), String> {
                         )
                     }
                 };
-                let dims = draw(&canvas);
-                let (mut x, mut y, fit) =
-                    viewport.place(&effective.layouts[effective.current], settings, dims);
-                if settings && let Some((sx, sy)) = settings_pos {
-                    let mid = POINT {
-                        x: sx + fit.0 / 2,
-                        y: sy + 24,
-                    };
-                    if !MonitorFromPoint(mid, MONITOR_DEFAULTTONULL).is_null() {
-                        x = sx;
-                        y = sy;
+                let dims = if settings {
+                    if analyzer.active {
+                        ui::MENU
                     } else {
-                        settings_pos = None;
+                        (shell.width, ui::MENU.1)
                     }
-                }
+                } else {
+                    draw(&canvas)
+                };
+                let (x, y, fit) = if settings {
+                    viewport.panel(settings_pos, draft.panel_width, dims)
+                } else {
+                    viewport.overlay(&effective.layouts[effective.current], dims)
+                };
                 size = fit;
-                if canvas.prepare(dims, fit)? {
+                if canvas.prepare(dims, fit)? || settings {
                     draw(&canvas);
                 }
                 SetWindowPos(

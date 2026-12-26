@@ -275,7 +275,7 @@ fn avg_opt<I: Iterator<Item = f64>>(it: I) -> Option<f64> {
         sum += v;
         n += 1;
     }
-    (n > 0).then(|| sum / n as f64)
+    if n > 0 { Some(sum / n as f64) } else { None }
 }
 
 fn avg_opt_u64<I: Iterator<Item = u64>>(it: I) -> Option<u64> {

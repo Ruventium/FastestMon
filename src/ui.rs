@@ -1,3 +1,5 @@
+#[path = "editor.rs"]
+pub mod editor;
 pub use crate::frame_view::FrameView;
 use crate::theme::{Palette, Theme, rgb};
 use crate::{config::*, metrics::*};
@@ -32,6 +34,7 @@ pub struct Canvas {
     dc: HDC,
     palette: std::cell::Cell<Palette>,
     bitmap: HBITMAP,
+    icons: HFONT,
     old: HGDIOBJ,
     fonts: [[HFONT; 3]; 2],
     custom_font: std::cell::RefCell<(String, Option<[HFONT; 3]>)>,
@@ -57,6 +60,7 @@ impl Canvas {
             let c = Self {
                 dc,
                 bitmap,
+                icons: crate::font::create_named(17, 0, "Segoe MDL2 Assets"),
                 old,
                 fonts,
                 custom_font: std::cell::RefCell::new((String::new(), None)),
@@ -252,78 +256,41 @@ impl Canvas {
             track,
         );
     }
-    pub fn settings(
+    #[cfg(test)]
+    fn settings(
         &self,
         c: &Config,
         advanced: bool,
-        package_status: &str,
+        package: &str,
         keys: &[String],
+        applied: bool,
         error: &str,
     ) -> (i32, i32) {
-        let colors = c.theme.palette(c.accent);
-        self.palette.set(colors);
-        self.select_font(c);
+        let mut editor = editor::Editor::default();
+        editor.advanced = advanced;
+        self.panel(
+            c,
+            &editor::Panel {
+                shell: editor::Shell {
+                    width: 976,
+                    nav: 0,
+                    left: 0,
+                    preview: 336,
+                },
+                editor: &editor,
+                package,
+                keys,
+                applied,
+                error,
+                feed: None,
+                updating: false,
+            },
+        )
+    }
+
+    fn controls(&self, c: &Config, advanced: bool, package_status: &str, error: &str) {
+        let colors = self.palette.get();
         let accent = colors.accent;
-        self.rect(0, 0, MENU.0, MENU.1, colors.bg);
-        self.text(
-            20,
-            12,
-            144,
-            crate::locale::tr("Settings", "Настройки"),
-            colors.ink,
-            2,
-        );
-        for (x, width, label, selected) in [
-            (
-                164,
-                106,
-                if c.general {
-                    crate::locale::tr("‹ Profiles", "‹ Профили")
-                } else {
-                    crate::locale::tr("General", "Общие")
-                },
-                c.general,
-            ),
-            (
-                280,
-                76,
-                crate::locale::tr("Sensors", "Датчики"),
-                c.sensor_page,
-            ),
-            (
-                366,
-                98,
-                if advanced && !c.general && !c.sensor_page {
-                    crate::locale::tr("‹ Basic", "‹ Основные")
-                } else {
-                    crate::locale::tr("Details", "Подробнее")
-                },
-                advanced && !c.general && !c.sensor_page,
-            ),
-            (
-                476,
-                144,
-                crate::locale::tr("Diagnostics", "Диагностика"),
-                false,
-            ),
-        ] {
-            self.pill(
-                x,
-                12,
-                width,
-                32,
-                10,
-                if selected { accent } else { colors.tile },
-            );
-            self.text(
-                x + 4,
-                17,
-                width - 8,
-                label,
-                if selected { colors.bg } else { accent },
-                7,
-            );
-        }
         if c.general && c.alerts_page {
             self.alerts_settings(c, error);
         } else if c.general {
@@ -600,35 +567,21 @@ impl Canvas {
                 }
                 for (id, (x, y)) in CONTROLS.iter().copied().enumerate() {
                     let (name, active) = match id {
-                        14 => (
-                            crate::locale::tr("FPS statistics", "Статистика FPS"),
-                            p.lows,
-                        ),
+                        14 => ("AVG FPS", p.lows && !p.extra.hide_avg),
                         15 => (crate::locale::tr("GPU sensors", "Датчики GPU"), p.sensors),
                         _ => (features()[id], p.enabled[id]),
                     };
                     self.text(
                         x,
                         y,
-                        if matches!(id, 0 | 2 | 4 | 14) {
-                            145
-                        } else {
-                            244
-                        },
+                        if matches!(id, 0 | 2 | 4) { 145 } else { 244 },
                         name,
                         if active { colors.ink } else { colors.muted },
                         0,
                     );
-                    if matches!(id, 0 | 2 | 4 | 14) {
+                    if matches!(id, 0 | 2 | 4) {
                         let value = if id == 0 {
                             crate::local_format!("{} ms", "{} мс", p.readout_ms)
-                        } else if id == 14 {
-                            match p.extra.frame_generation {
-                                0 => crate::locale::tr("FG Auto", "FG Авто").into(),
-                                1 => crate::locale::tr("FG Off", "FG Выкл").into(),
-                                n if n < 0 => format!("FG ÷{}", n.unsigned_abs()),
-                                n => format!("FG ×{n}"),
-                            }
                         } else if id == 4 {
                             if p.extra.gpu_memory_breakdown.unwrap_or(c.current != 1) {
                                 crate::locale::tr("+ RAM", "+ ОЗУ").to_owned()
@@ -759,41 +712,38 @@ impl Canvas {
                 }
             }
             if !advanced && !c.sensor_page {
-                for (i, title) in crate::hotkeys::titles().into_iter().enumerate() {
-                    let x = 20 + 310 * (i % 2) as i32;
-                    let y = 474 + 24 * (i / 2) as i32;
-                    let listening = c.listening == Some(i);
-                    let shortcut = if listening {
-                        crate::locale::tr("Press keys…", "Нажмите…").to_owned()
-                    } else {
-                        keys.get(i)
-                            .cloned()
-                            .unwrap_or_else(|| crate::hotkeys::requested(c, i).label())
-                    };
-                    self.text(x, y, 146, title, colors.muted, 0);
-                    self.pill(
-                        x + 149,
-                        y,
-                        141,
-                        22,
-                        9,
-                        if listening { accent } else { colors.tile },
-                    );
+                for (i, (label, on)) in [
+                    ("1% Low", p.lows && !p.extra.hide_one),
+                    (
+                        crate::locale::tr("0.1% Low", "0,1% Low"),
+                        p.lows && !p.extra.hide_tenth,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let x = 20 + 204 * i as i32;
+                    self.pill(x, 478, 192, 52, 14, colors.panel);
                     self.text(
-                        x + 152,
-                        y,
-                        135,
-                        &shortcut,
-                        if listening {
-                            colors.bg
-                        } else if shortcut == crate::locale::tr("In use", "Занято") {
-                            colors.warning
-                        } else {
-                            colors.ink
-                        },
-                        6,
+                        x + 14,
+                        493,
+                        124,
+                        label,
+                        if on { colors.ink } else { colors.muted },
+                        1,
                     );
+                    self.switch_on(x + 142, 494, on, accent, colors.panel);
                 }
+                let fg = match p.extra.frame_generation {
+                    0 => crate::locale::tr("Auto", "Авто").to_owned(),
+                    1 => crate::locale::tr("Off", "Выкл").to_owned(),
+                    n if n < 0 => format!("÷{}", n.unsigned_abs()),
+                    n => format!("×{n}"),
+                };
+                self.pill(428, 478, 192, 52, 14, colors.panel);
+                self.text(442, 493, 58, "FG", colors.ink, 1);
+                self.round_box((505, 488, 101, 32), 10, colors.tile, colors.panel);
+                self.text(505, 493, 101, &format!("{fg}  ›"), accent, 7);
             }
             if advanced && !c.sensor_page {
                 self.pill(426, 548, 194, 32, 12, colors.tile);
@@ -872,11 +822,6 @@ impl Canvas {
                     410,
                     if !error.is_empty() {
                         error
-                    } else if c.listening.is_some() {
-                        crate::locale::tr(
-                            "Press keys · Backspace resets · Esc cancels",
-                            "Нажмите клавиши · Backspace сброс · Esc отмена",
-                        )
                     } else if let Some(app) = c.editing_app.as_ref() {
                         std::path::Path::new(app)
                             .file_name()
@@ -889,8 +834,8 @@ impl Canvas {
                         )
                     } else {
                         crate::locale::tr(
-                            "Select a shortcut or a timing value to change it.",
-                            "Выберите сочетание клавиш или интервал.",
+                            "Select a time value to adjust the interval.",
+                            "Нажмите на интервал, чтобы изменить его.",
                         )
                     },
                     if error.is_empty() {
@@ -902,10 +847,19 @@ impl Canvas {
                 );
             }
         }
+    }
+
+    fn footer(&self, applied: bool) {
+        let colors = self.palette.get();
+        let accent = colors.accent;
         for (i, label) in [
             crate::locale::tr("Exit", "Выход"),
             crate::locale::tr("Cancel", "Отмена"),
-            crate::locale::tr("Apply", "Применить"),
+            if applied {
+                crate::locale::tr("Applied", "Применено")
+            } else {
+                crate::locale::tr("Apply", "Применить")
+            },
         ]
         .iter()
         .enumerate()
@@ -928,8 +882,20 @@ impl Canvas {
                 7,
             );
         }
-        self.preview(c);
+    }
+
+    fn resize_grip(&self) -> (i32, i32) {
+        self.grip(MENU.0);
         MENU
+    }
+
+    fn grip(&self, width: i32) {
+        let color = self.palette.get().muted;
+        for row in 0..3 {
+            for col in 0..=row {
+                self.rect(width - 8 - col * 4, MENU.1 - 16 + row * 4, 2, 2, color);
+            }
+        }
     }
 
     /// A dedicated page keeps hardware switches independent of layout controls.
@@ -1499,46 +1465,77 @@ impl Canvas {
         );
     }
 
-    fn preview(&self, c: &Config) {
+    fn preview(&self, c: &Config, p: &editor::Panel, left: i32, width: i32) {
         let colors = self.palette.get();
-        self.rect(640, 0, 336, 646, colors.panel);
-        self.rect(640, 0, 1, 646, colors.tile);
-        self.text(
-            660,
+        let expanded = left == 0;
+        let live = p.editor.live;
+        if !expanded {
+            self.rect(left, 0, width, 646, colors.panel);
+            self.rect(left, 0, 1, 646, colors.tile);
+            self.text(
+                left + 16,
+                18,
+                width - 148,
+                crate::locale::tr("Preview", "Предпросмотр"),
+                colors.ink,
+                1,
+            );
+        }
+        let x = if expanded { 20 } else { left + width - 130 };
+        let w = if expanded { 420 } else { 118 };
+        let label = if live {
+            crate::locale::tr("Live  ›", "Данные ПК  ›")
+        } else {
+            crate::locale::tr("Sample  ›", "Пример  ›")
+        };
+        self.round_box(
+            (x, 12, w, 34),
             10,
-            148,
-            crate::locale::tr("Preview", "Предпросмотр"),
-            colors.ink,
-            1,
-        );
-        self.text(
-            660,
-            32,
-            148,
-            crate::locale::tr("Sample data", "Пример данных"),
-            colors.muted,
-            0,
-        );
-        crate::shape::rounded(
-            self.dc,
-            RECT {
-                left: 816,
-                top: 12,
-                right: 960,
-                bottom: 44,
-            },
-            12,
             colors.tile,
-            colors.panel,
+            if expanded { colors.bg } else { colors.panel },
         );
         self.text(
-            822,
-            17,
-            132,
-            crate::locale::tr("Benchmarks", "Замеры"),
-            colors.accent,
+            x,
+            18,
+            w,
+            label,
+            if live { colors.memory } else { colors.accent },
             7,
         );
+        let right = left + width - 16;
+        let layout = &c.layouts[c.current];
+        if live {
+            if let Some(feed) = &p.feed {
+                self.fitted_preview(layout, left, right, || {
+                    self.overlay(
+                        c,
+                        feed.data,
+                        feed.target,
+                        feed.source,
+                        feed.view,
+                        feed.summary,
+                    )
+                });
+            }
+        } else {
+            self.sample_preview(c, left, right);
+        }
+        self.palette.set(colors);
+        let note = if live && p.feed.as_ref().is_none_or(|feed| feed.view.mean.is_none()) {
+            crate::locale::tr("FPS needs an active game", "Для FPS нужна активная игра").to_owned()
+        } else {
+            crate::local_format!(
+                "{}  ·  {}%  ·  Opacity {}%",
+                "{}  ·  {}%  ·  Плотность {}%",
+                modes()[c.current],
+                layout.scale,
+                layout.opacity
+            )
+        };
+        self.text(left + 16, 607, width - 32, &note, colors.muted, 0);
+    }
+
+    fn sample_preview(&self, c: &Config, left: i32, right: i32) {
         let layout = &c.layouts[c.current];
         let data = example_data();
         let mut view = FrameView::new();
@@ -1575,7 +1572,17 @@ impl Canvas {
                 layout.extra.stutter_ms
             ));
         }
-        let render = || self.overlay(c, &data, 1, "DXGI ETW", &view, &summary);
+        self.fitted_preview(layout, left, right, || {
+            self.overlay(c, &data, 1, "DXGI ETW", &view, &summary)
+        });
+    }
+    fn fitted_preview(
+        &self,
+        layout: &Layout,
+        left: i32,
+        right: i32,
+        render: impl Fn() -> (i32, i32),
+    ) {
         // Measure without painting, then render with the same GDI path as the
         // overlay. Keep the preview inside the card even on mixed DPI screens.
         unsafe {
@@ -1587,10 +1594,10 @@ impl Canvas {
             let (w, h) = render();
             RestoreDC(self.dc, saved);
             let scale = (layout.scale as f64 / 100.)
-                .min(304. / w as f64)
+                .min((right - left - 16) as f64 / w as f64)
                 .min(542. / h as f64);
             let (pw, ph) = ((w as f64 * scale) as i32, (h as f64 * scale) as i32);
-            let x = if layout.right { 960 - pw } else { 656 };
+            let x = if layout.right { right - pw } else { left + 16 };
             let y = if layout.bottom { 598 - ph } else { 56 };
             let mut pts = [
                 POINT { x, y },
@@ -1615,24 +1622,11 @@ impl Canvas {
                 pts[1].y - pts[0].y,
                 null_mut(),
             );
+            SetWindowOrgEx(self.dc, 0, 0, null_mut());
             SetViewportOrgEx(self.dc, pts[0].x, pts[0].y, null_mut());
             render();
             RestoreDC(self.dc, saved);
         }
-        self.text(
-            656,
-            608,
-            300,
-            &crate::local_format!(
-                "{}  ·  {}%  ·  Opacity {}%",
-                "{}  ·  {}%  ·  Непрозрачность {}%",
-                modes()[c.current],
-                layout.scale,
-                layout.opacity
-            ),
-            colors.muted,
-            0,
-        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1862,7 +1856,7 @@ impl Canvas {
                 colors.muted,
                 6,
             );
-            return MENU;
+            return self.resize_grip();
         };
 
         // Hero Title Strip
@@ -2750,7 +2744,7 @@ impl Canvas {
             if state.pinned { accent } else { colors.muted },
             6,
         );
-        MENU
+        self.resize_grip()
     }
     pub fn overlay(
         &self,
@@ -3731,6 +3725,7 @@ impl Drop for Canvas {
         unsafe {
             SelectObject(self.dc, self.old);
             DeleteObject(self.bitmap);
+            DeleteObject(self.icons);
             for f in self.fonts.into_iter().flatten() {
                 DeleteObject(f);
             }
@@ -4085,7 +4080,7 @@ unsafe fn stroke_series(
     }
 }
 pub enum Action {
-    Page,
+    Update,
     SensorPage,
     Diagnostic,
     Benchmarks,
@@ -4095,25 +4090,23 @@ pub enum Action {
     Exit,
     None,
 }
-pub fn is_header_drag(analyzer_active: bool, x: i32, y: i32) -> bool {
-    if !(0..48).contains(&y) {
-        return false;
-    }
-    let in_btn_y = (12..42).contains(&y);
-    if analyzer_active {
-        !(in_btn_y
+pub fn benchmark_drag(x: i32, y: i32) -> bool {
+    (0..48).contains(&y)
+        && !((12..42).contains(&y)
             && ((20..150).contains(&x)
                 || (160..200).contains(&x)
                 || (406..446).contains(&x)
                 || (458..578).contains(&x)
                 || (588..710).contains(&x)
                 || (720..858).contains(&x)))
-    } else {
-        !((12..44).contains(&y)
-            && ((164..308).contains(&x)
-                || (280..464).contains(&x)
-                || (476..620).contains(&x)
-                || (816..960).contains(&x)))
+}
+
+fn footer(x: i32, y: i32) -> Action {
+    match (x, y) {
+        (20..212, 590..626) => Action::Exit,
+        (224..416, 590..626) => Action::Cancel,
+        (428..620, 590..626) => Action::Apply,
+        _ => Action::None,
     }
 }
 fn nearest_bin(s: &crate::analysis::SessionData, fraction: f64) -> usize {
@@ -4370,13 +4363,10 @@ fn options(p: &Layout, full: bool) -> [(&'static str, String); 16] {
             crate::locale::tr("RAM share", "Доля RAM"),
             flag(e.ram_percent.unwrap_or(full)),
         ),
-        (
-            crate::locale::tr("Average FPS", "Средний FPS"),
-            flag(!e.hide_avg),
-        ),
+        ("AVG FPS", flag(p.lows && !e.hide_avg)),
         (
             crate::locale::tr("FPS lows", "Низкие FPS"),
-            match (e.hide_one, e.hide_tenth) {
+            match (!p.lows || e.hide_one, !p.lows || e.hide_tenth) {
                 (false, false) => crate::locale::tr("Both", "Оба"),
                 (true, false) => crate::locale::tr("0.1%", "0,1%"),
                 (false, true) => "1%",
@@ -4385,6 +4375,33 @@ fn options(p: &Layout, full: bool) -> [(&'static str, String); 16] {
             .into(),
         ),
     ]
+}
+enum StatField {
+    Avg,
+    One,
+    Tenth,
+    CycleLows,
+}
+
+fn stat_field(p: &mut Layout, field: StatField) {
+    // Older profiles have a master switch. Enabling one field starts from
+    // the visible selection, including when that switch masked all three.
+    let e = &mut p.extra;
+    if !p.lows {
+        (e.hide_avg, e.hide_one, e.hide_tenth) = (true, true, true);
+    }
+    match field {
+        StatField::Avg => e.hide_avg = !e.hide_avg,
+        StatField::One => e.hide_one = !e.hide_one,
+        StatField::Tenth => e.hide_tenth = !e.hide_tenth,
+        StatField::CycleLows => {
+            (e.hide_one, e.hide_tenth) = next_value(
+                &[(false, false), (false, true), (true, false), (true, true)],
+                (e.hide_one, e.hide_tenth),
+            )
+        }
+    }
+    p.lows = !(e.hide_one && e.hide_tenth && e.hide_avg);
 }
 fn adjust(p: &mut Layout, id: usize, full: bool) {
     let e = &mut p.extra;
@@ -4402,24 +4419,20 @@ fn adjust(p: &mut Layout, id: usize, full: bool) {
         4 => e.stutter_ms = next_value(&THRESHOLDS, e.stutter_ms),
         5 => e.graph_max = next_value(&LIMITS, e.graph_max),
         6 => e.graph_height = next_value(&HEIGHTS, e.graph_height),
-        7 => p.lows = !p.lows,
+        7 => {
+            p.lows = !p.lows;
+            if p.lows && e.hide_avg && e.hide_one && e.hide_tenth {
+                (e.hide_avg, e.hide_one, e.hide_tenth) = (false, false, false);
+            }
+        }
         8 => e.gpu_rows = (e.gpu_rows + 1) % 11,
         9 => flip(&mut e.shared),
         10 => flip(&mut e.gpu_percent),
         11 => e.ram_rows = (e.ram_rows + 1) % 11,
         12 => flip(&mut e.commit),
         13 => flip(&mut e.ram_percent),
-        14 => {
-            e.hide_avg = !e.hide_avg;
-            p.lows = true;
-        }
-        15 => {
-            (e.hide_one, e.hide_tenth) = next_value(
-                &[(false, false), (false, true), (true, false), (true, true)],
-                (e.hide_one, e.hide_tenth),
-            );
-            p.lows = true;
-        }
+        14 => stat_field(p, StatField::Avg),
+        15 => stat_field(p, StatField::CycleLows),
         _ => {}
     }
 }
@@ -4457,37 +4470,11 @@ pub fn drag_block(c: &mut Config, y: i32) {
 }
 pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
     c.listening = None;
-    if (816..960).contains(&x) && (12..44).contains(&y) {
-        return Action::Benchmarks;
+    if y >= 590 {
+        return footer(x, y);
     }
-    if x >= 640 {
+    if !(0..640).contains(&x) {
         return Action::None;
-    }
-    if (12..44).contains(&y) {
-        return match x {
-            164..270 => {
-                c.general = !c.general;
-                c.alerts_page = false;
-                c.sensor_page = false;
-                Action::None
-            }
-            280..356 => {
-                c.general = false;
-                c.alerts_page = false;
-                c.edit_rows = false;
-                c.edit_blocks = false;
-                c.sensor_page = !c.sensor_page;
-                Action::SensorPage
-            }
-            366..464 => {
-                c.general = false;
-                c.alerts_page = false;
-                c.sensor_page = false;
-                Action::Page
-            }
-            476..620 => Action::Diagnostic,
-            _ => Action::None,
-        };
     }
     if !advanced
         && !c.general
@@ -4589,13 +4576,19 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
         }
         return Action::None;
     }
-    if !advanced
-        && !c.sensor_page
-        && (474..546).contains(&y)
-        && (20..620).contains(&x)
-        && (x - 20) % 310 < 290
-    {
-        c.listening = Some((2 * ((y - 474) / 24) + (x - 20) / 310) as usize);
+    if !advanced && !c.sensor_page && (478..530).contains(&y) {
+        let p = &mut c.layouts[c.current];
+        match x {
+            20..212 => stat_field(p, StatField::One),
+            224..416 => stat_field(p, StatField::Tenth),
+            428..620 => {
+                p.extra.frame_generation = next_value(
+                    &[0, 1, 2, 3, 4, 5, 6, -2, -3, -4, -5, -6],
+                    p.extra.frame_generation,
+                )
+            }
+            _ => {}
+        }
         return Action::None;
     }
     if c.sensor_page && y < 590 {
@@ -4748,13 +4741,7 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
                 p.extra.gpu_memory_breakdown =
                     Some(!p.extra.gpu_memory_breakdown.unwrap_or(c.current != 1));
             }
-            14 if (170..262).contains(&x) => {
-                p.extra.frame_generation = next_value(
-                    &[0, 1, 2, 3, 4, 5, 6, -2, -3, -4, -5, -6],
-                    p.extra.frame_generation,
-                )
-            }
-            14 => p.lows = !p.lows,
+            14 => adjust(p, 14, c.current == 2),
             15 => p.sensors = !p.sensors,
             _ => p.enabled[id] = !p.enabled[id],
         }
@@ -4775,13 +4762,6 @@ pub fn menu_click(c: &mut Config, x: i32, y: i32, advanced: bool) -> Action {
                 _ => (p.right, p.bottom) = (!p.bottom, p.right),
             }
         }
-        590..626 if x % 204 < 192 => {
-            return match x / 204 {
-                0 => Action::Exit,
-                1 => Action::Cancel,
-                _ => Action::Apply,
-            };
-        }
         _ => {}
     }
     Action::None
@@ -4791,7 +4771,7 @@ fn generation_button_cycles_only_the_selected_profile() {
     let mut c = Config::default();
     let initial = c.clone();
     for mode in [1, 2, 3, 4, 5, 6, -2, -3, -4, -5, -6, 0] {
-        click(&mut c, 204, 224);
+        click(&mut c, 510, 504);
         assert_eq!(c.layouts[0].extra.frame_generation, mode);
         assert_eq!(c.layouts[0].lows, initial.layouts[0].lows);
     }
@@ -4817,6 +4797,33 @@ fn profile_speed_buttons_are_independent_from_switches() {
     assert_eq!(c, old);
 }
 #[test]
+fn average_fps_is_independent_of_lows_and_profile() {
+    let mut c = Config::default();
+    let mut stats = crate::benchmark::Statistics::default();
+    stats.update(&[5., 15.], true);
+    for i in 0..3 {
+        c.current = i;
+        let originally_on = c.layouts[i].lows;
+        click(&mut c, 290, 224);
+        let p = &c.layouts[i];
+        assert!(p.lows);
+        let label = stats.selected(&p.extra);
+        if originally_on {
+            assert!(label.starts_with("1%") && !label.contains("AVG"));
+        } else {
+            assert_eq!(label, "AVG 100");
+        }
+        menu_click(&mut c, 380, 385, true);
+        assert_eq!(c.layouts[i].lows, originally_on);
+        if !originally_on {
+            menu_click(&mut c, 380, 428, true);
+            assert!(c.layouts[i].lows);
+            assert!(!stats.selected(&c.layouts[i].extra).contains("AVG"));
+        }
+    }
+}
+
+#[test]
 fn click_targets_match_every_profile() {
     let mut c = Config::default();
     for i in 0..3 {
@@ -4826,7 +4833,12 @@ fn click_targets_match_every_profile() {
             let mut expected = c.clone();
             let p = &mut expected.layouts[i as usize];
             match id {
-                14 => p.lows = !p.lows,
+                14 if p.lows => p.extra.hide_avg = true,
+                14 => {
+                    p.lows = true;
+                    p.extra.hide_one = true;
+                    p.extra.hide_tenth = true;
+                }
                 15 => p.sensors = !p.sensors,
                 _ => p.enabled[id] = !p.enabled[id],
             }
@@ -4869,7 +4881,7 @@ fn monitor_scale_reuses_buffer_and_maps_device_pixels() {
         assert_eq!((end.x, end.y), size);
         assert!(panel.extent.0 >= size.0 && panel.extent.1 >= size.1);
         assert_eq!(
-            panel.settings(&Config::default(), false, "", &[], ""),
+            panel.settings(&Config::default(), false, "", &[], false, ""),
             logical
         );
     }
@@ -4879,7 +4891,7 @@ fn monitor_scale_reuses_buffer_and_maps_device_pixels() {
 fn global_controls_preserve_layout_and_do_not_serialize_ui_state() {
     let mut c = Config::default();
     let original = c.layouts.clone();
-    click(&mut c, 180, 20);
+    editor::select(&mut c, editor::Page::General);
     assert!(c.general && !c.system_font);
     click(&mut c, 520, 73);
     assert!(c.system_font);
@@ -5003,7 +5015,7 @@ fn render_profiles() {
     for i in [0, 1, 2, 3, 5, 4] {
         c.general = i == 5;
         let (w, h) = if i == 5 {
-            canvas.settings(&c, false, "ok", &[], "")
+            canvas.settings(&c, false, "ok", &[], false, "")
         } else if i == 4 {
             c.current = 0;
             view.update(1, 750, &frames, &[], false);
@@ -5018,7 +5030,7 @@ fn render_profiles() {
             physical
         } else if i == 3 {
             c.current = 0;
-            canvas.settings(&c, false, "", &[], "")
+            canvas.settings(&c, false, "", &[], false, "")
         } else {
             c.current = i;
             canvas.overlay(
@@ -5090,7 +5102,7 @@ fn switches_and_themed_frame_graph_at_display_dpi() {
             cfg.accent = accent;
             let colors = cfg.theme.palette(accent);
             let color = colors.accent;
-            canvas.settings(&cfg, false, "ok", &[], "");
+            canvas.settings(&cfg, false, "ok", &[], false, "");
             if accent == 0 {
                 save_preview(&canvas, 10 + i, w, h);
             }
@@ -5110,10 +5122,10 @@ fn switches_and_themed_frame_graph_at_display_dpi() {
             }
         }
         cfg.accent = 0;
-        canvas.settings(&cfg, true, "ok", &[], "");
+        canvas.settings(&cfg, true, "ok", &[], false, "");
         save_preview(&canvas, 20 + i, w, h);
         cfg.general = true;
-        canvas.settings(&cfg, false, "ok", &[], "");
+        canvas.settings(&cfg, false, "ok", &[], false, "");
         save_preview(&canvas, 30 + i, w, h);
         cfg.general = false;
     }
@@ -5137,7 +5149,7 @@ fn themes_and_languages_cover_profiles_and_general_settings() {
             lang.activate();
             for (page, general) in [false, true].into_iter().enumerate() {
                 cfg.general = general;
-                let (w, h) = canvas.settings(&cfg, false, "ok", &[], "");
+                let (w, h) = canvas.settings(&cfg, false, "ok", &[], false, "");
                 assert_eq!(unsafe { GetPixel(canvas.dc, 1, 1) }, rgb(palette.bg));
                 assert_eq!(unsafe { GetPixel(canvas.dc, 650, 5) }, rgb(palette.panel));
                 save_preview(&canvas, 40 + i * 4 + j * 2 + page, w, h);
@@ -5190,7 +5202,7 @@ fn sensor_editor_preserves_identity_and_source_across_reordering() {
     .enumerate()
     {
         lang.activate();
-        canvas.settings(&c, false, "ok", &[], "");
+        canvas.settings(&c, false, "ok", &[], false, "");
         save_preview(&canvas, 130 + i, MENU.0, MENU.1);
         c.theme = Theme::Plum;
     }
@@ -5205,8 +5217,8 @@ fn hardware_options_are_profile_specific_and_render_selected_metrics() {
     let mut c = Config::default();
     let original = c.clone();
     assert!(matches!(
-        menu_click(&mut c, 316, 30, false),
-        Action::SensorPage
+        editor::select(&mut c, editor::Page::Sensors),
+        Action::None
     ));
     assert!(c.sensor_page);
     assert!(matches!(menu_click(&mut c, 40, 160, false), Action::None));
@@ -5240,7 +5252,7 @@ fn hardware_options_are_profile_specific_and_render_selected_metrics() {
     .enumerate()
     {
         lang.activate();
-        assert_eq!(canvas.settings(&c, false, "ok", &[], ""), MENU);
+        assert_eq!(canvas.settings(&c, false, "ok", &[], false, ""), MENU);
         save_preview(&canvas, 100 + index, MENU.0, MENU.1);
     }
     let restored: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
@@ -5260,10 +5272,13 @@ fn advanced_controls_are_local_to_current_profile() {
     assert_eq!(c.layouts[0].extra.driver, 2);
     menu_click(&mut c, 245, 521, true);
     assert!(matches!(
-        menu_click(&mut c, 500, 30, false),
+        editor::select(&mut c, editor::Page::Diagnostic),
         Action::Diagnostic
     ));
-    assert!(matches!(menu_click(&mut c, 400, 30, true), Action::Page));
+    assert!(matches!(
+        editor::select(&mut c, editor::Page::Details),
+        Action::None
+    ));
     assert_eq!(c, original);
     for i in 0..16 {
         let before = options(&c.layouts[0], false);
@@ -5277,7 +5292,7 @@ fn advanced_controls_are_local_to_current_profile() {
     let restored: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
     assert_eq!(restored, c);
     let canvas = Canvas::new(null_mut()).unwrap();
-    assert_eq!(canvas.settings(&restored, true, "ok", &[], ""), MENU);
+    assert_eq!(canvas.settings(&restored, true, "ok", &[], false, ""), MENU);
     if let Some(dir) = std::env::var_os("FASTESTMON_PREVIEW") {
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -5435,16 +5450,18 @@ fn tray_previews_follow_the_active_profile_and_theme() {
 
 #[test]
 fn header_drag_excludes_buttons_and_benchmarks_renders_all_states() {
-    assert!(is_header_drag(false, 80, 26));
-    assert!(is_header_drag(false, 700, 26));
-    assert!(!is_header_drag(false, 212, 26));
-    assert!(!is_header_drag(false, 880, 26));
-    assert!(is_header_drag(true, 300, 26));
-    assert!(!is_header_drag(true, 80, 26));
-    assert!(!is_header_drag(true, 780, 26));
+    let shell = editor::Shell::new(1168);
+    assert!(shell.draggable(80, 26));
+    assert!(!shell.draggable(1050, 26));
+    assert!(benchmark_drag(300, 26));
+    assert!(!benchmark_drag(80, 26));
+    assert!(!benchmark_drag(780, 26));
 
     let mut cfg = Config::default();
-    assert!(matches!(click(&mut cfg, 880, 26), Action::Benchmarks));
+    assert!(matches!(
+        editor::select(&mut cfg, editor::Page::Records),
+        Action::Benchmarks
+    ));
     assert!(matches!(click(&mut cfg, 700, 200), Action::None));
 
     let canvas = Canvas::new(null_mut()).unwrap();
@@ -5721,7 +5738,7 @@ fn alerts_page_controls_and_font_order_persist() {
     let canvas = Canvas::new(null_mut()).unwrap();
 
     // Font cycling on General tab preserves first step to Segoe UI, then installed fonts.
-    menu_click(&mut c, 200, 24, false);
+    editor::select(&mut c, editor::Page::General);
     assert!(c.general && !c.alerts_page);
     menu_click(&mut c, 500, 72, false);
     assert!(c.system_font && c.font_family.is_empty());
@@ -5772,13 +5789,13 @@ fn alerts_page_controls_and_font_order_persist() {
     {
         lang.activate();
         c.theme = theme;
-        assert_eq!(canvas.settings(&c, false, "ok", &[], ""), MENU);
+        assert_eq!(canvas.settings(&c, false, "ok", &[], false, ""), MENU);
         save_preview(&canvas, 103 + idx, MENU.0, MENU.1);
     }
 
     // Exercise custom font rendering cleanly in preview/overlay.
     c.font_family = "Consolas".to_owned();
-    assert_eq!(canvas.settings(&c, false, "ok", &[], ""), MENU);
+    assert_eq!(canvas.settings(&c, false, "ok", &[], false, ""), MENU);
 
     // Navigate back cleanly.
     menu_click(&mut c, 60, 72, false);
@@ -5824,7 +5841,7 @@ fn layout_editor_drag_arrows_and_inheritance() {
     assert_eq!(saved.layouts, c.layouts);
     let canvas = Canvas::new(null_mut()).unwrap();
     crate::locale::Language::Russian.activate();
-    canvas.settings(&c, false, "ok", &[], "");
+    canvas.settings(&c, false, "ok", &[], false, "");
     save_preview(&canvas, 140, MENU.0, MENU.1);
     click(&mut c, 440, 531);
     assert_eq!(c.layouts, old.layouts);

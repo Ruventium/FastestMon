@@ -20,10 +20,13 @@ use windows_sys::Win32::{
 
 pub struct Instance(HANDLE);
 impl Instance {
-    pub fn claim(path: &Path) -> io::Result<Option<Self>> {
-        Self::claim_after(path, std::time::Duration::ZERO)
-    }
-    pub fn claim_after(path: &Path, timeout: std::time::Duration) -> io::Result<Option<Self>> {
+    // Only an interactive second launch is a request to edit settings.
+    // Logon and elevation retries must never wake the current owner.
+    pub fn claim(
+        path: &Path,
+        background: bool,
+        timeout: std::time::Duration,
+    ) -> io::Result<Option<Self>> {
         let start = std::time::Instant::now();
         let mut key = DefaultHasher::new();
         path.to_string_lossy().to_lowercase().hash(&mut key);
@@ -34,6 +37,9 @@ impl Instance {
                 let status = GetLastError();
                 if event.is_null() {
                     if status == ERROR_ACCESS_DENIED {
+                        if background {
+                            return Ok(None);
+                        }
                         // An elevated owner may reject EVENT_ALL_ACCESS. A second
                         // copy only needs to signal the existing settings event.
                         let signal = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
@@ -60,7 +66,7 @@ impl Instance {
                         std::thread::sleep(std::time::Duration::from_millis(40));
                         continue;
                     }
-                    if SetEvent(event) == 0 {
+                    if !background && SetEvent(event) == 0 {
                         return Err(io::Error::last_os_error());
                     }
                     return Ok(None);
@@ -423,22 +429,40 @@ impl Drop for Tray {
 fn second_launch_only_signals_matching_config() {
     let name = format!("FastestMon-test-{}", std::process::id());
     let path = Path::new(&name);
-    let owner = Instance::claim(path).unwrap().unwrap();
+    let owner = Instance::claim(path, false, std::time::Duration::ZERO)
+        .unwrap()
+        .unwrap();
     assert!(!owner.requested());
-    assert!(Instance::claim(path).unwrap().is_none());
+    assert!(
+        Instance::claim(path, true, std::time::Duration::ZERO)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!owner.requested());
+    assert!(
+        Instance::claim(path, false, std::time::Duration::ZERO)
+            .unwrap()
+            .is_none()
+    );
     assert!(owner.requested());
     assert!(!owner.requested());
     drop(owner);
-    assert!(Instance::claim(path).unwrap().is_some());
+    assert!(
+        Instance::claim(path, false, std::time::Duration::ZERO)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
 fn consented_handoff_waits_without_reopening_the_original_window() {
     let path = std::path::PathBuf::from(format!("FastestMon-handoff-{}", std::process::id()));
-    let first = Instance::claim(&path).unwrap().unwrap();
+    let first = Instance::claim(&path, false, std::time::Duration::ZERO)
+        .unwrap()
+        .unwrap();
     let child = path.clone();
     let next = std::thread::spawn(move || {
-        Instance::claim_after(&child, std::time::Duration::from_secs(2))
+        Instance::claim(&child, true, std::time::Duration::from_secs(2))
             .unwrap()
             .is_some()
     });
@@ -446,5 +470,9 @@ fn consented_handoff_waits_without_reopening_the_original_window() {
     assert!(!first.requested());
     drop(first);
     assert!(next.join().unwrap());
-    assert!(Instance::claim(&path).unwrap().is_some());
+    assert!(
+        Instance::claim(&path, false, std::time::Duration::ZERO)
+            .unwrap()
+            .is_some()
+    );
 }
