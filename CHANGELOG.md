@@ -1,3 +1,8 @@
+# FastestMon 1.6.3 · Preview
+
+- Detect sustained pairs of short and long Present intervals even when a short interval exceeds 0.85 ms. Keep raw timing and total submission FPS intact.
+- Show the estimated multiplier in the overlay and CSV. If simulation markers are available without a display timeline, the paired estimate must also agree with the simulation rate.
+
 # FastestMon 1.6.2 · Preview
 
 - Keep the UI responsive if the frame SDK hangs while closing a stale stream. New workers stop waiting for SDK ownership after 250 ms.

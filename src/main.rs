@@ -1338,7 +1338,7 @@ fn run() -> Result<(), String> {
                     if fg_mode == 0
                         && let Some(base) = capture.simulation_fps()
                     {
-                        return generation.corroborate(base, ms);
+                        return generation.corroborate(base, ms, &frames);
                     }
                     service::generation::estimate(fg_mode, &frames, ms)
                 })
@@ -1351,9 +1351,9 @@ fn run() -> Result<(), String> {
                 input_ms: rounded(latency.input_ms),
             };
             view.estimated_display = estimate.map(|pair| pair.0);
-            if let Some((_, base)) = estimate {
+            if let Some((total, base)) = estimate {
                 view.app_fps = Some(base);
-                view.fg_label = frame_view::estimate_label(fg_mode);
+                view.fg_label = frame_view::rate_label(fg_mode, total, base);
             }
 
             stats.configure(profile.extra.stutter_ms);

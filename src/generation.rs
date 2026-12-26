@@ -82,9 +82,17 @@ pub struct Tracker {
 impl Tracker {
     // Independent clocks must agree on the output rate. Discard repeated
     // frames, unstable cadence and non-integral simulation/display ratios.
-    pub fn corroborate(&self, base: f64, present_ms: f64) -> Option<(f64, f64)> {
+    pub fn corroborate(&self, base: f64, present_ms: f64, history: &[f64]) -> Option<(f64, f64)> {
         if !base.is_finite() || base <= 0. || !present_ms.is_finite() || present_ms <= 0. {
             return None;
+        }
+        // A system without the SDK can still supply simulation markers.
+        // Use pairs only when the independent simulation rate agrees and
+        // there is no display timeline to contradict them.
+        if self.recent.is_empty() {
+            let total = 1000. / present_ms;
+            return (paired_presents(history) && (total / base - 2.).abs() <= 0.16)
+                .then_some((total, base));
         }
         let mut elapsed = 0.;
         let mut count = 0;
@@ -294,6 +302,21 @@ fn rates(events: &VecDeque<(u32, f64)>) -> Option<(f64, f64)> {
     ))
 }
 
+// Some x2 streams take over a millisecond to submit the second Present.
+// Require a full run with the same phase and a tenfold separation in
+// every pair. Never extend this tolerance to arbitrary multi-frame bursts.
+fn paired_presents(history: &[f64]) -> bool {
+    const WINDOW: usize = 20;
+    let Some(tail) = history.last_chunk::<WINDOW>() else {
+        return false;
+    };
+    let short = usize::from(tail[1] < tail[0]);
+    tail.as_chunks::<2>().0.iter().all(|pair| {
+        let (a, b) = (pair[short], pair[1 - short]);
+        a > 0. && a < 3. && b.is_finite() && b >= 8. && b >= 10. * a
+    })
+}
+
 // A repeated burst is evidence for an estimate only. A few short presents
 // or an ordinary high-refresh stream must not change the readout.
 pub fn estimate(mode: i8, history: &[f64], mean: f64) -> Option<(f64, f64)> {
@@ -306,6 +329,9 @@ pub fn estimate(mode: i8, history: &[f64], mean: f64) -> Option<(f64, f64)> {
         -6..=-2 => return Some((fps, fps / f64::from(-mode))),
         0 => (),
         _ => return None,
+    }
+    if paired_presents(history) {
+        return Some((fps, fps / 2.));
     }
     let mut bursts = history
         .iter()
@@ -330,6 +356,46 @@ pub fn estimate(mode: i8, history: &[f64], mean: f64) -> Option<(f64, f64)> {
         return None;
     }
     Some((fps, fps / step as f64))
+}
+
+#[test]
+fn paired_presents_allow_jitter_in_either_phase_but_never_double_the_total() {
+    let mut history = [0.93, 39., 1.27, 42., 0.76, 46., 2.25, 35., 1., 48.].repeat(2);
+    let mean = history.iter().sum::<f64>() / history.len() as f64;
+    let total = 1000. / mean;
+    assert_eq!(estimate(0, &history[..19], mean), None);
+    for _ in 0..2 {
+        assert_eq!(estimate(0, &history, mean), Some((total, total / 2.)));
+        assert_eq!(estimate(1, &history, mean), None);
+        assert_eq!(estimate(2, &history, mean), Some((total * 2., total)));
+        history.rotate_left(1);
+    }
+    history.swap(8, 9);
+    assert_eq!(estimate(0, &history, mean), None);
+}
+
+#[test]
+fn ordinary_jitter_and_isolated_hitches_do_not_imply_generation() {
+    for pair in [
+        [1.2, 6.],
+        [2.4, 18.],
+        [3., 44.],
+        [8., 16.],
+        [1., f64::INFINITY],
+    ] {
+        assert_eq!(estimate(0, &pair.repeat(10), 10.), None);
+    }
+    let mut history = [1.; 20];
+    history[13] = 42.;
+    assert_eq!(estimate(0, &history, 3.), None);
+    for step in 3..=6 {
+        let mut burst = vec![0.25; step];
+        burst[0] = 36.;
+        assert_eq!(
+            estimate(0, &burst.repeat(10), 10.),
+            Some((100., 100. / step as f64))
+        );
+    }
 }
 
 #[test]
@@ -425,12 +491,17 @@ fn tagged_display_rates_exclude_unmarked_streams_and_expire_on_disable() {
 #[test]
 fn simulation_estimates_require_independent_agreement() {
     let mut t = Tracker::default();
+    let paired = [39., 1.].repeat(10);
+    assert_eq!(t.corroborate(25., 20., &paired), Some((50., 25.)));
+    assert_eq!(t.corroborate(50., 20., &paired), None);
+    assert_eq!(t.corroborate(25., 20., &[20.; 20]), None);
     t.recent.extend([(APP, 10.); 100]);
-    assert_eq!(t.corroborate(50., 10.), Some((100., 50.)));
-    assert_eq!(t.corroborate(100., 10.), None);
-    assert_eq!(t.corroborate(50., 20.), None);
+    assert_eq!(t.corroborate(25., 20., &paired), None);
+    assert_eq!(t.corroborate(50., 10., &[]), Some((100., 50.)));
+    assert_eq!(t.corroborate(100., 10., &[]), None);
+    assert_eq!(t.corroborate(50., 20., &[]), None);
     t.recent.push_back((3, 10.));
-    assert_eq!(t.corroborate(50., 10.), None);
+    assert_eq!(t.corroborate(50., 10., &[]), None);
 }
 
 #[test]
@@ -626,5 +697,5 @@ fn a_resumed_stream_drops_old_frames_and_latency_before_ingest() {
     assert_eq!(t.recent.len(), 1);
     assert_eq!(t.fresh, vec![8.]);
     assert_eq!(t.latency(), Latency::default());
-    assert!(t.corroborate(f64::NAN, 8.).is_none());
+    assert!(t.corroborate(f64::NAN, 8., &[]).is_none());
 }
