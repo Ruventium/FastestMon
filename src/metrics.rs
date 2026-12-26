@@ -49,6 +49,9 @@ pub struct Snapshot {
     pub video: Option<u64>,
     pub gpu_shared: Option<u64>,
     pub game_memory: crate::wddm::ProcessMemory,
+    /// Difference between two consecutive process samples, never a RAM balance.
+    #[allow(dead_code)] // Standalone diagnostics collect a single snapshot.
+    pub eviction_delta: Option<u64>,
     pub capacity: Option<u64>,
     pub used: u64,
     pub total: u64,

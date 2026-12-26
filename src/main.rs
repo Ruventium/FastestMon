@@ -33,6 +33,7 @@ mod update;
 mod verification;
 mod viewport;
 mod visibility;
+mod vram;
 mod wddm;
 use config::Config;
 use metrics::{Sampler, Snapshot, wide};
@@ -219,6 +220,7 @@ fn run() -> Result<(), String> {
     let (control, requests) = mpsc::channel::<Option<Request>>();
     let mut last_request = None;
     let worker = thread::spawn(move || {
+        let mut history = vram::History::default();
         let mut drivers = metrics::Drivers::default();
         let mut sampler: Option<Result<Sampler, String>> = None;
         let mut idle_since: Option<std::time::Instant> = None;
@@ -267,6 +269,11 @@ fn run() -> Result<(), String> {
                 {
                     s.game_memory = wddm::process_memory(key, game_pid).unwrap_or_default();
                 }
+                if let Ok(s) = &mut result {
+                    history.observe(s, game_pid, Instant::now());
+                } else {
+                    history = vram::History::default();
+                }
                 if sensors && let Ok(s) = &mut result {
                     s.read_sensors(&mut drivers, driver.0);
                     // One extra adapter query at most, only for mixed-source overlays.
@@ -311,6 +318,7 @@ fn run() -> Result<(), String> {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
             } else {
+                history = vram::History::default();
                 idle_since.get_or_insert_with(std::time::Instant::now);
                 let Ok(next) = requests.recv() else { break };
                 request = next;
@@ -1167,6 +1175,7 @@ fn run() -> Result<(), String> {
                             smoke || profile.enabled[5],
                             smoke || profile.enabled[13],
                             if smoke
+                                || (cfg.alerts.enabled && cfg.alerts.memory)
                                 || recording.is_some()
                                 || (profile.enabled[4]
                                     && profile

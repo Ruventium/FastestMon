@@ -765,12 +765,12 @@ fn help(index: usize) -> &'static str {
             "Загрузка выбранной видеокарты.",
         ),
         4 => tr(
-            "Dedicated VRAM. + RAM adds shared memory.",
-            "Видеопамять. + ОЗУ добавляет общую память.",
+            "+ RAM shows free VRAM and estimated evictions per sample.",
+            "+ ОЗУ показывает остаток и оценку вытеснений за опрос.",
         ),
         5 => tr(
-            "Shared allocations may appear more than once.",
-            "Общие ресурсы могут повторяться в списке.",
+            "+ DWM includes DWM and CSRSS. Do not sum shared resources.",
+            "+ DWM добавляет DWM и CSRSS. Общие ресурсы повторяются.",
         ),
         6 => tr(
             "Overall processor utilization.",

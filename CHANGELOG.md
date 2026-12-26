@@ -1,3 +1,9 @@
+# FastestMon 1.6.1 · Preview
+
+- Show dedicated usage as a percentage, free VRAM and estimated evictions since the last sample. Flag budget overruns and rising evictions near the local budget.
+- Hide DWM and CSRSS from the VRAM list by default. Use + DWM to include them per profile.
+- Label process readings as PDH and record both PDH and WDDM readings for the same DX11 probe in diagnostics.
+
 # FastestMon 1.6.0 · Preview
 
 - Navigate settings using a sidebar that collapses to icons. Narrow windows can show the preview on its own page.
