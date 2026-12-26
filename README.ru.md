@@ -24,7 +24,7 @@
 
 Встроенная диагностика (`FastestMon-Diagnostics.exe`) автоматически выполняет 12-секундный тест DirectX 11 и 4-секундную фазу нагрузки GPU+CPU (`--load`), проверяя переключение `ETW → PresentMon → ETW`, вместимость оверлея на всех мониторах с DPI, согласованность `RAM / VRAM / WDDM`, `PawnIO` и датчики GPU. Работа подтверждена на Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700`, `Ryzen 5 7500F`) и NVIDIA (`RTX 3060`). [Замеры по версиям](docs/RESULTS.md).
 
-## Скачать [1.6.0](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.0)
+## Скачать [1.6.0 Preview](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.0)
 
 | Задача | Файл |
 |---|---|

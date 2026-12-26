@@ -29,7 +29,7 @@ Lightweight native Windows x64 gaming performance overlay written in Rust with z
 
 Verified across Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` Zen 2, `Ryzen 5 7500F` Zen 4), and NVIDIA (`RTX 3060`). [Measurements log](docs/RESULTS.md).
 
-## Download [1.6.0](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.0)
+## Download [1.6.0 Preview](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.0)
 
 | Purpose | File |
 |---|---|

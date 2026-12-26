@@ -1,4 +1,4 @@
-# FastestMon 1.6.0
+# FastestMon 1.6.0 · Preview
 
 - Navigate settings using a sidebar that collapses to icons. Narrow windows can show the preview on its own page.
 - See actual GPU, VRAM, CPU and RAM readings in Overview. Switch the overlay preview between sample data and the existing hardware sampler.
