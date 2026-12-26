@@ -46,7 +46,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    // A small non-activating swap chain that runs for a fixed time. No hooks,
+    let foreground = std::env::args_os().any(|arg| arg == "--foreground");
+    // A small normally non-activating swap chain that runs for a fixed time. No hooks,
     // shared counters, or messages to the monitor are involved.
     unsafe {
         let class = windows_sys::core::w!("FastestMonProbe");
@@ -61,7 +62,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(std::io::Error::last_os_error().into());
         }
         let window = CreateWindowExW(
-            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            WS_EX_TOOLWINDOW | if foreground { 0 } else { WS_EX_NOACTIVATE },
             class,
             windows_sys::core::w!("FastestMon DXGI probe"),
             WS_POPUP,
@@ -125,7 +126,12 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             180,
             SWP_SHOWWINDOW | SWP_NOACTIVATE,
         );
-        ShowWindow(window, SW_SHOWNOACTIVATE);
+        if foreground {
+            ShowWindow(window, SW_SHOW);
+            SetForegroundWindow(window);
+        } else {
+            ShowWindow(window, SW_SHOWNOACTIVATE);
+        }
         let display = display::DisplayWatch::new(window);
         let mut off_seen = false;
         let mut msg = MSG::default();

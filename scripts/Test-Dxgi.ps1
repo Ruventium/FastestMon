@@ -1,5 +1,5 @@
 # Run with a prebuilt binary and a separate D3D11 workload. No synthetic CSV input.
-param([ValidateRange(1,4)][int]$SyncInterval = 1, [switch]$Elevated, [switch]$VerifySwitch)
+param([ValidateRange(1,4)][int]$SyncInterval = 1, [switch]$Elevated, [switch]$VerifySwitch, [switch]$Foreground)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/TraceLoss.ps1"
 $root = Split-Path -Parent $PSScriptRoot
@@ -13,7 +13,9 @@ $dir = New-Item -ItemType Directory -Path (Join-Path $root "target/dxgi-$([guid]
 $seconds = if ($VerifySwitch) { 15 } else { 7 }
 $gate = Join-Path $dir.FullName 'go.flag'
 $before = Get-TraceLossSnapshot
-$generator = Start-Process -FilePath $probe -ArgumentList "$SyncInterval $($seconds+3) `"$gate`"" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$dir/workload.log"
+if ($Foreground -and !$VerifySwitch) { throw '-Foreground needs -VerifySwitch for focus evidence.' }
+$focus = if ($Foreground) { ' --foreground' } else { '' }
+$generator = Start-Process -FilePath $probe -ArgumentList "$SyncInterval $($seconds+3) `"$gate`"$focus" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$dir/workload.log"
 $launch = @{FilePath=$exe; WorkingDirectory=$dir.FullName; WindowStyle='Hidden'; PassThru=$true}
 if ($Elevated) { $launch.Verb = 'RunAs' }
 $options = "--smoke `"$dir/monitor.log`" --pid $($generator.Id) --seconds $seconds --require-frames"
@@ -34,6 +36,15 @@ Write-Output ($lossReport | ConvertTo-Json -Compress)
 $reference = Get-Content "$dir/workload.log" -Raw
 $stats = Get-Content "$dir/monitor.log" -Tail 1
 Write-Output $reference
+$phases = @(Get-Content "$dir/monitor.log" | Where-Object { $_ -match '^focus_phase=' })
+$phases
+if ($Foreground) {
+    if ($phases.Count -ne 3 -or $phases[0] -notmatch '^focus_phase=0 foreground=[1-9]' -or
+        $phases[1] -notmatch '^focus_phase=1 foreground=[1-9][0-9]* background=0 unknown=0$' -or
+        $phases[2] -notmatch '^focus_phase=2 foreground=[1-9][0-9]* background=0 unknown=0$') {
+        throw "Foreground not confirmed. Click the probe during the first three seconds and keep it active. See $dir/monitor.log"
+    }
+}
 $evidence = Get-Content "$dir/monitor.log" | Where-Object { $_ -match '^(clock_source|cycle|cycle_delivery|packets|switch_counts|etw_total_target_present|etw_lost_events)=' }
 $evidence
 Write-Output $stats
