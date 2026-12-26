@@ -160,9 +160,18 @@ if(Test-Path "$dir/profiles.json"){throw 'Draft was saved too early'}
 $editing=$true
 foreach($expected in 2,0,1,2){
 [void][PanelCheck]::PostMessageW($h,786,1,0)
-Start-Sleep -Milliseconds 240
-$got=(Get-Content -Raw "$dir/profiles.json" | ConvertFrom-Json).current
-if($got -ne $expected){throw "profile $got expected $expected"}
+# PostMessage returns before the UI handles the key and commits the profile.
+# Send each press only once, then wait for the actual persisted transition.
+$deadline = [Diagnostics.Stopwatch]::StartNew()
+do {
+    Start-Sleep -Milliseconds 50
+    if ($p.HasExited) { throw "Panel exited before saving profile $expected" }
+    $got = $null
+    if (Test-Path -LiteralPath "$dir/profiles.json") {
+        $got = (Get-Content -Raw -LiteralPath "$dir/profiles.json" | ConvertFrom-Json).current
+    }
+} until ($got -eq $expected -or $deadline.ElapsedMilliseconds -ge 3000)
+if ($got -ne $expected) { throw "profile $got expected $expected" }
 if ($editing) {
     Close-AppliedSettings $h
     $editing=$false
