@@ -36,8 +36,10 @@ try{
         Start-Sleep -Milliseconds 350
         $rect=New-Object DiagnosticTest+Rect
         [void][DiagnosticTest]::GetWindowRect($h,[ref]$rect)
-        $x=[int](540*($rect.right-$rect.left)/976)
-        $y=[int](26*($rect.bottom-$rect.top)/646)
+        # Diagnostics is in the sidebar, including the compact icon-only layout.
+        $scale=($rect.bottom-$rect.top)/646
+        $x=[int](32*$scale)
+        $y=[int](460*$scale)
         [void][DiagnosticTest]::PostMessageW($h,513,1,$x+65536*$y)
         for($i=0;$i -lt 60;$i++){
             $check=Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object {$_.Id -ne $panel.Id -and $_.Path -eq $exe} | Select-Object -First 1
