@@ -2,17 +2,17 @@
 
 # FastestMon
 
-[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=stable&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.3) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
+[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=stable&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.4) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
 
 Лёгкий игровой оверлей производительности для Windows x64 на Rust без инжекта DLL в процесс игры. Показывает FPS, время кадра, графический API (`DX12` / `Vulkan` / `DX11` / `DX10` / `OpenGL` / `DX9`), скользящие 1% и 0,1% Low, живой график кадра, датчики CPU и GPU (`IGCL`, `NVML` + `DRS`, `ADL2`, `WDDM`, `PawnIO`), ваттность и прогноз батареи, расход RAM и VRAM по процессам (с отделением `DWM` / `CSRSS`), три профиля макетов, перетаскиваемые настройки, встроенный анализатор CSV-замеров с графиками (`FPS`, `Нагрев`, `Питание · Вт`) и сравнением `A vs B`, привязку к приложениям, проверку обновлений, русский/английский интерфейс и 5 тем.
 
-**1.6.3** · Автоматический режим распознаёт устойчивые пары вызовов Present, даже когда короткий интервал превышает 0,85 мс. В записи `55 (27) FPS · ≈FG ×2` число 55 означает частоту вызовов, а 27 — оценку базового FPS. Множитель виден в оверлее и CSV. [Результаты проверки](docs/RESULTS.md).
+**1.6.4** · Закрытие настроек оставляет оверлей включённым. Если есть правки, нажмите **Сохранить и закрыть**. При ошибке сохранения окно останется открытым и правки можно будет сохранить повторно. [Результаты проверки](docs/RESULTS.md).
 
 **Захват** · Служба FastestMon Capture позволяет получать ETW без повышения прав интерфейса. При переходе на резервный SDK возможны задержки и занижение FPS в фоне. Во время замера оставляйте игру активной. Для PawnIO могут потребоваться права администратора.
 
 **Графики** · [Анализ замеров](docs/GUIDE.md#анализ-замеров-в-15) с графиками FPS, среднего и максимального времени кадра и фиксацией курсора.
 
-**Настройки** · В «Обзоре» видны показания ПК. В предпросмотре можно переключаться между примером и реальными данными. Для отдельных приложений выберите видимость и профиль в разделе «Профили игр». «Применить» сохраняет изменения без закрытия. В 1.6.4 кнопки **В трей** и **Сохранить и закрыть** оставляют мониторинг включённым. Для полного выхода выберите **Выйти из FastestMon** в меню трея.
+**Настройки** · В «Обзоре» видны показания ПК. В предпросмотре можно переключаться между примером и реальными данными. Для отдельных приложений выберите видимость и профиль в разделе «Профили игр». «Применить» сохраняет изменения без закрытия. Кнопки **В трей** и **Сохранить и закрыть** оставляют мониторинг включённым. Для полного выхода выберите **Выйти из FastestMon** в меню трея.
 
 **Настройка оверлея** · F10 → [Конструктор](docs/GUIDE.md#конструктор-блоков).
 
@@ -26,14 +26,14 @@
 
 Встроенная диагностика (`FastestMon-Diagnostics.exe`) автоматически выполняет 12-секундный тест DirectX 11 и 4-секундную фазу нагрузки GPU+CPU (`--load`), проверяя переключение `ETW → PresentMon → ETW`, вместимость оверлея на всех мониторах с DPI, согласованность `RAM / VRAM / WDDM`, `PawnIO` и датчики GPU. Работа подтверждена на Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700`, `Ryzen 5 7500F`) и NVIDIA (`RTX 3060`). [Замеры по версиям](docs/RESULTS.md).
 
-## Скачать [1.6.3](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.3)
+## Скачать [1.6.4](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.4)
 
 | Задача | Файл |
 |---|---|
-| Установить для одного или всех пользователей | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v1.6.3/FastestMon-1.6.3-windows-x64-setup.exe) |
-| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.6.3/FastestMon-1.6.3-windows-x64-portable.zip) |
-| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v1.6.3/FastestMon-Diagnostics.exe) |
-| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.6.3/SHA256SUMS.txt) |
+| Установить для одного или всех пользователей | [Установщик](https://github.com/Ruventium/FastestMon/releases/download/v1.6.4/FastestMon-1.6.4-windows-x64-setup.exe) |
+| Запустить без установки | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.6.4/FastestMon-1.6.4-windows-x64-portable.zip) |
+| Проверить ПК одним файлом | [Диагностика](https://github.com/Ruventium/FastestMon/releases/download/v1.6.4/FastestMon-Diagnostics.exe) |
+| Проверить загрузку через Get-FileHash | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.6.4/SHA256SUMS.txt) |
 
 > Текущие сборки без цифровой подписи. Статус описан в [SECURITY.md](SECURITY.md) (сверяйте загрузки с `SHA256SUMS.txt`). Рекомендуется оконный или безрамочный режим. Эксклюзивный полный экран может скрывать оверлей.
 
