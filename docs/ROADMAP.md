@@ -1,6 +1,11 @@
 # FastestMon · 1.x
 
-[1.6.3](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.3) · Windows x64
+[1.6.4](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.4) · Windows x64
+
+## 1.6.4
+
+- [x] Разделить закрытие настроек и выход из программы через трей.
+- [x] Проверить повторное открытие окна, сохранение после ошибки и обновление с 1.6.2. [Результаты](RESULTS.md).
 
 ## 1.6.3
 

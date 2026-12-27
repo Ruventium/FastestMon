@@ -1,5 +1,5 @@
 PackageIdentifier: Ruventium.FastestMon
-PackageVersion: 1.6.3
+PackageVersion: 1.6.4
 PackageLocale: en-US
 Publisher: FastestMon contributors
 PublisherUrl: https://github.com/Ruventium/FastestMon
@@ -19,6 +19,6 @@ Tags:
   - telemetry
   - gpu
   - benchmark
-ReleaseNotesUrl: https://github.com/Ruventium/FastestMon/releases/tag/v1.6.3
+ReleaseNotesUrl: https://github.com/Ruventium/FastestMon/releases/tag/v1.6.4
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

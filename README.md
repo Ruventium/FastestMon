@@ -2,17 +2,17 @@
 
 # FastestMon
 
-[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=stable&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.3) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
+[![Windows CI](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruventium/FastestMon/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Ruventium/FastestMon?label=stable&color=6d28d9)](https://github.com/Ruventium/FastestMon/releases/latest) [![Platform](https://img.shields.io/badge/platform-Windows%20x64-334155)](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.4) [![License: MIT](https://img.shields.io/badge/license-MIT-0ea5e9)](LICENSE)
 
 Lightweight native Windows x64 gaming performance overlay written in Rust with zero game DLL injection.
 
-**1.6.3** · Auto mode can detect repeated pairs of frame submissions even when the short interval exceeds 0.85 ms. In `55 (27) FPS · ≈FG ×2`, 55 is the submission rate and 27 is the estimated base FPS. The overlay and CSV label estimates. [See the test results](docs/RESULTS.md).
+**1.6.4** · Close settings without stopping the overlay. **Save and close** appears when you have edits. A failed save keeps the draft open so you can retry. [Test results](docs/RESULTS.md).
 
 **Capture** · The optional FastestMon Capture service enables ETW for standard accounts. The backup SDK can delay updates and undercount FPS in the background. Keep the game focused during benchmarks. PawnIO may require administrator rights.
 
 **Charts** · Switch between FPS, mean and peak frame time. Click to pin a point on both charts and use the arrow keys to inspect adjacent samples.
 
-**Settings** · Open Overview for live hardware readings. Switch the preview between Sample and Live. Use App profiles to assign layouts and visibility per game. Apply saves your edits without closing the window. In 1.6.4, use **To tray** or **Save and close** to keep monitoring. **Quit FastestMon** in the tray menu stops the app.
+**Settings** · Open Overview for live hardware readings. Switch the preview between Sample and Live. Use App profiles to assign layouts and visibility per game. Apply saves your edits without closing the window. Use **To tray** or **Save and close** to keep monitoring. **Quit FastestMon** in the tray menu stops the app.
 
 **Layout editor** · Open F10 → Layout. Drag the seven blocks, use arrows for fine adjustments, then apply.
 
@@ -31,16 +31,16 @@ Lightweight native Windows x64 gaming performance overlay written in Rust with z
 
 Verified across Intel (`Arc B580`), AMD (`RX 6700 XT`, `Ryzen 7 PRO 3700` Zen 2, `Ryzen 5 7500F` Zen 4), and NVIDIA (`RTX 3060`). [Measurements log](docs/RESULTS.md).
 
-## Download [1.6.3](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.3)
+## Download [1.6.4](https://github.com/Ruventium/FastestMon/releases/tag/v1.6.4)
 
 | Purpose | File |
 |---|---|
-| Per-user or all-users installer | [Installer](https://github.com/Ruventium/FastestMon/releases/download/v1.6.3/FastestMon-1.6.3-windows-x64-setup.exe) |
-| Run without installation | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.6.3/FastestMon-1.6.3-windows-x64-portable.zip) |
-| Single-file PC diagnostics | [Diagnostics](https://github.com/Ruventium/FastestMon/releases/download/v1.6.3/FastestMon-Diagnostics.exe) |
-| Verify downloads (`Get-FileHash`) | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.6.3/SHA256SUMS.txt) |
+| Per-user or all-users installer | [Installer](https://github.com/Ruventium/FastestMon/releases/download/v1.6.4/FastestMon-1.6.4-windows-x64-setup.exe) |
+| Run without installation | [Portable ZIP](https://github.com/Ruventium/FastestMon/releases/download/v1.6.4/FastestMon-1.6.4-windows-x64-portable.zip) |
+| Single-file PC diagnostics | [Diagnostics](https://github.com/Ruventium/FastestMon/releases/download/v1.6.4/FastestMon-Diagnostics.exe) |
+| Verify downloads (`Get-FileHash`) | [SHA-256](https://github.com/Ruventium/FastestMon/releases/download/v1.6.4/SHA256SUMS.txt) |
 
-> Current builds are unsigned. The code signing status is documented in [SECURITY.md](SECURITY.md) (verify `v1.6.3` against `SHA256SUMS.txt`). Windowed or borderless fullscreen is recommended; exclusive fullscreen may hide desktop overlays.
+> Current builds are unsigned. The code signing status is documented in [SECURITY.md](SECURITY.md) (verify `v1.6.4` against `SHA256SUMS.txt`). Windowed or borderless fullscreen is recommended; exclusive fullscreen may hide desktop overlays.
 
 ## Quick Start
 
