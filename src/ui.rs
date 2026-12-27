@@ -281,6 +281,7 @@ impl Canvas {
                 package,
                 keys,
                 applied,
+                dirty: false,
                 error,
                 feed: None,
                 updating: false,
@@ -859,11 +860,15 @@ impl Canvas {
         }
     }
 
-    fn footer(&self, applied: bool) {
+    fn footer(&self, applied: bool, dirty: bool) {
         let colors = self.palette.get();
         let accent = colors.accent;
         for (i, label) in [
-            crate::locale::tr("Exit", "Выход"),
+            if dirty {
+                crate::locale::tr("Save and close", "Сохранить и закрыть")
+            } else {
+                crate::locale::tr("To tray", "В трей")
+            },
             crate::locale::tr("Cancel", "Отмена"),
             if applied {
                 crate::locale::tr("Applied", "Применено")
@@ -4154,7 +4159,7 @@ pub enum Action {
     OpenBenchmarks,
     Apply,
     Cancel,
-    Exit,
+    SaveAndClose,
     None,
 }
 pub fn benchmark_drag(x: i32, y: i32) -> bool {
@@ -4170,7 +4175,7 @@ pub fn benchmark_drag(x: i32, y: i32) -> bool {
 
 fn footer(x: i32, y: i32) -> Action {
     match (x, y) {
-        (20..212, 590..626) => Action::Exit,
+        (20..212, 590..626) => Action::SaveAndClose,
         (224..416, 590..626) => Action::Cancel,
         (428..620, 590..626) => Action::Apply,
         _ => Action::None,
@@ -4914,6 +4919,7 @@ fn click_targets_match_every_profile() {
             assert_eq!(c, expected);
         }
     }
+    assert!(matches!(click(&mut c, 100, 610), Action::SaveAndClose));
     assert!(matches!(click(&mut c, 500, 610), Action::Apply));
     assert!(matches!(click(&mut c, 301, 610), Action::Cancel));
     for expected in [(true, false), (true, true), (false, true), (false, false)] {

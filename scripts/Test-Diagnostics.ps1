@@ -103,6 +103,13 @@ try{
     $data.status
 }finally{
     foreach($p in $check,$panel){
-        if($p -and !$p.HasExited){[void]$p.CloseMainWindow();if(!$p.WaitForExit(3000)){$p.Kill()}}
+        if ($p -and !$p.HasExited) {
+            if ($p -eq $panel) {
+                [void][DiagnosticTest]::PostMessageW($p.MainWindowHandle,0x8034,103,0)
+            } else {
+                [void]$p.CloseMainWindow()
+            }
+            if (!$p.WaitForExit(3000)) {$p.Kill()}
+        }
     }
 }

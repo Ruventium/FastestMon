@@ -327,6 +327,7 @@ pub struct Panel<'a> {
     pub package: &'a str,
     pub keys: &'a [String],
     pub applied: bool,
+    pub dirty: bool,
     pub error: &'a str,
     pub feed: Option<Feed<'a>>,
     pub updating: bool,
@@ -457,7 +458,7 @@ impl Canvas {
                     self.text(20, 554, 408, help(id), col.muted, 0);
                 }
             }
-            self.footer(p.applied);
+            self.footer(p.applied, p.dirty);
         }
         if shell.preview == 0 {
             self.pill(460, 10, 160, 36, 12, col.tile);
@@ -872,6 +873,7 @@ fn editor_pages_in_multiple_languages() {
                         package: "ok",
                         keys: &[],
                         applied: false,
+                        dirty: false,
                         error: "",
                         feed: Some(Feed {
                             data: &data,
@@ -960,6 +962,7 @@ fn live_sampling_tracks_panel_visibility_and_uses_actual_sensors() {
             package: "",
             keys: &[],
             applied: false,
+            dirty: false,
             error: "",
             feed: Some(Feed {
                 data: &data,

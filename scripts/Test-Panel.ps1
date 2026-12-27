@@ -1,5 +1,5 @@
 # Exercise a fresh portable copy. Only its own window receives messages.
-param([switch]$LocalBuild, [switch]$WithMenu)
+param([switch]$LocalBuild, [switch]$WithMenu, [switch]$LaunchOnly)
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $ErrorActionPreference='Stop'
 Add-Type -TypeDefinition @"
@@ -74,6 +74,26 @@ foreach ($launch in '--startup --scheduled','--settings') {
             $restored=New-Object PanelCheck+Rect
             [void][PanelCheck]::GetWindowRect($panel,[ref]$restored)
             if (!(Test-SettingsVisible $panel) -or ($restored.right-$restored.left) -ne $newWidth) {throw 'Saved panel width did not survive restart'}
+            $height=$restored.bottom-$restored.top
+            $closePoint=(Get-PanelX 100 $restored)+65536*[int](608*$height/646)
+            foreach ($method in 'To tray','Save and close','Alt+F4','WM_CLOSE') {
+                switch ($method) {
+                    'To tray' {[void][PanelCheck]::PostMessageW($panel,513,1,$closePoint)}
+                    'Save and close' {
+                        [void][PanelCheck]::PostMessageW($panel,513,1,(Get-PanelX 290 $restored)+65536*[int](224*$height/646))
+                        [void][PanelCheck]::PostMessageW($panel,513,1,$closePoint)
+                    }
+                    'Alt+F4' {[void][PanelCheck]::PostMessageW($panel,0x112,0xf060,0)}
+                    'WM_CLOSE' {[void][PanelCheck]::PostMessageW($panel,16,0,0)}
+                }
+                Start-Sleep -Milliseconds 500
+                if ($app.HasExited -or (Test-SettingsVisible $panel)) {throw "$method did not return to tray"}
+                if ($method -eq 'Save and close' -and !(Get-Content "$probe/profiles.json" -Raw | ConvertFrom-Json).layouts[0].extra.hide_avg) {throw 'Save and close lost AVG change'}
+                # Reopen through the tray command on the original process.
+                [void][PanelCheck]::PostMessageW($panel,0x8034,101,0)
+                Start-Sleep -Milliseconds 500
+                if ($app.HasExited -or !(Test-SettingsVisible $panel)) {throw "Cannot reopen settings after $method"}
+            }
             continue
         }
         if (Test-SettingsVisible $panel) {throw 'Scheduled launch opened settings'}
@@ -111,11 +131,12 @@ foreach ($launch in '--startup --scheduled','--settings') {
         $game=$saved.layouts[0]
         if (!$saved.panel_width -or !$game.lows -or $game.extra.hide_avg -or !$game.extra.hide_one -or !$game.extra.hide_tenth) {throw 'AVG or size lost after Apply, edit and Escape'}
     } finally {
-        if ($panel -ne [IntPtr]::Zero) {[void][PanelCheck]::PostMessageW($panel,16,0,0)}
+        if ($panel -ne [IntPtr]::Zero) {[void][PanelCheck]::PostMessageW($panel,0x8034,103,0)}
         if (!$app.WaitForExit(3000)) {Stop-Process -InputObject $app; throw 'Launch probe did not close'}
     }
 }
-'Silent scheduled and duplicate launch, interactive relaunch, resize, AVG, Enter, Escape and saved size OK'
+'Silent scheduled and duplicate launch, interactive relaunch, resize, AVG, Enter, Escape, saved size, tray close, save and close, Alt+F4, reopen and quit OK'
+if ($LaunchOnly) {return}
 
 rustc scripts/fixture.rs -o "$dir/fixture.exe"
 if($LASTEXITCODE){throw 'Could not build CSV fixture'}

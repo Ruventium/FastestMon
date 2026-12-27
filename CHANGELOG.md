@@ -1,3 +1,8 @@
+# FastestMon 1.6.4
+
+- Closing settings keeps monitoring and recording active. Choose **To tray** or, after edits, **Save and close**. Apply keeps the panel open. Cancel and Alt+F4 discard unsaved edits.
+- To stop the application, choose **Quit FastestMon** in the tray menu or use the exit shortcut (Alt+F12 by default).
+
 # FastestMon 1.6.3
 
 - Detect sustained pairs of short and long Present intervals even when a short interval exceeds 0.85 ms. Keep raw timing and total submission FPS intact.
