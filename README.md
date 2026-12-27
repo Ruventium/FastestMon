@@ -12,7 +12,7 @@ Lightweight native Windows x64 gaming performance overlay written in Rust with z
 
 **Charts** · Switch between FPS, mean and peak frame time. Click to pin a point on both charts and use the arrow keys to inspect adjacent samples.
 
-**Settings** · Open Overview for live hardware readings. Switch the preview between Sample and Live. Use App profiles to assign layouts and visibility per game. Apply saves your edits without closing the window.
+**Settings** · Open Overview for live hardware readings. Switch the preview between Sample and Live. Use App profiles to assign layouts and visibility per game. Apply saves your edits without closing the window. In 1.6.4, use **To tray** or **Save and close** to keep monitoring. **Quit FastestMon** in the tray menu stops the app.
 
 **Layout editor** · Open F10 → Layout. Drag the seven blocks, use arrows for fine adjustments, then apply.
 

@@ -589,6 +589,7 @@ fn run() -> Result<(), String> {
                     }
                 }
                 match msg.message {
+                    WM_CLOSE if settings => action = Action::Cancel,
                     WM_QUIT | WM_CLOSE => break 'main,
                     tray::COMMAND => {
                         if msg.wParam == 0 {
@@ -725,7 +726,8 @@ fn run() -> Result<(), String> {
                                     update_rx = Some(rx);
                                 }
                             }
-                            tray::EXIT => break 'main,
+                            tray::CLOSE_WINDOW if settings => action = Action::Cancel,
+                            tray::EXIT | tray::CLOSE_WINDOW => break 'main,
                             _ => {}
                         }
                     }
@@ -872,7 +874,6 @@ fn run() -> Result<(), String> {
                 }
             }
             match action {
-                Action::Exit => break,
                 Action::Update => {
                     PostMessageW(window, tray::COMMAND, tray::UPDATE, 0);
                 }
@@ -925,7 +926,9 @@ fn run() -> Result<(), String> {
                         .into();
                     }
                 }
-                Action::Apply => {
+                Action::SaveAndClose if draft.applied(&cfg) == cfg => settings = false,
+                Action::Apply | Action::SaveAndClose => {
+                    let close = matches!(action, Action::SaveAndClose);
                     let candidate = draft.applied(&cfg);
                     let staged = if smoke {
                         keys.clone()
@@ -986,10 +989,18 @@ fn run() -> Result<(), String> {
                             }
                             // Keep the draft's open page and per-game context. Esc now
                             // discards only changes since the last successful commit.
+                            if close {
+                                settings = false;
+                            }
                             applied_at = settings.then(Instant::now);
                             error.clear();
                             if prompt {
-                                match startup::request_admin(startup::Launch::Settings) {
+                                let launch = if close {
+                                    startup::Launch::Background
+                                } else {
+                                    startup::Launch::Settings
+                                };
+                                match startup::request_admin(launch) {
                                     Ok(true) => break 'main,
                                     result => {
                                         draft = cfg.edit_for(&focus.recent);
@@ -1624,6 +1635,7 @@ fn run() -> Result<(), String> {
                                     package: package_status,
                                     keys: &keys.labels(&cfg, &draft),
                                     applied,
+                                    dirty: draft.applied(&cfg) != cfg,
                                     updating: update_rx.is_some(),
                                     error: if error.is_empty() && recording.is_some() {
                                         &summary

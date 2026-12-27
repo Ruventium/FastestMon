@@ -94,6 +94,7 @@ pub const DIAGNOSE: usize = 115;
 pub const ADMIN: usize = 116;
 pub const RECORD: usize = 117;
 pub const UPDATE: usize = 118;
+pub const CLOSE_WINDOW: usize = 119;
 pub const SETTINGS: usize = 101;
 pub const TOGGLE: usize = 102;
 pub const EXIT: usize = 103;
@@ -135,7 +136,7 @@ pub unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 0
             }
             WM_CLOSE => {
-                PostMessageW(hwnd, COMMAND, EXIT, 0);
+                PostMessageW(hwnd, COMMAND, CLOSE_WINDOW, 0);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, w, l),
@@ -277,9 +278,13 @@ impl Menu<'_> {
             );
         }
         rows.push(
-            Row::new(EXIT, tr("Exit", "Выход"), '\u{e7e8}')
-                .hint(&shortcut[3])
-                .danger(),
+            Row::new(
+                EXIT,
+                tr("Quit FastestMon", "Выйти из FastestMon"),
+                '\u{e7e8}',
+            )
+            .hint(&shortcut[3])
+            .danger(),
         );
         rows
     }
